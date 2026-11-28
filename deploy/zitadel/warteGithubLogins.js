@@ -1,8 +1,9 @@
 /**
  * warte github_logins, the claim (warte#242, docs/topics/github-logins.md).
  *
- * Zitadel Actions v1, flow Complement Token (2), triggers Pre Userinfo
- * creation (4) and Pre access token creation (5). Emits
+ * Zitadel Actions v1, flow Complement Token (2), trigger Pre Userinfo
+ * creation (4): the ID token, userinfo and introspection, not JWT access
+ * tokens, so APIs that receive access tokens do not see the logins. Emits
  *
  *   "github_logins": { "<github host>": "<login>", ... }
  *

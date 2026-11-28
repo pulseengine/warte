@@ -120,3 +120,44 @@ fn the_docs_state_the_claim_the_keys_and_manual_linking() {
         assert!(doc.contains(must), "the docs must say {must:?}");
     }
 }
+
+// rivet: verifies REQ-AUTH-004
+#[test]
+fn a_provider_writes_only_the_host_it_is_bound_to() {
+    let store = code(&script("warteGithubLoginStore"));
+    // the expected host comes from the organisation's binding for the IdP that ran
+    assert!(store.contains("externalIdpId"), "the provider that ran");
+    assert!(
+        store.contains("\"github_idp:\" + idp"),
+        "its binding on the organisation"
+    );
+    assert!(store.contains("ctx.v1.org.getMetadata()"));
+    // no binding, no write; the profile host must equal it; the key uses the binding
+    assert!(store.contains("if (expected === \"\")"));
+    assert!(store.contains("m[1].toLowerCase() !== expected"));
+    assert!(store.contains("appendMetadataRaw(\"github_login:\" + expected, login)"));
+    assert!(
+        !store.contains("\"github_login:\" + host"),
+        "never the host the provider answered"
+    );
+    let doc = std::fs::read_to_string(DOC).unwrap();
+    assert!(doc.contains("`github_idp:<idp id>`, on the **organisation**"));
+    assert!(doc.contains("POST /management/v1/metadata/github_idp:<idp id>"));
+}
+
+// rivet: verifies REQ-AUTH-004
+#[test]
+fn the_claim_goes_to_the_id_token_and_userinfo_never_to_access_tokens() {
+    let doc = std::fs::read_to_string(DOC).unwrap();
+    assert!(doc.contains("flows/2/trigger/4"));
+    assert!(
+        !doc.contains("flows/2/trigger/5"),
+        "no Pre access token trigger"
+    );
+    assert!(doc.contains("Pre Userinfo creation (4) only"));
+    assert!(doc.contains("It is not put into access tokens"));
+    assert!(
+        !code(&script("warteGithubLogins")).contains("appendLogIntoClaims"),
+        "an access-token-only API"
+    );
+}

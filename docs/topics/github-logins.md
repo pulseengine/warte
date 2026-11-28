@@ -12,8 +12,7 @@ and fills in.
 "github_logins": { "github.com": "example-user", "ghe.example.test": "example-user" }
 ```
 
-- **Name:** `github_logins`, in the ID token, the userinfo answer and JWT
-  access tokens.
+- **Name:** `github_logins`, in the ID token and the userinfo answer. It is not put into access tokens, so APIs that receive an access token do not see a person's GitHub logins.
 - **Shape:** an object with one key per GitHub host the person is linked
   on. The key is the host as warte names a source: `github.com` for
   `https://api.github.com`, `<tenant>.ghe.com` for GitHub Enterprise Cloud, the
@@ -32,11 +31,15 @@ these entries alone:
 | Key | Value |
 |---|---|
 | `github_login:<host>`, e.g. `github_login:github.com` | the login as raw UTF-8, without JSON quotes |
+| `github_idp:<idp id>`, on the **organisation** | the host that identity provider may write, e.g. `github.com`; set by the deployer, one per GitHub provider |
 
 Two writers agree on these keys:
 
 1. **On a GitHub sign-in:** the post-authentication action stores the login
-   the GitHub identity provider returned, keyed by the host of its profile URL.
+   the GitHub identity provider returned, under the one host that provider is
+   bound to (below). It writes nothing when the profile URL is on another host.
+   So a provider can never write another host's login, whatever its user
+   endpoint answers.
 2. **By the deployer:** a local account (password or passkey) is mapped to a
    GitHub login through the management API, with no GitHub sign-in:
 
@@ -67,8 +70,8 @@ the tag and these SHA-256 sums:
 
 | File | SHA-256 | Flow, trigger |
 |---|---|---|
-| `warteGithubLoginStore.js` | `c24ca47619ca398445cdfb39398b791d50092fd6bbcb3a1fbf795b8785116b3f` | External Authentication (1), Post Authentication (1) |
-| `warteGithubLogins.js` | `3e3fc600cec12a4cea6cbbe43a9cbbd4912a04f5482b26024cfffac2e24b3d06` | Complement Token (2), Pre Userinfo creation (4) and Pre access token creation (5) |
+| `warteGithubLoginStore.js` | `ed87c7c4af95a1cf6e4f9ef455df8440a6005a5c6d42b76ff47047184d5a9c76` | External Authentication (1), Post Authentication (1) |
+| `warteGithubLogins.js` | `89b516b9ecf759597e2666c09790f7a3c9b325f9acef6f1cd3712bdc786fd1a2` | Complement Token (2), Pre Userinfo creation (4) only |
 
 The action's name must equal its function name, which is the file name without
 `.js`. Create both with `allowedToFail: true`, so that a failing script leaves
@@ -102,24 +105,27 @@ project, made with a service user's token. Fill in what is in angle brackets.
     "scopes": ["read:user"], "providerOptions": { ... as above ... }}
    ```
 
-2. **Offer it on the login page:**
+2. **Bind each provider to its host** on the organisation, with the provider id from step 1:
+   `POST /management/v1/metadata/github_idp:<idp id> {"value": "<base64 of the host>"}`,
+   e.g. the host `github.com` for the GitHub provider and `<ghes>` for GitHub
+   Enterprise Server. A provider without this entry writes no login.
+3. **Offer it on the login page:**
    `POST /management/v1/policies/login/idps {"idpId": "<idp id>", "ownerType": "IDP_OWNER_TYPE_ORG"}`,
    with external identity providers allowed in the organisation's login
    policy.
-3. **The warte project:** the roles `viewer`, `member` and `owner`, and role
+4. **The warte project:** the roles `viewer`, `member` and `owner`, and role
    assertion on, so the roles are in the token:
    `PUT /management/v1/projects/<project id> {"name": "warte", "projectRoleAssertion": true, "projectRoleCheck": true}`.
-4. **The actions:**
+5. **The actions:**
    `POST /management/v1/actions {"name": "warteGithubLoginStore", "script": "<file content>", "timeout": "10s", "allowedToFail": true}`,
    and the same for `warteGithubLogins`.
-5. **The triggers:**
+6. **The triggers:**
    - `POST /management/v1/flows/1/trigger/1 {"actionIds": ["<warteGithubLoginStore id>"]}`
    - `POST /management/v1/flows/2/trigger/4 {"actionIds": ["<warteGithubLogins id>"]}`
-   - `POST /management/v1/flows/2/trigger/5 {"actionIds": ["<warteGithubLogins id>"]}`
 
    Setting a trigger replaces its action list, so include any actions already
    on it.
-6. **Local accounts without GitHub sign-in:** set `github_login:<host>` per
+7. **Local accounts without GitHub sign-in:** set `github_login:<host>` per
    person (writer 2 above).
 
 ### Checking it
