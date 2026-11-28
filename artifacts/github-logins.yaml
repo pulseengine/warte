@@ -1,0 +1,50 @@
+# warte#242: the github_logins claim and the Zitadel reference. Owner decisions
+# of 2026-11-28 (per-person queue, manual linking, local accounts mappable).
+artifacts:
+  - id: REQ-AUTH-004
+    type: requirement
+    title: "warte documents the github_logins claim and ships Zitadel reference actions that agree with it and never read the provider's tokens"
+    status: verified
+    release: v1.6.61
+    description: "warte SHALL document the claim github_logins, an object of GitHub host to login, absent when nothing is linked, and the user metadata keys github_login:<host> with raw login values that are its only source. warte SHALL ship two Zitadel Actions v1 scripts: a post-authentication action that stores the login of a GitHub or GitHub Enterprise sign-in only under the host the deployer bound that identity provider to (organisation metadata github_idp:<idp id>) and only when the profile URL is on that host, and a complement-token action, on the Pre Userinfo trigger only (ID token, userinfo, introspection; never JWT access tokens), that builds the claim from that metadata alone, so that a password or passkey sign-in with deployer-set metadata gets the same claim and sign-in works while GitHub is down. Neither script SHALL read the identity provider's access, refresh or ID token. The docs SHALL publish each script's SHA-256, state manual linking only (no creation from a GitHub sign-in, no automatic linking by username or email), and give the provisioning calls. The scripts' behaviour inside Zitadel is verified at deployment by the first sign-in, outside this repository; this requirement covers the contract and its agreement with the scripts."
+    fields:
+      category: functional
+      priority: should
+      upstream-ref: https://github.com/pulseengine/warte/issues/242
+    links:
+      - type: refines
+        target: REQ-AUTH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-11-28T14:00:00Z
+
+  - id: DD-AUTH-004
+    type: design-decision
+    title: Metadata is the one source of the claim; the host comes from the GitHub profile URL; scripts are pinned by SHA-256 in the docs
+    status: verified
+    release: v1.6.61
+    description: "The complement-token action reads only github_login:<host> metadata, which two writers fill: the post-authentication action (Zitadel's GitHub provider returns login and html_url in providerInfo) and the deployer through the management API. Values are stored raw (appendMetadataRaw); Zitadel decodes non-JSON bytes to a string and a digits-only login to a number, so the claim action converts with String(). The host key is the host the organisation binds the identity provider to (github_idp:<idp id>); the profile URL must be on that host or nothing is written, so a provider whose user endpoint answers with another host cannot write that host's login. The claim is set on Pre Userinfo only, so access tokens and the APIs that receive them do not carry the logins; warte's sign-in reads the ID token. Both actions are created allowedToFail, so a failure leaves the claim out rather than blocking sign-in. Checked against Zitadel v4.20.2's docs, proto and provider source."
+    fields:
+      rationale: "Owner decisions (2026-11-28, first-hand, relayed by the deployment): generic logic lives in the public repo and the deployment only configures and pins; local accounts must map to a GitHub login so sign-in survives a GitHub outage; linking is manual. One metadata source for both writers keeps the claim identical however the login got there; automatic linking by e-mail could give one person's roles to another."
+    links:
+      - type: satisfies
+        target: REQ-AUTH-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-11-28T14:00:00Z
+
+  - id: TEST-AUTH-004
+    type: verification
+    title: tests/github_logins.rs pins the published sums, the action names, the contract and the token ban
+    status: verified
+    release: v1.6.61
+    description: "the_published_sums_are_the_files_and_every_script_is_listed: deploy/zitadel holds exactly the documented scripts and each one's SHA-256 is in its docs row. each_action_is_named_like_its_file_and_keeps_to_the_contract: with comments stripped, each script defines the function Zitadel calls, uses the github_login: prefix and never reads accessToken, refreshToken, idToken, claimsJSON or getClaim; the store writes raw and takes the host from html_url; the claim reads metadata only and converts with String(). the_docs_state_the_claim_the_keys_and_manual_linking. a_provider_writes_only_the_host_it_is_bound_to: the store reads the organisation binding for externalIdpId, writes nothing without one or on a host mismatch, and keys by the binding. the_claim_goes_to_the_id_token_and_userinfo_never_to_access_tokens. Negative controls: a store script reading ctx.accessToken failed both the token ban and the published sum; keying by the answered host instead of the binding failed the binding test. Not covered here: executing the scripts (no JavaScript engine in the build); the first sign-in at deployment is that check."
+    links:
+      - type: verifies
+        target: REQ-AUTH-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-11-28T14:00:00Z

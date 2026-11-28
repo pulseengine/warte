@@ -138,6 +138,8 @@ The base is set, never guessed from a web URL. The same settings as a
 
 ## Login (Zitadel or another OIDC provider)
 
+Signing in with GitHub or GitHub Enterprise, and the `github_logins` claim the per-person views read, are in [GitHub logins in the sign-in token](github-logins.md), with Zitadel reference actions.
+
 With an `[auth]` section, personal data needs a login (DD-AUTH-001,
 REQ-AUTH-001..003). warte never sees a password: the provider logs people in,
 and warte verifies its signed tokens itself.
