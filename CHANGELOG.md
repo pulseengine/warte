@@ -4,6 +4,10 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.61 — 2026-11-28
+
+- **GitHub logins in the sign-in token** (REQ-AUTH-004, #242). `docs/topics/github-logins.md` defines the `github_logins` claim (GitHub host to login, absent when nothing is linked) and its one source, user metadata `github_login:<host>`. `deploy/zitadel/` holds two Zitadel Actions v1 scripts, pinned by the SHA-256 sums in that page. One stores the login on a GitHub or GitHub Enterprise sign-in. The other builds the claim from metadata alone, so a local account mapped by the deployer gets it too and sign-in works while GitHub is down. Neither reads the provider's tokens. The page also gives the provisioning calls, with linking manual only.
+
 ## v1.6.60 — 2026-11-28
 
 - **temper reports may carry the CI concurrency check** (REQ-TEMPER-002, TEST-TEMPER-004). temper-report.v1 gains the check id `ci.concurrency` with the codes `pr_not_cancelled`, `main_cancellable`, `release_cancellable` and `error_parse`; `ok`, `not_applicable`, `error_api` and `error_permission` as before. One code per repository; no workflow paths are carried. temper emits it behind a flag until the ground station runs this version.
