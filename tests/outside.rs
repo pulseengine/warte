@@ -20,6 +20,9 @@ async fn a_scan_keeps_outside_authors_reads_inside_teams_and_survives_a_foreign_
         post(|Json(b): Json<Value>| async move {
             let q = b["query"].as_str().unwrap_or("");
             let v = &b["variables"];
+            if q.contains("rateLimit") {
+                return Json(json!({"data": {"rateLimit": {"limit": 5000, "remaining": 4000}}}));
+            }
             if q.contains("organization") {
                 // the inside team lives here; the other org is not on this host
                 if v["o"] == "example-org" {

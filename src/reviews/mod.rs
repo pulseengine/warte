@@ -21,7 +21,19 @@ pub struct Source {
     #[serde(default = "default_api")]
     pub api_url: String,
     /// A file holding the person's read-only token on this host (mode 0600).
+    /// Leave it out with `app_account`.
+    #[serde(default)]
     pub token_file: String,
+    /// Read through warte's GitHub App (`[github_app]`) installed on this
+    /// account (org or user), instead of a personal token (REQ-PRREVIEW-003).
+    /// The search is limited to this account's repositories and runs as
+    /// `login`.
+    #[serde(default)]
+    pub app_account: Option<String>,
+    /// The GitHub login whose queue an App source reads; default the
+    /// top-level `login`.
+    #[serde(default)]
+    pub login: Option<String>,
     /// Teams whose review requests count on this host, as `org/team`.
     #[serde(default)]
     pub teams: Vec<String>,
@@ -54,6 +66,10 @@ pub struct ReviewsConfig {
     /// Every host the queue reads (`[[reviews.sources]]`).
     #[serde(default)]
     pub sources: Vec<Source>,
+    /// The GitHub login App sources read for, until the sign-in token names
+    /// the person (#240). A personal-token source reads as its token's owner.
+    #[serde(default)]
+    pub login: Option<String>,
 }
 
 impl ReviewsConfig {
@@ -70,6 +86,8 @@ impl ReviewsConfig {
             token_file: self.token_file.clone(),
             teams: self.teams.clone(),
             label: None,
+            app_account: None,
+            login: None,
         }]
     }
 
@@ -277,31 +295,29 @@ const PR_FIELDS: &str = "... on PullRequest { number title url createdAt updated
 
 /// The searches, one per bucket, with the reason each lists a PR.
 pub fn searches(cfg: &ReviewsConfig) -> Vec<(String, String)> {
-    let mut out = vec![(
-        "me".to_string(),
-        "is:pr is:open archived:false review-requested:@me".to_string(),
-    )];
+    searches_for(cfg, "@me", None)
+}
+
+/// The searches for `who` (`@me`, or a login for an App source), each limited
+/// to `scope` (an org or user account) when given.
+pub fn searches_for(cfg: &ReviewsConfig, who: &str, scope: Option<&str>) -> Vec<(String, String)> {
+    let base = match scope {
+        Some(s) => format!("is:pr is:open archived:false user:{s}"),
+        None => "is:pr is:open archived:false".to_string(),
+    };
+    let mut out = vec![("me".to_string(), format!("{base} review-requested:{who}"))];
     for t in &cfg.teams {
         out.push((
             format!("team:{t}"),
-            format!("is:pr is:open archived:false team-review-requested:{t}"),
+            format!("{base} team-review-requested:{t}"),
         ));
     }
-    out.push((
-        "assigned".into(),
-        "is:pr is:open archived:false assignee:@me".into(),
-    ));
+    out.push(("assigned".into(), format!("{base} assignee:{who}")));
     for a in &cfg.highlight_authors {
-        out.push((
-            "author".into(),
-            format!("is:pr is:open archived:false author:{a}"),
-        ));
+        out.push(("author".into(), format!("{base} author:{a}")));
     }
     for r in &cfg.highlight_repos {
-        out.push((
-            "repo".into(),
-            format!("is:pr is:open archived:false repo:{r}"),
-        ));
+        out.push(("repo".into(), format!("{base} repo:{r}")));
     }
     out
 }
@@ -313,14 +329,20 @@ const ITEM_FIELDS: &str = "... on Issue { number title url createdAt updatedAt r
 
 /// The issue searches, with the reason each lists an item.
 pub fn item_searches() -> Vec<(String, String)> {
+    item_searches_for("@me", None)
+}
+
+/// The issue searches for `who`, limited to `scope` when given.
+pub fn item_searches_for(who: &str, scope: Option<&str>) -> Vec<(String, String)> {
+    let user = scope.map(|s| format!(" user:{s}")).unwrap_or_default();
     vec![
         (
             "assigned".into(),
-            "is:issue is:open archived:false assignee:@me".into(),
+            format!("is:issue is:open archived:false{user} assignee:{who}"),
         ),
         (
             "mentioned".into(),
-            "is:open archived:false mentions:@me".into(),
+            format!("is:open archived:false{user} mentions:{who}"),
         ),
     ]
 }
@@ -433,6 +455,16 @@ pub fn order_items(mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
+/// The share of a token's GraphQL budget a scan leaves untouched: below it
+/// the scan is skipped (REQ-PRREVIEW-003).
+pub const RATE_FLOOR_PCT: i64 = 20;
+
+/// Whether `remaining` of `limit` is under the floor. An unknown limit counts
+/// as under, so a scan never runs blind.
+pub fn below_floor(limit: i64, remaining: i64) -> bool {
+    limit <= 0 || remaining * 100 < limit * RATE_FLOOR_PCT
+}
+
 /// One source's latest scan.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
@@ -504,21 +536,62 @@ pub async fn scan(
     cfg: &ReviewsConfig,
     token: &str,
 ) -> Result<Snapshot, String> {
-    let me = graphql(
+    scan_as(http, cfg, token, None, None).await
+}
+
+/// A scan for `login` with a token that is not that person's own (an App
+/// installation token), limited to the `scope` account; or, with no login, as
+/// the token's owner (`@me`).
+pub async fn scan_as(
+    http: &reqwest::Client,
+    cfg: &ReviewsConfig,
+    token: &str,
+    login: Option<&str>,
+    scope: Option<&str>,
+) -> Result<Snapshot, String> {
+    let me = match login {
+        Some(l) => l.to_string(),
+        None => graphql(
+            http,
+            &cfg.api_url,
+            token,
+            "query { viewer { login } }",
+            json!({}),
+        )
+        .await?["data"]["viewer"]["login"]
+            .as_str()
+            .ok_or("GitHub did not name the reviewer")?
+            .to_string(),
+    };
+    // the token's budget is shared (with the agent broker for an App token):
+    // below the floor, skip this scan and keep the last lists
+    let rl = graphql(
         http,
         &cfg.api_url,
         token,
-        "query { viewer { login } }",
+        "query { rateLimit { limit remaining } }",
         json!({}),
     )
-    .await?["data"]["viewer"]["login"]
-        .as_str()
-        .ok_or("GitHub did not name the reviewer")?
-        .to_string();
+    .await?;
+    let (limit, remaining) = (
+        rl["data"]["rateLimit"]["limit"].as_i64().unwrap_or(0),
+        rl["data"]["rateLimit"]["remaining"].as_i64().unwrap_or(0),
+    );
+    tracing::info!(limit, remaining, "queue scan: GitHub rate limit");
+    if below_floor(limit, remaining) {
+        return Err(format!(
+            "GitHub rate limit low ({remaining} of {limit} left); scan skipped to leave room for agents"
+        ));
+    }
+    let who = if login.is_some() {
+        me.clone()
+    } else {
+        "@me".to_string()
+    };
     let account = format!("{me}@{}", host_of(&cfg.api_url));
     let q = format!("query($q: String!) {{ search(query: $q, type: ISSUE, first: 50) {{ nodes {{ {PR_FIELDS} }} }} }}");
     let mut prs = Vec::new();
-    for (why, query) in searches(cfg) {
+    for (why, query) in searches_for(cfg, &who, scope) {
         let v = graphql(http, &cfg.api_url, token, &q, json!({"q": query})).await?;
         for n in v["data"]["search"]["nodes"]
             .as_array()
@@ -540,7 +613,7 @@ pub async fn scan(
     }
     let qi = format!("query($q: String!) {{ search(query: $q, type: ISSUE, first: 50) {{ nodes {{ {ITEM_FIELDS} }} }} }}");
     let mut items = Vec::new();
-    for (why, query) in item_searches() {
+    for (why, query) in item_searches_for(&who, scope) {
         let v = graphql(http, &cfg.api_url, token, &qi, json!({"q": query})).await?;
         for n in v["data"]["search"]["nodes"]
             .as_array()
@@ -568,7 +641,38 @@ pub async fn scan(
 
 /// Scan every source every `interval_s`. A source that fails keeps its last
 /// good lists, marked with the error; the others are not held up.
-pub fn spawn(cfg: ReviewsConfig, shared: Shared) {
+/// The token a source reads with: its file, or a read-only installation token
+/// of warte's GitHub App for its `app_account`, with the login it reads for
+/// (None: the token's owner).
+pub async fn source_token(
+    http: &reqwest::Client,
+    cfg: &ReviewsConfig,
+    src: &Source,
+    app: Option<&crate::ghtoken::GithubAppConfig>,
+    now: i64,
+) -> Result<(String, Option<String>), String> {
+    let Some(account) = &src.app_account else {
+        return read_token(&src.token_file).map(|t| (t, None));
+    };
+    let app = app.ok_or("app_account needs [github_app]")?;
+    if host_of(&app.api_base) != host_of(&src.api_url) {
+        return Err(format!(
+            "the GitHub App is on {}, this source on {}",
+            host_of(&app.api_base),
+            host_of(&src.api_url)
+        ));
+    }
+    let login = src
+        .login
+        .clone()
+        .or_else(|| cfg.login.clone())
+        .ok_or("an App source needs login, in the source or in [reviews]")?;
+    let t = crate::ghtoken::installation_read_token(http, app, account, !src.teams.is_empty(), now)
+        .await?;
+    Ok((t, Some(login)))
+}
+
+pub fn spawn(cfg: ReviewsConfig, app: Option<crate::ghtoken::GithubAppConfig>, shared: Shared) {
     tokio::spawn(async move {
         let http = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
@@ -582,8 +686,18 @@ pub fn spawn(cfg: ReviewsConfig, shared: Shared) {
         loop {
             for (k, src) in sources.iter().enumerate() {
                 let one = cfg.for_source(src);
-                let r = match read_token(&src.token_file) {
-                    Ok(t) => scan(&http, &one, &t).await,
+                let r = match source_token(&http, &cfg, src, app.as_ref(), crate::hub::now()).await
+                {
+                    Ok((t, login)) => {
+                        scan_as(
+                            &http,
+                            &one,
+                            &t,
+                            login.as_deref(),
+                            src.app_account.as_deref(),
+                        )
+                        .await
+                    }
                     Err(e) => Err(e),
                 };
                 if let Ok(mut q) = shared.lock() {

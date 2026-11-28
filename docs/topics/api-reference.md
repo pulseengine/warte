@@ -184,6 +184,34 @@ the view has a filter per account. A source whose scan fails keeps its last
 lists and says why; the others carry on. `GET /api/reviews` answers
 `{accounts: [{account, reviewer, scanned_at, prs, items, error}]}`.
 
+### Through warte's GitHub App, by login (REQ-PRREVIEW-003)
+
+A source can read through warte's GitHub App (`[github_app]`) installed on an
+account, without a personal token. It reads for a GitHub login, set in the
+source or in `[reviews]`, until the sign-in token names the person (#240):
+
+```toml
+[reviews]
+login = "example-user"            # whose queue App sources read
+
+[[reviews.sources]]
+app_account = "example-org"       # an installation in [github_app]
+teams = ["example-org/core"]      # optional; then the token also reads members
+
+[[reviews.sources]]
+app_account = "example-user"      # the App on a personal account
+```
+
+Each scan mints a read-only installation token for that account (pull
+requests, issues, checks and statuses, members only with teams) and refuses
+one that GitHub grants more. The searches name the login and are limited to
+the account (`user:<account>`), so they see the account's private repositories
+the App is installed on and its public ones, and never list an item twice
+across sources. Every scan first reads the token's rate limit and is skipped,
+keeping the last lists, while less than 20% is left, since the App's budget is
+shared with the agent token broker. The App must be on the same host as the source. Outside
+contributions read `app_account` sources the same way.
+
 ## Outside contributions (REQ-OUTSIDE-001)
 
 ```
