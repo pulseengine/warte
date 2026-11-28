@@ -5,8 +5,10 @@
 //! renewed after the upgrade.
 //!
 //! The fixture in tests/fixtures/ca-rcgen013 was made once by warte 1.6.60
-//! (rcgen 0.13.2): `ca.pem`, its key (test-only, never used anywhere else),
-//! and `agent-013.pem`, an agent certificate that code issued.
+//! (rcgen 0.13.2), with a fixture-only CA name: `ca.pem`, its key, and
+//! `agent-013.pem`, an agent certificate that code issued. The key was made
+//! only for this fixture, was never a deployed CA, and no deployment trusts
+//! it (see the fixture's README).
 
 use std::sync::Arc;
 use x509_parser::prelude::*;
