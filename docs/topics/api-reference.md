@@ -207,7 +207,9 @@ requests, issues, checks and statuses, members only with teams) and refuses
 one that GitHub grants more. The searches name the login and are limited to
 the account (`user:<account>`), so they see the account's private repositories
 the App is installed on and its public ones, and never list an item twice
-across sources. The App must be on the same host as the source. Outside
+across sources. Every scan first reads the token's rate limit and is skipped,
+keeping the last lists, while less than 20% is left, since the App's budget is
+shared with the agent token broker. The App must be on the same host as the source. Outside
 contributions read `app_account` sources the same way.
 
 ## Outside contributions (REQ-OUTSIDE-001)

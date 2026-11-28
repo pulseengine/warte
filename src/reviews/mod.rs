@@ -455,6 +455,16 @@ pub fn order_items(mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
+/// The share of a token's GraphQL budget a scan leaves untouched: below it
+/// the scan is skipped (REQ-PRREVIEW-003).
+pub const RATE_FLOOR_PCT: i64 = 20;
+
+/// Whether `remaining` of `limit` is under the floor. An unknown limit counts
+/// as under, so a scan never runs blind.
+pub fn below_floor(limit: i64, remaining: i64) -> bool {
+    limit <= 0 || remaining * 100 < limit * RATE_FLOOR_PCT
+}
+
 /// One source's latest scan.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
@@ -553,6 +563,26 @@ pub async fn scan_as(
             .ok_or("GitHub did not name the reviewer")?
             .to_string(),
     };
+    // the token's budget is shared (with the agent broker for an App token):
+    // below the floor, skip this scan and keep the last lists
+    let rl = graphql(
+        http,
+        &cfg.api_url,
+        token,
+        "query { rateLimit { limit remaining } }",
+        json!({}),
+    )
+    .await?;
+    let (limit, remaining) = (
+        rl["data"]["rateLimit"]["limit"].as_i64().unwrap_or(0),
+        rl["data"]["rateLimit"]["remaining"].as_i64().unwrap_or(0),
+    );
+    tracing::info!(limit, remaining, "queue scan: GitHub rate limit");
+    if below_floor(limit, remaining) {
+        return Err(format!(
+            "GitHub rate limit low ({remaining} of {limit} left); scan skipped to leave room for agents"
+        ));
+    }
     let who = if login.is_some() {
         me.clone()
     } else {

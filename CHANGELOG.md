@@ -6,7 +6,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## v1.6.62 — 2026-11-28
 
-- **My queue without a personal token** (REQ-PRREVIEW-003, #240). A `[[reviews.sources]]` entry with `app_account` reads through warte's GitHub App installed on that account, for the `login` set in `[reviews]` or the source. Each scan mints a read-only installation token (pull requests, issues, checks, statuses; members only with teams) and refuses one with more. The searches name the login and stay inside the account, and the App never asks who it is. Outside contributions read such sources too. The login from the sign-in token replaces the configured one in a later step of #240.
+- **My queue without a personal token** (REQ-PRREVIEW-003, #240). A `[[reviews.sources]]` entry with `app_account` reads through warte's GitHub App installed on that account, for the `login` set in `[reviews]` or the source. Each scan mints a read-only installation token (pull requests, issues, checks, statuses; members only with teams) and refuses one with more. The searches name the login and stay inside the account, and the App never asks who it is. Every queue and outside scan first reads the rate limit and skips itself while under 20% is left, so the agents sharing the App never starve. Outside contributions read such sources too. The login from the sign-in token replaces the configured one in a later step of #240.
 
 ## v1.6.61 — 2026-11-28
 

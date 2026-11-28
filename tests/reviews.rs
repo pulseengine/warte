@@ -163,6 +163,9 @@ async fn a_scan_asks_who_i_am_then_each_search_and_skips_drafts_and_my_own() {
         "/graphql",
         post(|Json(b): Json<Value>| async move {
             let q = b["query"].as_str().unwrap_or("");
+            if q.contains("rateLimit") {
+                return Json(json!({"data": {"rateLimit": {"limit": 5000, "remaining": 4000}}}));
+            }
             if q.contains("viewer") {
                 return Json(json!({"data": {"viewer": {"login": "me"}}}));
             }
@@ -405,6 +408,9 @@ async fn a_scan_fills_assigned_prs_assigned_issues_and_open_mentions() {
         post(|Json(b): Json<Value>| async move {
             let q = b["query"].as_str().unwrap_or("");
             let s = b["variables"]["q"].as_str().unwrap_or("");
+            if q.contains("rateLimit") {
+                return Json(json!({"data": {"rateLimit": {"limit": 5000, "remaining": 4000}}}));
+            }
             if q.contains("viewer") {
                 return Json(json!({"data": {"viewer": {"login": "me"}}}));
             }

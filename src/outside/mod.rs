@@ -190,6 +190,24 @@ pub async fn scan(
             }
         }
     }
+    let rl = graphql(
+        http,
+        api_url,
+        token,
+        "query { rateLimit { limit remaining } }",
+        json!({}),
+    )
+    .await?;
+    let (limit, remaining) = (
+        rl["data"]["rateLimit"]["limit"].as_i64().unwrap_or(0),
+        rl["data"]["rateLimit"]["remaining"].as_i64().unwrap_or(0),
+    );
+    tracing::info!(limit, remaining, "outside scan: GitHub rate limit");
+    if crate::reviews::below_floor(limit, remaining) {
+        return Err(format!(
+            "GitHub rate limit low ({remaining} of {limit} left); scan skipped to leave room for agents"
+        ));
+    }
     let q = format!("query($q: String!) {{ search(query: $q, type: ISSUE, first: 100) {{ nodes {{ {FIELDS} }} }} }}");
     let mut items = Vec::new();
     for o in owners {

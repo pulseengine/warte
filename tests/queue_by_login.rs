@@ -20,6 +20,7 @@ struct Seen {
     queries: Vec<String>,
     bearers: Vec<String>,
     overgrant: bool,
+    low_budget: bool,
 }
 
 async fn github(seen: Arc<Mutex<Seen>>) -> String {
@@ -52,6 +53,10 @@ async fn github(seen: Arc<Mutex<Seen>>) -> String {
                     g.bearers.push(headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string());
                     let q = b["query"].as_str().unwrap_or("").to_string();
                     let search = b["variables"]["q"].as_str().unwrap_or("").to_string();
+                    if q.contains("rateLimit") {
+                        let left = if g.low_budget { 500 } else { 4000 };
+                        return Json(json!({"data": {"rateLimit": {"limit": 5000, "remaining": left}}}));
+                    }
                     if q.contains("viewer") {
                         g.queries.push("VIEWER".into());
                         return Json(json!({"data": {"viewer": {"login": "example-app[bot]"}}}));
@@ -281,4 +286,40 @@ async fn an_app_source_refuses_an_overgrant_a_missing_login_and_another_host() {
     .await
     .unwrap_err();
     assert!(e.contains("needs [github_app]"), "{e}");
+}
+
+// rivet: verifies REQ-PRREVIEW-003
+#[tokio::test]
+async fn below_the_rate_floor_a_scan_is_skipped_before_any_search() {
+    use warte::reviews::below_floor;
+    assert!(!below_floor(5000, 1000), "exactly 20% left runs");
+    assert!(below_floor(5000, 999));
+    assert!(below_floor(0, 0), "an unknown limit never runs blind");
+    let seen = Arc::new(Mutex::new(Seen {
+        low_budget: true,
+        ..Default::default()
+    }));
+    let base = github(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_config(dir.path(), &base);
+    let http = reqwest::Client::new();
+    let c = cfg(&base, Some("example-user"));
+    let src = app_source(&base, &[]);
+    let (token, login) = source_token(&http, &c, &src, Some(&app), warte::hub::now())
+        .await
+        .unwrap();
+    let e = scan_as(
+        &http,
+        &c.for_source(&src),
+        &token,
+        login.as_deref(),
+        src.app_account.as_deref(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        e.contains("500 of 5000 left") && e.contains("skipped"),
+        "{e}"
+    );
+    assert!(seen.lock().unwrap().queries.is_empty(), "no search ran");
 }
