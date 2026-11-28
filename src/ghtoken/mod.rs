@@ -1120,3 +1120,70 @@ pub mod cli {
         }
     }
 }
+
+/// The read permissions the queue and outside views ask for (REQ-PRREVIEW-003).
+/// `members` only when teams are read, since a user installation has no
+/// organisation permissions.
+pub fn queue_permissions(members: bool) -> BTreeMap<String, String> {
+    let mut p: BTreeMap<String, String> = ["pull_requests", "issues", "checks", "statuses"]
+        .iter()
+        .map(|k| (k.to_string(), "read".to_string()))
+        .collect();
+    if members {
+        p.insert("members".into(), "read".into());
+    }
+    p
+}
+
+/// Whether GitHub granted more than was asked: any permission not asked for
+/// (bar metadata:read, which every token has), or a higher level.
+pub fn grants_more(asked: &BTreeMap<String, String>, granted: &BTreeMap<String, String>) -> bool {
+    granted.iter().any(|(k, v)| {
+        let a = asked.get(k).and_then(|a| level(a));
+        !(k == "metadata" && v == "read") && !matches!((a, level(v)), (Some(a), Some(g)) if g <= a)
+    })
+}
+
+/// A read-only installation token for `account`'s installation, covering its
+/// repositories, for the views that search on a person's behalf. It is never
+/// handed out, kept only for one scan, and refused if GitHub grants more than
+/// read. Errors never carry the token or the key.
+pub async fn installation_read_token(
+    http: &reqwest::Client,
+    cfg: &GithubAppConfig,
+    account: &str,
+    members: bool,
+    now: i64,
+) -> Result<String, String> {
+    let installation = cfg
+        .installation_for(account)
+        .ok_or_else(|| format!("[github_app] has no installation for {account}"))?;
+    let key = load_key(&cfg.key_path)?;
+    let jwt = app_jwt(&key, cfg.app_id, now)?;
+    let perms = queue_permissions(members);
+    let url = format!(
+        "{}/app/installations/{installation}/access_tokens",
+        cfg.api_base.trim_end_matches('/')
+    );
+    let resp = http
+        .post(&url)
+        .bearer_auth(&jwt)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .json(&serde_json::json!({ "permissions": perms }))
+        .send()
+        .await
+        .map_err(|_| "GitHub could not be reached for an App token".to_string())?;
+    let status = resp.status().as_u16();
+    if status != 201 {
+        return Err(format!("GitHub answered {status} to the App token request"));
+    }
+    let got: GhToken = resp
+        .json()
+        .await
+        .map_err(|_| "GitHub's App token answer did not parse".to_string())?;
+    if grants_more(&perms, &got.permissions) {
+        return Err("GitHub granted the App token more than read; refused".into());
+    }
+    Ok(got.token)
+}

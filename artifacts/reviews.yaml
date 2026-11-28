@@ -96,3 +96,51 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-28T12:00:00Z
+
+  - id: REQ-PRREVIEW-003
+    type: requirement
+    title: "A queue source can read through warte's GitHub App for a configured login, with a read-only installation token and no personal token"
+    status: verified
+    release: v1.6.62
+    description: "A [[reviews.sources]] entry with app_account SHALL read through warte's GitHub App ([github_app]) installed on that account, for the GitHub login named in the source or in [reviews] login, without any personal token. warte SHALL mint an installation token for that account's installation asking only pull_requests, issues, checks and statuses read (members read only when teams are configured), and SHALL refuse a token that GitHub grants more than asked, beyond metadata read. The searches SHALL name the login instead of @me and SHALL be limited to the account (user:<account>), and the bot SHALL NOT be asked who it is. A source on another host than the App, an App source without a login, or one without [github_app] SHALL fail with a reason that carries neither token nor key. Outside contributions SHALL read App sources the same way. The token is kept for one scan and never handed out. The login from the sign-in token (github_logins, REQ-AUTH-004) replaces the configured login in a later step of #240."
+    fields:
+      category: functional
+      priority: should
+      upstream-ref: https://github.com/pulseengine/warte/issues/240
+    links:
+      - type: refines
+        target: REQ-PRREVIEW-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-11-28T18:30:00Z
+
+  - id: DD-PRREVIEW-003
+    type: design-decision
+    title: App sources mint a whole-installation read token per scan and search by login within the account
+    status: verified
+    release: v1.6.62
+    description: "ghtoken::installation_read_token signs the App JWT, asks POST /app/installations/{id}/access_tokens for queue_permissions() over every repository of the installation, and checks the answer with grants_more(). reviews::source_token picks the file or the App token per source and returns the login the scan runs as; scan_as() skips the viewer query and passes the login and account to searches_for() and item_searches_for(). Limiting each search to user:<account> keeps public results of other accounts out, so two App sources on two accounts never list the same item twice."
+    fields:
+      rationale: "Owner decision (2026-11-28, evening): no personal GitHub token for My queue; build the App way first, with a configured login until the sign-in token carries github_logins. The agent token broker mints per-agent, repository-scoped tokens for agents; the queue needs a read-only token over the installation and is not an agent, so it gets its own narrow mint instead of a broker assignment."
+    links:
+      - type: satisfies
+        target: REQ-PRREVIEW-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-11-28T18:30:00Z
+
+  - id: TEST-PRREVIEW-003
+    type: verification
+    title: tests/queue_by_login.rs pins the scoped searches, the read-only permissions, the scan by login and the refusals
+    status: verified
+    release: v1.6.62
+    description: "searches_for_a_login_are_limited_to_the_account_and_never_say_me. the_app_token_asks_only_for_read_and_refuses_more: read-only permissions, members only with teams, metadata:read allowed, an extra permission or a write refused. an_app_source_scans_as_the_configured_login_with_an_installation_token: against a stand-in GitHub, the token comes from the source account's installation with exactly the four read permissions, the bot is never asked who it is, every search carries user:<account>, the review request and the assigned issue are listed for the login. an_app_source_refuses_an_overgrant_a_missing_login_and_another_host: an over-granted token, no login, a source on another host, and no [github_app] each fail without the token in the reason; with teams the token also asks members:read. Negative control: without the over-grant check the refusal test failed."
+    links:
+      - type: verifies
+        target: REQ-PRREVIEW-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-11-28T18:30:00Z

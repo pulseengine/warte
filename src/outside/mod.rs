@@ -231,7 +231,12 @@ pub fn watched(sources: &[Source], cfg: &OutsideConfig) -> Vec<(Source, Vec<Stri
 
 /// Scan every watched source every `interval_s`; a failing source keeps its
 /// last list, marked with the error.
-pub fn spawn(sources: Vec<Source>, cfg: OutsideConfig, shared: Shared) {
+pub fn spawn(
+    sources: Vec<Source>,
+    cfg: OutsideConfig,
+    app: Option<crate::ghtoken::GithubAppConfig>,
+    shared: Shared,
+) {
     tokio::spawn(async move {
         let Ok(http) = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
@@ -244,7 +249,21 @@ pub fn spawn(sources: Vec<Source>, cfg: OutsideConfig, shared: Shared) {
         loop {
             for (k, (src, owners)) in list.iter().enumerate() {
                 let account = label_of(src);
-                let r = match read_token(&src.token_file) {
+                let token = match (&src.app_account, &app) {
+                    (None, _) => read_token(&src.token_file),
+                    (Some(_), None) => Err("app_account needs [github_app]".to_string()),
+                    (Some(acc), Some(a)) => {
+                        crate::ghtoken::installation_read_token(
+                            &http,
+                            a,
+                            acc,
+                            !cfg.inside_teams.is_empty(),
+                            crate::hub::now(),
+                        )
+                        .await
+                    }
+                };
+                let r = match token {
                     Ok(t) => scan(&http, &src.api_url, &account, owners, &cfg, &t).await,
                     Err(e) => Err(e),
                 };
@@ -439,6 +458,8 @@ mod tests {
             token_file: "/t".into(),
             teams: vec![],
             label: label.map(String::from),
+            app_account: None,
+            login: None,
         };
         let cfg: OutsideConfig = toml::from_str(
             "[watch]\n\"github.com\" = [\"example-org\", \"example-user\"]\nwork = [\"example-corp\"]\n",

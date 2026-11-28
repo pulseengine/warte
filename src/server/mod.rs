@@ -422,13 +422,18 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         attention: crate::attention::Store::new(db.pool().clone()),
         reviews: config.reviews.clone().map(|r| {
             let shared: crate::reviews::Shared = Default::default();
-            crate::reviews::spawn(r, shared.clone());
+            crate::reviews::spawn(r, config.github_app.clone(), shared.clone());
             shared
         }),
         outside: match (&config.outside, &config.reviews) {
             (Some(o), Some(r)) => {
                 let shared: crate::outside::Shared = Default::default();
-                crate::outside::spawn(r.sources(), o.clone(), shared.clone());
+                crate::outside::spawn(
+                    r.sources(),
+                    o.clone(),
+                    config.github_app.clone(),
+                    shared.clone(),
+                );
                 Some(shared)
             }
             _ => None,

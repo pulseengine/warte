@@ -4,6 +4,10 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.62 — 2026-11-28
+
+- **My queue without a personal token** (REQ-PRREVIEW-003, #240). A `[[reviews.sources]]` entry with `app_account` reads through warte's GitHub App installed on that account, for the `login` set in `[reviews]` or the source. Each scan mints a read-only installation token (pull requests, issues, checks, statuses; members only with teams) and refuses one with more. The searches name the login and stay inside the account, and the App never asks who it is. Outside contributions read such sources too. The login from the sign-in token replaces the configured one in a later step of #240.
+
 ## v1.6.61 — 2026-11-28
 
 - **GitHub logins in the sign-in token** (REQ-AUTH-004, #242). `docs/topics/github-logins.md` defines the `github_logins` claim (GitHub host to login, absent when nothing is linked) and its one source, user metadata `github_login:<host>`. `deploy/zitadel/` holds two Zitadel Actions v1 scripts, pinned by the SHA-256 sums in that page. One stores the login on a GitHub or GitHub Enterprise sign-in, only under the host the deployer bound that provider to. The other builds the claim from metadata alone, for the ID token and userinfo but not access tokens, so a local account mapped by the deployer gets it too and sign-in works while GitHub is down. Neither reads the provider's tokens. The page also gives the provisioning calls, with linking manual only.

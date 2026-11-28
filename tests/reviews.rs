@@ -14,6 +14,7 @@ fn cfg(api: &str) -> ReviewsConfig {
         highlight_labels: vec!["urgent".into()],
         interval_s: 600,
         sources: vec![],
+        login: None,
     }
 }
 
@@ -511,5 +512,7 @@ fn the_view_has_a_section_per_bucket_and_filters_by_account() {
         token_file: String::new(),
         teams: vec![],
         label: None,
+        app_account: None,
+        login: None,
     };
 }
