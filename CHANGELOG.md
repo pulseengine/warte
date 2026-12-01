@@ -8,6 +8,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 - **rcgen 0.14** (#218, TEST-CA-002). The CA now signs through rcgen's `Issuer`, built once from the CA's parameters or read from its certificate, instead of re-signing its own certificate for each one it issues. A CA made by the previous release keeps working: a fixture CA from warte 1.6.60 issues agent and probe certificates under the new code whose issuer name and key id match the CA byte for byte and that rustls verifies against it, and the certificates the old code issued still verify.
 - @playwright/test 1.65 for the end-to-end tests (#215).
+- temper reports may carry the `actions.pinned` check (TEST-TEMPER-005).
 
 ## v1.6.63 — 2026-12-01
 
