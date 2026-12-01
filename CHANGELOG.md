@@ -4,6 +4,10 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.63 — 2026-12-01
+
+- **Security: RUSTSEC-2026-0620** (curve25519-dalek 4.1.3). ed25519-dalek 3.0.0 brings curve25519-dalek 5.1.0. warte's token key is unchanged in format: a new key is 32 bytes from the OS through `SigningKey::from_bytes`, the same path a persisted seed takes. A seed from the previous release gives the same public key, the same signatures, and its tokens still verify (TEST-TOKEN-001).
+
 ## v1.6.62 — 2026-11-28
 
 - **My queue without a personal token** (REQ-PRREVIEW-003, #240). A `[[reviews.sources]]` entry with `app_account` reads through warte's GitHub App installed on that account, for the `login` set in `[reviews]` or the source. Each scan mints a read-only installation token (pull requests, issues, checks, statuses; members only with teams) and refuses one with more. The searches name the login and stay inside the account, and the App never asks who it is. Every queue and outside scan first reads the rate limit and skips itself while under 20% is left, so the agents sharing the App never starve. Outside contributions read such sources too. The login from the sign-in token replaces the configured one in a later step of #240.
