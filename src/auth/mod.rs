@@ -74,7 +74,11 @@ pub struct TokenManager {
 impl TokenManager {
     /// Create a new token manager with a fresh signing key.
     pub fn new(token_validity_hours: i64) -> Self {
-        let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+        // 32 bytes from the OS as the seed: ed25519-dalek 3 takes a rand_core
+        // 0.9 RNG for generate(), and the seed is all generate() draws
+        let mut seed = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+        let signing_key = SigningKey::from_bytes(&seed);
         let verifying_key = signing_key.verifying_key();
         Self {
             signing_key: Arc::new(signing_key),
