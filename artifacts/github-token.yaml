@@ -236,3 +236,50 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-22T16:00:00Z
+
+  - id: REQ-GHTOKEN-007
+    type: requirement
+    title: "A read-only agent's tokens carry contents read only, and only a read-only agent may reach every repository of an account"
+    status: verified
+    release: v1.6.66
+    description: "The operator SHALL be able to grant an agent read-only on the host (`warte agents repos grant <name> read-only`): its tokens SHALL carry contents and metadata read and nothing else, whatever the configured set says, and a request for more SHALL be refused. read-only SHALL exclude actions:write and workflows:write, refused in either order. The operator SHALL be able to set a read-only agent to every repository of one account the App is installed on (`warte agents repos set <name> --all <account>`): its tokens SHALL be minted without a repository list, and a request naming repositories SHALL be narrowed to those under that account. --all SHALL be refused on an agent without read-only, read-only SHALL not be taken back while --all holds, and setting a list again SHALL end --all. A live token outside the new scope SHALL be revoked by the next sweep. The audit and the answer SHALL write the scope as `<account>/*`."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:00:00Z
+
+  - id: DD-GHTOKEN-004
+    type: design-decision
+    title: Read-only lowers the base set; every-repository needs read-only and omits the list
+    status: verified
+    release: v1.6.66
+    description: "Two columns on agent_github (migration 018): read_only and all_account. The mint replaces the configured set with contents and metadata read for a read-only agent, before any narrowing, so no configuration can raise it. all_account mints with no repositories field, which GitHub scopes to the whole installation; the account must be configured, and the UPDATE itself requires read_only = 1. The sweep keeps a token only while each scope is still covered (`<account>/*` needs the same all_account) and, on a read-only agent, its permissions are contents or metadata read."
+    fields:
+      rationale: "Owner decision 2026-12-01: the personal account's sessions and the mini move to App tokens; sweep reads the whole org and writes nothing, and a nightly fetch reads one private repository. Tying every-repository to read-only keeps the widest scope at the narrowest permission; MAX_REPOS still holds for listed repositories."
+    links:
+      - type: satisfies
+        target: REQ-GHTOKEN-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:00:00Z
+
+  - id: TEST-GHTOKEN-004
+    type: verification
+    title: Read-only and every-repository are pinned against the mock GitHub, with negative controls
+    status: verified
+    release: v1.6.66
+    description: "tests/github_token.rs read_only_tokens_carry_contents_read_and_exclude_the_write_grants: after the grant the old write token is revoked by the sweep, a new token asks and carries contents and metadata read only, contents write is refused, and read-only and the write grants are refused in either order. every_repository_needs_read_only_and_mints_without_a_list: --all is refused without read-only and on an account the App is not on; with both, the token request has no repositories field and the answer says pulseengine/*; a request for a repository of that account is narrowed to it and one of another account is refused; read-only cannot be taken back during --all; a list again ends --all and the sweep revokes the every-repository token. Negative controls run on 2026-12-01, each failing a test: read-only not lowering the set, --all accepted without read-only, the --all request naming repositories, the sweep ignoring read-only."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:00:00Z

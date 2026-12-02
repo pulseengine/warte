@@ -746,3 +746,141 @@ fn the_installation_list_is_checked() {
             .contains("not a GitHub account name")
     );
 }
+
+// rivet: verifies REQ-GHTOKEN-007
+#[tokio::test]
+async fn read_only_tokens_carry_contents_read_and_exclude_the_write_grants() {
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    // a token minted before the grant carries the configured write set
+    let (s, before) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{before}");
+    t.store
+        .set_grant("a1", Grant::ReadOnly, true)
+        .await
+        .unwrap();
+    // the narrowed agent's old token is revoked by the next sweep
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert_eq!(
+        t.gh.lock().unwrap().revoked,
+        [before["token"].as_str().unwrap()]
+    );
+    let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["permissions"],
+        json!({"contents":"read","metadata":"read"})
+    );
+    assert_eq!(
+        t.gh.lock().unwrap().asked.last().unwrap()["permissions"],
+        json!({"contents":"read","metadata":"read"})
+    );
+    // asking for more than read is refused
+    let (s, _) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"permissions":{"contents":"write"}}),
+    )
+    .await;
+    assert_eq!(s, 403);
+    // read-only and the write grants exclude each other, both ways
+    let e = t
+        .store
+        .set_grant("a1", Grant::ActionsWrite, true)
+        .await
+        .unwrap_err();
+    assert!(e.contains("read-only"), "{e}");
+    assign(&t, "b2", &["pulseengine/rivet"]).await;
+    t.store
+        .set_grant("b2", Grant::WorkflowsWrite, true)
+        .await
+        .unwrap();
+    let e = t
+        .store
+        .set_grant("b2", Grant::ReadOnly, true)
+        .await
+        .unwrap_err();
+    assert!(e.contains("write grant"), "{e}");
+    assert_eq!(Grant::parse("read-only"), Some(Grant::ReadOnly));
+}
+
+// rivet: verifies REQ-GHTOKEN-007
+#[tokio::test]
+async fn every_repository_needs_read_only_and_mints_without_a_list() {
+    let t = start(12).await;
+    let accounts = ["pulseengine".to_string(), "example-user".to_string()];
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    // planted: --all on an agent that is not read-only, and on an account
+    // the App is not installed on
+    let e = t
+        .store
+        .set_all("a1", "pulseengine", &accounts)
+        .await
+        .unwrap_err();
+    assert!(e.contains("read-only"), "{e}");
+    t.store
+        .set_grant("a1", Grant::ReadOnly, true)
+        .await
+        .unwrap();
+    let e = t
+        .store
+        .set_all("a1", "elsewhere", &accounts)
+        .await
+        .unwrap_err();
+    assert!(e.contains("not an account"), "{e}");
+    t.store
+        .set_all("a1", "pulseengine", &accounts)
+        .await
+        .unwrap();
+    let (s, all) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{all}");
+    assert_eq!(all["repositories"], json!(["pulseengine/*"]));
+    {
+        let g = t.gh.lock().unwrap();
+        let asked = g.asked.last().unwrap();
+        assert!(asked.get("repositories").is_none(), "{asked}");
+        assert_eq!(
+            asked["permissions"],
+            json!({"contents":"read","metadata":"read"})
+        );
+        assert_eq!(*g.insts.last().unwrap(), INST);
+    }
+    // narrowing to named repositories of that account works, another account does not
+    let (s, v) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories":["pulseengine/anything"]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["repositories"], json!(["pulseengine/anything"]));
+    let (s, _) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories":["example-user/x"]}),
+    )
+    .await;
+    assert_eq!(s, 403);
+    // read-only cannot be taken back while the agent reaches every repository
+    let e = t
+        .store
+        .set_grant("a1", Grant::ReadOnly, false)
+        .await
+        .unwrap_err();
+    assert!(e.contains("list of repositories"), "{e}");
+    // a list again ends --all, and the every-repository token is revoked
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    assert_eq!(t.store.get("a1").await.unwrap().unwrap().all_account, None);
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert!(t
+        .gh
+        .lock()
+        .unwrap()
+        .revoked
+        .contains(&all["token"].as_str().unwrap().to_string()));
+}

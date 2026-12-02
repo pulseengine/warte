@@ -54,6 +54,20 @@ warte agents repos grant my-agent workflows:write  # only if it must push change
 warte agents repos list
 ```
 
+An agent that only reads (a nightly fetch, an org-wide scan) gets `read-only`:
+its tokens carry `contents: read` and `metadata: read` and nothing else,
+whatever `permissions` says. Only a read-only agent may reach every repository
+of an account, with `--all`; its tokens name no repositories and reach the
+whole installation. `read-only` excludes `actions:write` and
+`workflows:write`, and cannot be taken back while `--all` holds; setting a list
+again ends `--all`.
+
+```sh
+warte agents repos set reader your-org/repo-a
+warte agents repos grant reader read-only
+warte agents repos set reader --all your-org     # every repository of your-org, read only
+```
+
 Agents can never set or widen their own repositories: there is no HTTP route
 for it, and `register` does not touch it. Each agent's warte token file must be
 unreadable to other agents: a stolen warte token with `github:token` is an hour
