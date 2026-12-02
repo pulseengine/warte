@@ -541,7 +541,7 @@ pub fn inbox_id(e: &Entry) -> String {
 }
 
 /// The kinds `warte agent inbox` knows in this release.
-pub const INBOX_KINDS: [&str; 1] = ["ci-red.v1"];
+pub const INBOX_KINDS: [&str; 2] = ["ci-red.v1", "flake-report.v1"];
 
 /// One agent's open items (REQ-ROUTE-005): the red workflows of the
 /// repositories it owns that are not answered or fixed, newest red first,

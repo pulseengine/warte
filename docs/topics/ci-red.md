@@ -101,7 +101,7 @@ warte agent ack <id> not-ours <infra|upstream|other-repo|flaky|config>
   each item has `kind`, `id`, `repo`, `workflow`, `red_kind`, `url`, `jobs`,
   `errors`, `since`, `age_s`, `escalated`. A kind this warte does not know is
   listed in `unsupported`, never an error, so one hook works across releases
-  (`flake-report.v1` arrives in v1.6.67).
+  (`flake-report.v1` is known since v1.6.67).
 - Exit status: **0** when warte answered, **2** when warte could not be
   reached, **1** when it refused (a bad token, an id that is not this agent's).
 - `ack` stores a `ci-red-ack.v1` row on the agent's own row; the next routing
@@ -136,6 +136,8 @@ with a flaky job gets one `flake-report.v1` row on its agent, an issue draft:
 
 The session files the issue with its own token and answers with
 `flake-report-ack.v1`: `{"schema_version": 1, "repo": "example-repo", "issue": 12}`.
+`warte agent inbox` lists an open report as `flaky <repo> … [flake-<repo>]`;
+`warte agent ack flake-<repo> filed <issue>` writes the ack.
 A job is reported once; after the ack it is reported again only once it has 3
 more flips. A report unanswered for 7 days, and one for a repository without
 an agent, goes to the coordinator (at most daily). Infra re-runs go to the

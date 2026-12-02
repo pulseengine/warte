@@ -337,6 +337,88 @@ pub fn view(st: &FlakeState) -> Value {
     })
 }
 
+/// The inbox id of a repository's flake report.
+pub fn inbox_id(repo: &str) -> String {
+    format!("flake-{repo}")
+}
+
+/// One agent's open flake reports (REQ-FLAKE-004): per repository it owns,
+/// the flaky jobs reported and not yet answered with an issue.
+pub fn inbox(
+    st: &FlakeState,
+    owners: &BTreeMap<String, String>,
+    mine: &BTreeSet<String>,
+    now: i64,
+) -> Vec<Value> {
+    let mut by: BTreeMap<String, (i64, bool)> = BTreeMap::new();
+    for (k, r) in st.reported.iter().filter(|(_, r)| r.acked_at.is_none()) {
+        let repo = k.split('/').next().unwrap_or("").to_string();
+        if !owners.get(&repo).is_some_and(|a| mine.contains(a)) {
+            continue;
+        }
+        let e = by.entry(repo).or_insert((r.at, false));
+        e.0 = e.0.min(r.at);
+        e.1 |= r.escalated_at.is_some();
+    }
+    by.into_iter()
+        .map(|(repo, (since, escalated))| {
+            let jobs: Vec<Value> = st
+                .counts
+                .jobs
+                .iter()
+                .filter(|c| c.repo == repo && c.class() == "flaky")
+                .map(|c| json!({"workflow": c.workflow, "job": c.job, "flips": c.flips, "runs": c.runs, "rate": c.rate()}))
+                .collect();
+            json!({
+                "kind": "flake-report.v1",
+                "id": inbox_id(&repo),
+                "repo": repo,
+                "jobs": jobs,
+                "since": since,
+                "age_s": (now - since).max(0),
+                "escalated": escalated,
+            })
+        })
+        .collect()
+}
+
+/// `warte agent ack flake-<repo> filed <issue>`: the agent row and the
+/// `flake-report-ack.v1` content, for a repository the agent owns with an
+/// open report.
+pub fn ack_for(
+    st: &FlakeState,
+    owners: &BTreeMap<String, String>,
+    mine: &BTreeSet<String>,
+    id: &str,
+    action: &str,
+    arg: Option<&str>,
+) -> Result<(String, Value), String> {
+    let repo = id.strip_prefix("flake-").ok_or("id: not a flake report")?;
+    let agent = owners
+        .get(repo)
+        .filter(|a| mine.contains(*a))
+        .ok_or_else(|| "id: the repository is not this agent's".to_string())?;
+    if !st
+        .reported
+        .iter()
+        .any(|(k, r)| k.split('/').next() == Some(repo) && r.acked_at.is_none())
+    {
+        return Err("id: no open flake report for this repository".into());
+    }
+    let issue = match (action, arg) {
+        ("filed", Some(n)) => n
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or("filed: an issue number above 0")?,
+        _ => return Err("action: a flake report is answered with filed <issue>".into()),
+    };
+    Ok((
+        agent.clone(),
+        json!({"schema_version": 1, "repo": repo, "issue": issue}),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,5 +602,44 @@ mod tests {
         ] {
             assert!(parse_ack(&bad).is_none(), "{bad}");
         }
+    }
+
+    // rivet: verifies REQ-FLAKE-004
+    #[test]
+    fn the_inbox_lists_the_agents_unanswered_flake_reports_and_filed_closes_one() {
+        let mut recs = vec![];
+        for run in 1..=3 {
+            recs.extend(flip("kiln", "test", run, NOW - D));
+            recs.extend(flip("loom", "build", 100 + run, NOW - D));
+        }
+        let owners: BTreeMap<String, String> = [
+            ("kiln".to_string(), "row-kiln".to_string()),
+            ("loom".to_string(), "row-loom".to_string()),
+        ]
+        .into();
+        let mut st = FlakeState::default();
+        step(&mut st, count(&recs, NOW), &owners, &[], NOW);
+        let mine: BTreeSet<String> = ["row-kiln".to_string()].into();
+        let items = inbox(&st, &owners, &mine, NOW + 3600);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0]["id"], "flake-kiln");
+        assert_eq!(items[0]["jobs"][0]["flips"], 3);
+        assert_eq!(items[0]["age_s"], 3600);
+        // loom is not mine; a bad action or number is refused
+        assert!(ack_for(&st, &owners, &mine, "flake-loom", "filed", Some("5")).is_err());
+        assert!(ack_for(&st, &owners, &mine, "flake-kiln", "claimed", None).is_err());
+        assert!(ack_for(&st, &owners, &mine, "flake-kiln", "filed", Some("0")).is_err());
+        let (row, v) = ack_for(&st, &owners, &mine, "flake-kiln", "filed", Some("12")).unwrap();
+        assert_eq!(row, "row-kiln");
+        assert_eq!(parse_ack(&v), Some(("kiln".into(), 12)));
+        // the next step takes the ack and the item leaves the inbox
+        step(
+            &mut st,
+            count(&recs, NOW),
+            &owners,
+            &[(row, v, NOW + 60)],
+            NOW + 120,
+        );
+        assert!(inbox(&st, &owners, &mine, NOW + 3600).is_empty());
     }
 }
