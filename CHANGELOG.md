@@ -4,6 +4,12 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.64 — 2026-12-01
+
+- **rcgen 0.14** (#218, TEST-CA-002). The CA now signs through rcgen's `Issuer`, built once from the CA's parameters or read from its certificate, instead of re-signing its own certificate for each one it issues. A CA made by the previous release keeps working: a fixture CA from warte 1.6.60 issues agent and probe certificates under the new code whose issuer name and key id match the CA byte for byte and that rustls verifies against it, and the certificates the old code issued still verify.
+- @playwright/test 1.65 for the end-to-end tests (#215).
+- temper reports may carry the `actions.pinned` check (TEST-TEMPER-005).
+
 ## v1.6.63 — 2026-12-01
 
 - **Security: RUSTSEC-2026-0620** (curve25519-dalek 4.1.3). ed25519-dalek 3.0.0 brings curve25519-dalek 5.1.0. warte's token key is unchanged in format: a new key is 32 bytes from the OS through `SigningKey::from_bytes`, the same path a persisted seed takes. A seed from the previous release gives the same public key, the same signatures, and its tokens still verify (TEST-TOKEN-001).

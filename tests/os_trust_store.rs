@@ -34,7 +34,8 @@ async fn serve(ca: &Ca) -> String {
     let mut p = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap();
     p.distinguished_name
         .push(rcgen::DnType::CommonName, "127.0.0.1");
-    let leaf = p.signed_by(&key, &ca.cert, &ca.key).unwrap();
+    let issuer = rcgen::Issuer::from_ca_cert_der(ca.cert.der(), &ca.key).unwrap();
+    let leaf = p.signed_by(&key, &issuer).unwrap();
     let chain = vec![leaf.der().clone()];
     let pk = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
     let provider = Arc::new(rustls::crypto::ring::default_provider());

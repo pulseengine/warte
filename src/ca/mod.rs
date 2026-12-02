@@ -4,7 +4,7 @@
 //! renewal, per-agent identity bound to the certificate CN.
 
 use chrono::{DateTime, Duration, Utc};
-use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
+use rcgen::{CertificateParams, DistinguishedName, DnType, Issuer, KeyPair};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -15,10 +15,9 @@ pub struct CertificateAuthority {
     ca_cert_pem: String,
     /// CA certificate (DER, for rustls).
     ca_cert_der: Vec<u8>,
-    /// CA certificate params (for signing agent certs).
-    ca_params: Arc<RwLock<CertificateParams>>,
-    /// CA key pair (for signing agent certs).
-    ca_key: Arc<RwLock<KeyPair>>,
+    /// The CA as an issuer: its name, key identifier method, key usages and
+    /// key pair (for signing agent, probe and server certificates).
+    issuer: Arc<RwLock<Issuer<'static, KeyPair>>>,
     /// Certificate validity in hours.
     cert_validity_hours: u64,
 }
@@ -48,14 +47,13 @@ impl CertificateAuthority {
         let ca_key = KeyPair::from_pem(&ca_key_pem)?;
         let ca_cert_der = pem_cert_to_der(&ca_cert_pem)?;
 
-        // Load CA params from the PEM
-        let ca_params = CertificateParams::from_ca_cert_pem(&ca_cert_pem)?;
+        // the issuer's name and key usages come from the CA certificate itself
+        let issuer = Issuer::from_ca_cert_pem(&ca_cert_pem, ca_key)?;
 
         Ok(Self {
             ca_cert_pem,
             ca_cert_der,
-            ca_params: Arc::new(RwLock::new(ca_params)),
-            ca_key: Arc::new(RwLock::new(ca_key)),
+            issuer: Arc::new(RwLock::new(issuer)),
             cert_validity_hours,
         })
     }
@@ -106,8 +104,7 @@ impl CertificateAuthority {
         Ok(Self {
             ca_cert_pem,
             ca_cert_der,
-            ca_params: Arc::new(RwLock::new(params)),
-            ca_key: Arc::new(RwLock::new(ca_key)),
+            issuer: Arc::new(RwLock::new(Issuer::new(params, ca_key))),
             cert_validity_hours,
         })
     }
@@ -153,10 +150,8 @@ impl CertificateAuthority {
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
 
         // Sign with CA
-        let ca_key = self.ca_key.read().await;
-        let ca_params = self.ca_params.read().await;
-        let ca_cert = ca_params.clone().self_signed(&ca_key)?;
-        let agent_cert = params.signed_by(&agent_key, &ca_cert, &ca_key)?;
+        let issuer = self.issuer.read().await;
+        let agent_cert = params.signed_by(&agent_key, &issuer)?;
 
         // Return cert PEM + key PEM as a bundle
         let cert_pem = agent_cert.pem();
@@ -198,10 +193,8 @@ impl CertificateAuthority {
         params.not_before = now - time::Duration::minutes(5);
         params.not_after = now + time::Duration::days(days as i64);
         // at start-up nothing else holds the CA, so try_read never waits
-        let ca_key = self.ca_key.try_read()?;
-        let ca_params = self.ca_params.try_read()?;
-        let ca_cert = ca_params.clone().self_signed(&ca_key)?;
-        let cert = params.signed_by(&key, &ca_cert, &ca_key)?;
+        let issuer = self.issuer.try_read()?;
+        let cert = params.signed_by(&key, &issuer)?;
         Ok((cert.der().to_vec(), key.serialize_der()))
     }
 
@@ -228,10 +221,8 @@ impl CertificateAuthority {
         params.not_before = now - time::Duration::minutes(5);
         params.not_after = now + time::Duration::days(days as i64);
         csr.params = params;
-        let ca_key = self.ca_key.read().await;
-        let ca_params = self.ca_params.read().await;
-        let ca_cert = ca_params.clone().self_signed(&ca_key)?;
-        Ok(csr.signed_by(&ca_cert, &ca_key)?.pem())
+        let issuer = self.issuer.read().await;
+        Ok(csr.signed_by(&issuer)?.pem())
     }
 }
 

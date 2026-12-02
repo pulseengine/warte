@@ -34,7 +34,12 @@ fn cert(
         p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     }
     let c = match issuer {
-        Some((ic, ik)) => p.signed_by(&key, ic, ik).unwrap(),
+        Some((ic, ik)) => p
+            .signed_by(
+                &key,
+                &rcgen::Issuer::from_ca_cert_der(ic.der(), ik).unwrap(),
+            )
+            .unwrap(),
         None => p.self_signed(&key).unwrap(),
     };
     (c, key)
