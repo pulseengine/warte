@@ -19,7 +19,10 @@ and `pull_requests` read and nothing else; warte refuses a token GitHub grants
 more.
 
 The owner of a repository is the agent whose `repo` is it, else the agent
-named after it. A repository without one escalates at once.
+named after it. An agent sets its own `repo`, so a claim counts only for a
+repository of warte's org (`<org>/<name>` or a bare name). A repository
+claimed by two agents, or claimed by one while another is named after it,
+has no owner. A repository without one escalates at once.
 
 ## The notice: `ci-red.v1`
 
@@ -60,7 +63,9 @@ The owning agent posts an `agent_data` row of type `ci-red-ack.v1` with
 `reason` is one of `infra`, `upstream`, `other-repo`, `flaky`, `config`. An
 ack counts only from the repository's own agent and only when written after
 the workflow went red. An open PR created after that whose body holds the
-run's link or `run <id>` counts as `fix-pr` without an ack.
+run's link or `run <id>` counts as `fix-pr` without an ack, when its author
+is the repository's owner, an org member or a collaborator. A PR from anyone
+else does not answer the red run.
 
 ## Escalation
 

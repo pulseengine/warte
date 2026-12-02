@@ -7,7 +7,7 @@ artifacts:
     title: "A workflow red on the default branch or on a schedule reaches the agent that owns its repository"
     status: verified
     release: v1.6.65
-    description: "warte SHALL, every five minutes, take the workflows whose latest finished run failed on a public repository's default branch (push or workflow_dispatch) or on a schedule (REQ-BRIEF-007's rule over 14 days of the ledger) and write one ci-red.v1 row on the agent that owns the repository: the agent whose repo is it, else the agent named after it. The row SHALL carry the run id and link, the head SHA, the failing jobs with their failed step, and the error lines (REQ-ROUTE-002). A workflow SHALL be routed once per red spell: a later failed run updates it silently, a later passing run ends it, and red again starts a new spell."
+    description: "warte SHALL, every five minutes, take the workflows whose latest finished run failed on a public repository's default branch (push or workflow_dispatch) or on a schedule (REQ-BRIEF-007's rule over 14 days of the ledger) and write one ci-red.v1 row on the agent that owns the repository: the agent whose repo is it, else the agent named after it. A repo claim SHALL count only for a repository of the configured org, and a repository claimed by two agents, or claimed by one while another is named after it, SHALL have no owner, so its red runs escalate. The row SHALL carry the run id and link, the head SHA, the failing jobs with their failed step, and the error lines (REQ-ROUTE-002). A workflow SHALL be routed once per red spell: a later failed run updates it silently, a later passing run ends it, and red again starts a new spell."
     fields:
       category: functional
       priority: should
@@ -41,7 +41,7 @@ artifacts:
     title: "An unanswered red run escalates to the coordinator and the attention strip after a day, at most once a day"
     status: verified
     release: v1.6.65
-    description: "The owning agent SHALL answer with a ci-red-ack.v1 row: claimed, fix-pr with the PR number, or not-ours with one of the reason codes infra, upstream, other-repo, flaky, config. An open PR created after the workflow went red whose body names the run (its link or `run <id>`) SHALL count as fix-pr. An ack SHALL count only from the repository's own agent and only when written after the workflow went red. A red run with no answer after escalate_after_h (default 24), one answered not-ours, and one whose repository has no agent SHALL escalate: a ci-red.v1 row with escalated true and why on the coordinator agent, and an item on the attention strip while it is open; at most once a day per red run."
+    description: "The owning agent SHALL answer with a ci-red-ack.v1 row: claimed, fix-pr with the PR number, or not-ours with one of the reason codes infra, upstream, other-repo, flaky, config. An open PR created after the workflow went red whose body names the run (its link or `run <id>`) SHALL count as fix-pr only when its author is the repository owner, an org member or a collaborator; anyone else's PR leaves the red run unanswered. An ack SHALL count only from the repository's own agent and only when written after the workflow went red. A red run with no answer after escalate_after_h (default 24), one answered not-ours, and one whose repository has no agent SHALL escalate: a ci-red.v1 row with escalated true and why on the coordinator agent, and an item on the attention strip while it is open; at most once a day per red run."
     fields:
       category: functional
       priority: should

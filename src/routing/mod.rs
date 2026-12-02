@@ -269,17 +269,64 @@ pub fn step(
 
 /// The repository's owning agent: the agent whose `repo` is it, else the one
 /// named after it. Returns repository -> agent row id.
-pub fn owners(agents: &[crate::agent::Agent]) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+///
+/// An agent sets its own `repo` at registration, so a claim counts only for
+/// a repository of `org` (`<org>/<name>` or a bare name), and a repository
+/// that two agents claim, or that one claims while another is named after
+/// it, has no owner: its red runs escalate to the
+/// coordinator, and no agent can quietly take another one's.
+pub fn owners(agents: &[crate::agent::Agent], org: &str) -> BTreeMap<String, String> {
+    let mut claims: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for a in agents {
-        if let Some(r) = a.repo.as_deref().and_then(|r| r.rsplit('/').next()) {
-            out.insert(r.to_string(), a.id.clone());
+        let Some(r) = a.repo.as_deref().map(str::trim) else {
+            continue;
+        };
+        let name = match r.split_once('/') {
+            Some((o, n)) if o.eq_ignore_ascii_case(org) => n,
+            Some(_) => continue,
+            None => r,
+        };
+        if name.is_empty() || name.contains('/') {
+            continue;
+        }
+        let ids = claims.entry(name.to_string()).or_default();
+        if !ids.contains(&a.id) {
+            ids.push(a.id.clone());
+        }
+    }
+    // an agent named after a claimed repository contests the claim
+    for a in agents {
+        if let Some(ids) = claims.get_mut(&a.name) {
+            if !ids.contains(&a.id) {
+                ids.push(a.id.clone());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (repo, ids) in &claims {
+        if let [id] = ids.as_slice() {
+            out.insert(repo.clone(), id.clone());
+        } else {
+            tracing::warn!(repo = %repo, agents = ids.len(), "routing: several agents claim the repository; none owns it");
         }
     }
     for a in agents {
-        out.entry(a.name.clone()).or_insert_with(|| a.id.clone());
+        if !claims.contains_key(&a.name) {
+            out.entry(a.name.clone()).or_insert_with(|| a.id.clone());
+        }
     }
     out
+}
+
+/// Whether a PR's author may answer a red run for its repository: the
+/// repository's owner, an organisation member or a collaborator. Anyone can
+/// open a PR on a public repository, and a PR that names the run must not
+/// silence its escalation.
+pub fn trusted_author(pr: &Value) -> bool {
+    matches!(
+        pr["author_association"].as_str(),
+        Some("OWNER" | "MEMBER" | "COLLABORATOR")
+    )
 }
 
 /// The failing jobs of a run's job listing (GitHub's `jobs` array): each
@@ -916,5 +963,72 @@ mod tests {
         let items = inbox(&s, &owners, &mine, &rows, 1200);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["id"], "ci-red-8");
+    }
+
+    fn agent(id: &str, name: &str, repo: Option<&str>) -> crate::agent::Agent {
+        let t = chrono::Utc::now();
+        crate::agent::Agent {
+            id: id.into(),
+            name: name.into(),
+            repo: repo.map(Into::into),
+            identity_type: "token".into(),
+            cert_expires_at: None,
+            access_rights: vec![],
+            last_heartbeat: None,
+            health_status: crate::agent::HealthStatus::Unknown,
+            instance_id: "i".into(),
+            created_at: t,
+            updated_at: t,
+        }
+    }
+
+    // rivet: verifies REQ-ROUTE-001
+    #[test]
+    fn a_repository_claim_counts_only_inside_the_org_and_only_when_alone() {
+        let o = owners(
+            &[
+                agent("a-jig", "jig", Some("example-org/jig")),
+                agent("a-kit", "kit", Some("kit")),
+                agent("a-far", "far", Some("other-org/far")),
+                agent("a-ext", "ext", Some("other-org/web")),
+                agent("a-x", "x", Some("example-org/both")),
+                agent("a-y", "y", Some("both")),
+                agent("a-steal", "steal", Some("example-org/loom")),
+                agent("a-loom", "loom", None),
+                agent("a-deep", "deep", Some("example-org/a/b")),
+            ],
+            "example-org",
+        );
+        assert_eq!(o.get("jig").map(String::as_str), Some("a-jig"));
+        assert_eq!(o.get("kit").map(String::as_str), Some("a-kit"));
+        // a repository of another org is not claimed; the agent keeps its name
+        assert!(!o.contains_key("other-org/far"));
+        assert_eq!(o.get("far").map(String::as_str), Some("a-far"));
+        assert!(!o.contains_key("web"));
+        // two claims: nobody owns it, so it escalates
+        assert!(!o.contains_key("both"));
+        // a claim on a repository named after another agent is ambiguous too
+        assert!(!o.contains_key("loom"));
+        assert!(!o.contains_key("a/b"));
+    }
+
+    // rivet: verifies REQ-ROUTE-003
+    #[test]
+    fn only_a_member_or_collaborator_pr_answers_a_red_run() {
+        for (assoc, ok) in [
+            ("OWNER", true),
+            ("MEMBER", true),
+            ("COLLABORATOR", true),
+            ("CONTRIBUTOR", false),
+            ("FIRST_TIME_CONTRIBUTOR", false),
+            ("NONE", false),
+        ] {
+            assert_eq!(
+                trusted_author(&json!({"author_association": assoc})),
+                ok,
+                "{assoc}"
+            );
+        }
+        assert!(!trusted_author(&json!({"body": "run 42"})));
     }
 }

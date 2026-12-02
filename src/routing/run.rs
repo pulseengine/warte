@@ -57,7 +57,7 @@ pub fn spawn(state: crate::server::AppState, shared: super::Shared) {
     });
 }
 
-fn org_of(state: &crate::server::AppState) -> String {
+pub(crate) fn org_of(state: &crate::server::AppState) -> String {
     state
         .briefing
         .as_ref()
@@ -217,7 +217,8 @@ async fn pass(
     }
     let red = crate::dashboard::red_runs_within(state, now, WINDOW_DAYS).await;
     let agents = state.agents.list().await.unwrap_or_default();
-    let owners = super::owners(&agents);
+    let org = org_of(state);
+    let owners = super::owners(&agents, &org);
     let coordinator = agents
         .iter()
         .find(|a| a.name == cfg.coordinator)
@@ -243,7 +244,6 @@ async fn pass(
         .map(|(k, _)| k.clone())
         .collect();
     if !outs.is_empty() || !due.is_empty() {
-        let org = org_of(state);
         let base = app.api_base.trim_end_matches('/').to_string();
         match crate::ghtoken::installation_token_with(
             http,
@@ -287,7 +287,10 @@ async fn pass(
                         if let Some(n) = v["items"].as_array().and_then(|items| {
                             items
                                 .iter()
-                                .find(|pr| super::names_run(pr, e.run, e.since))
+                                .find(|pr| {
+                                    super::trusted_author(pr)
+                                        && super::names_run(pr, e.run, e.since)
+                                })
                                 .and_then(|pr| pr["number"].as_u64())
                         }) {
                             e.answered = Some("fix-pr".into());

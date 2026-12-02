@@ -2715,7 +2715,10 @@ async fn inbox_scope(
         .filter(|a| a.name == name)
         .map(|a| a.id.clone())
         .collect();
-    (crate::routing::owners(&agents), mine)
+    (
+        crate::routing::owners(&agents, &crate::routing::run::org_of(state)),
+        mine,
+    )
 }
 
 #[derive(Deserialize, Default)]
