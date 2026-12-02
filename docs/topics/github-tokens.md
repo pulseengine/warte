@@ -57,7 +57,9 @@ An agent that only reads (a nightly fetch, an org-wide scan) gets `read-only`:
 its tokens carry `contents: read` and `metadata: read` and nothing else,
 whatever `permissions` says. Only a read-only agent may reach every repository
 of an account, with `--all`; its tokens name no repositories and reach the
-whole installation. `read-only` excludes `actions:write`, and cannot be taken back while `--all` holds; setting a list
+whole installation: every repository the App's installation on that account
+can reach, private repositories included. `--all` is an operator setting;
+check which repositories the installation covers before using it. `read-only` excludes `actions:write`, and cannot be taken back while `--all` holds; setting a list
 again ends `--all`.
 
 ```sh
