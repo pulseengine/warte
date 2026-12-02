@@ -1,0 +1,46 @@
+# JSON-lines logs warte appends to: the token audit, agent removals, the
+# belt ledger, session lifecycle events.
+artifacts:
+  - id: REQ-JSONL-001
+    type: requirement
+    title: A record appended to a JSON-lines log is never split, under concurrent writers
+    status: verified
+    release: v1.6.66
+    description: "Every JSON-lines log warte appends to (github-tokens.jsonl, the agent removal log, the belt's day files, sessions events.jsonl) SHALL receive each record and its newline in one write on a file opened for append, so records written concurrently never interleave within a line."
+    fields:
+      category: functional
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T09:30:00Z
+
+  - id: DD-JSONL-001
+    type: design-decision
+    title: One shared append helper writing the whole line with write_all
+    status: verified
+    release: v1.6.66
+    description: "src/jsonl.rs append_line and append_to build the record plus newline in one buffer and write it with one write_all on an O_APPEND file. All four appenders call it."
+    fields:
+      rationale: "writeln! with a format argument issues one write for the record and another for the newline; O_APPEND makes each write atomic, not the pair. On the ground station 43 of 7100 lines of github-tokens.jsonl were interleaved by concurrent token mints (found 2026-12-02). A lock would also work but serialises every mint. POSIX does not promise that one write to a regular file is never split; in practice it holds on the local file systems warte runs on (APFS, ext4) for lines this size, and the test is the evidence, not the standard."
+    links:
+      - type: satisfies
+        target: REQ-JSONL-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T09:30:00Z
+
+  - id: TEST-JSONL-001
+    type: verification
+    title: 16 concurrent writers of 400 records each leave 6400 whole lines
+    status: verified
+    release: v1.6.66
+    description: "tests/jsonl_append.rs concurrent_appends_keep_every_record_on_its_own_line: 16 threads append 400 records of about 1 KiB each through append_line, opening the file per record; every line parses as one record, none repeats, and there are 6400. Negative control run three times on 2026-12-02: append_to as writeln! failed each run with about 4900 of 6400 lines broken; the fix passed three of three."
+    links:
+      - type: verifies
+        target: REQ-JSONL-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T09:30:00Z

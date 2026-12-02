@@ -134,7 +134,7 @@ artifacts:
     type: sec-constraint
     title: A GitHub token reaches only the operator-assigned repositories of the agent that asked, for at most an hour, and is revoked when the agent or its scope goes
     status: draft
-    description: "The exchange is bound to the token's own agent with no agents:any override; the scope is set only on the host; the permissions are fixed and never include administration or secrets; actions write and workflows write are per-agent grants set on the host (workflows write by owner decision 2026-11-22, REQ-GHTOKEN-005), never in the configured set; tokens are never at rest and are revoked within a minute of removal or narrowing; issuance is rate-limited and audited. Outside warte: agents must not be able to read each other's warte token files (operator sandboxing), which this constraint depends on."
+    description: "The exchange is bound to the token's own agent with no agents:any override; the scope is set only on the host; the permissions are fixed and never include administration or secrets; actions write is a per-agent grant set on the host, never in the configured set, and workflows write is never granted (owner decision 2026-12-02, REQ-GHTOKEN-005); tokens are never at rest and are revoked within a minute of removal or narrowing; issuance is rate-limited and audited. Outside warte: agents must not be able to read each other's warte token files (operator sandboxing), which this constraint depends on."
     links:
       - type: prevents-sec-hazard
         target: SH-012
@@ -145,10 +145,10 @@ artifacts:
 
   - id: REQ-GHTOKEN-005
     type: requirement
-    title: workflows write is a per-agent grant from the operator, like actions write, and never in the configured set
+    title: workflows write is never granted to an agent, nor configured, nor minted from a stored grant
     status: verified
-    release: v1.6.43
-    description: "The operator SHALL be able to grant and take back workflows write for one agent with `warte agents repos grant|revoke <agent> workflows:write` on the host, stored per agent, so that agent's tokens may push changes under .github/workflows/. Without the grant a request for workflows SHALL be refused and the default set SHALL leave it out. The configured [github_app] permissions SHALL refuse workflows at any level. Taking the grant back SHALL revoke the agent's live tokens that carry it within a minute. Only actions:write and workflows:write SHALL be grantable per agent. Owner decision 2026-11-22."
+    release: v1.6.66
+    description: "No agent token SHALL carry workflows, at any level (owner decision 2026-12-02, replacing the per-agent grant of 2026-11-22): workflow files change through the owner's own push. `warte agents repos grant <agent> workflows:write` SHALL be refused naming the decision, and a request for workflows SHALL be refused. A workflows grant stored by an earlier warte SHALL never be minted; `repos list|show` SHALL print it as withdrawn, and `repos revoke <agent> workflows:write` SHALL clear it. The configured [github_app] permissions SHALL refuse workflows at any level. The sweep SHALL revoke any live token that carries workflows. Only actions:write and read-only SHALL be grantable per agent."
     fields:
       category: constraint
       priority: must
@@ -165,9 +165,9 @@ artifacts:
     title: A closed Grant enum for per-agent permissions, one column each
     status: verified
     release: v1.6.43
-    description: "Per-agent grants are a closed enum (actions:write, workflows:write) mapped to one column each in agent_github, added by migration 010 with default 0, so existing agents get nothing new. The SQL for each grant is fixed per enum value, never built from input. The sweep keeps a live token only while every grant it carries is still set."
+    description: "Per-agent grants are a closed enum (actions:write, read-only) mapped to one column each in agent_github, so existing agents get nothing new. The workflows_write column of migration 010 stays, read only to list a withdrawn grant; no code path sets it or mints from it (since v1.6.66). The SQL for each grant is fixed per enum value, never built from input. The sweep keeps a live token only while every grant it carries is still set."
     fields:
-      rationale: "Agents edit workflow files, and GitHub refuses such a push without workflows write. workflows write lets an agent change CI itself (runner routing, triggers, the jig and sieve checks), so it stays off by default and per agent; the CI's own guards (plant guard, jig guard and pins, the required checks) still review what such a push changes."
+      rationale: "workflows write would let an agent change CI itself (runner routing, triggers, the jig and sieve checks). The owner keeps that step: agents prepare signed branches and the owner pushes them in a batch (2026-12-02). Keeping the column instead of dropping it leaves released migrations untouched and lets the operator see a grant made before the change."
     links:
       - type: satisfies
         target: REQ-GHTOKEN-005
@@ -178,10 +178,10 @@ artifacts:
 
   - id: TEST-GHTOKEN-002
     type: verification
-    title: workflows write is refused until granted, per agent, revoked on take-back and never configurable
+    title: workflows write is refused, never minted from a stored grant and never configurable
     status: verified
-    release: v1.6.43
-    description: "tests/github_token.rs workflows_write_is_opt_in_per_agent_and_never_configured: a request for workflows is 403 and the default set leaves it out; after the grant to a1 it is issued, while a2 is still refused and a1 still cannot get actions write; after take-back the sweep revokes the token; [github_app] refuses workflows read and write; Grant::parse accepts only the two grants. Negative controls: keeping the token in the sweep regardless of the grant, and putting workflows in every default set, each failed the test."
+    release: v1.6.66
+    description: "tests/github_token.rs workflows_write_is_never_granted_nor_minted_from_a_stored_grant: with workflows_write planted in a1's row, the listing shows it withdrawn, a request for workflows is 403, and neither the default token nor a token over the one repository carries it; clearing it works once and read-only is granted over a stored flag; [github_app] refuses workflows read and write; Grant::parse accepts only actions:write and read-only and refuses workflows:write. Negative controls run on 2026-12-02, each failing the test: minting workflows from the stored flag, and Grant::parse accepting workflows:write."
     links:
       - type: verifies
         target: REQ-GHTOKEN-005
@@ -236,3 +236,81 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-22T16:00:00Z
+
+  - id: REQ-GHTOKEN-007
+    type: requirement
+    title: "A read-only agent's tokens carry contents read only, and only a read-only agent may reach every repository of an account"
+    status: verified
+    release: v1.6.66
+    description: "The operator SHALL be able to grant an agent read-only on the host (`warte agents repos grant <name> read-only`): its tokens SHALL carry contents and metadata read and nothing else, whatever the configured set says, and a request for more SHALL be refused. read-only SHALL exclude actions:write, refused in either order. The operator SHALL be able to set a read-only agent to every repository of one account the App is installed on (`warte agents repos set <name> --all <account>`): its tokens SHALL be minted without a repository list, and a request naming repositories SHALL be narrowed to those under that account. --all SHALL be refused on an agent without read-only, read-only SHALL not be taken back while --all holds, and setting a list again SHALL end --all. A live token outside the new scope SHALL be revoked by the next sweep. The audit and the answer SHALL write the scope as `<account>/*`."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:00:00Z
+
+  - id: DD-GHTOKEN-004
+    type: design-decision
+    title: Read-only lowers the base set; every-repository needs read-only and omits the list
+    status: verified
+    release: v1.6.66
+    description: "Two columns on agent_github (migration 018): read_only and all_account. The mint replaces the configured set with contents and metadata read for a read-only agent, before any narrowing, so no configuration can raise it. all_account mints with no repositories field, which GitHub scopes to the whole installation; the account must be configured, and the UPDATE itself requires read_only = 1. The sweep keeps a token only while each scope is still covered (`<account>/*` needs the same all_account) and, on a read-only agent, its permissions are contents or metadata read."
+    fields:
+      rationale: "Owner decision 2026-12-01: the personal account's sessions and the mini move to App tokens; sweep reads the whole org and writes nothing, and a nightly fetch reads one private repository. Tying every-repository to read-only keeps the widest scope at the narrowest permission; MAX_REPOS still holds for listed repositories."
+    links:
+      - type: satisfies
+        target: REQ-GHTOKEN-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:00:00Z
+
+  - id: TEST-GHTOKEN-004
+    type: verification
+    title: Read-only and every-repository are pinned against the mock GitHub, with negative controls
+    status: verified
+    release: v1.6.66
+    description: "tests/github_token.rs read_only_tokens_carry_contents_read_and_exclude_the_write_grants: after the grant the old write token is revoked by the sweep, a new token asks and carries contents and metadata read only, contents write is refused, and read-only and the write grants are refused in either order. every_repository_needs_read_only_and_mints_without_a_list: --all is refused without read-only and on an account the App is not on; with both, the token request has no repositories field and the answer says pulseengine/*; a request for a repository of that account is narrowed to it and one of another account is refused; read-only cannot be taken back during --all; a list again ends --all and the sweep revokes the every-repository token. Negative controls run on 2026-12-01, each failing a test: read-only not lowering the set, --all accepted without read-only, the --all request naming repositories, the sweep ignoring read-only."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:00:00Z
+
+  - id: REQ-GHTOKEN-008
+    type: requirement
+    title: "A write grant can be limited to some of an agent's repositories"
+    status: verified
+    release: v1.6.66
+    description: "`warte agents repos grant <name> actions:write --repo owner/name` (repeatable) SHALL limit the grant to those repositories, each of which SHALL already be assigned to the agent; without --repo the grant SHALL cover all of them as before. A token SHALL carry a limited write permission only when every repository it reaches is in the list, and an every-repository token never; a request for it over a wider set SHALL be refused. Granting again SHALL replace the list, and the next sweep SHALL revoke a live token that carries the permission outside it. read-only SHALL refuse --repo. `repos show` SHALL print a limited grant with its repositories."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T00:30:00Z
+
+  - id: TEST-GHTOKEN-005
+    type: verification
+    title: A one-repository actions grant joins only a token over that repository
+    status: verified
+    release: v1.6.66
+    description: "tests/github_token.rs a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it: --repo for a repository the agent lacks and --repo on read-only are refused; with actions:write on pulseengine/relay of three repositories, repos show prints the limit, the default token has no actions write, asking for it over relay and warte is 403, a token over relay alone carries it; narrowed to rivet, the sweep revokes the relay token and keeps the default one; a grant without --repo covers all again. Negative controls run on 2026-12-02, each failing the test: the mint ignoring the list, the sweep ignoring it."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T00:30:00Z

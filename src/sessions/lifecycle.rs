@@ -218,14 +218,9 @@ impl Store {
 
     /// One line per start, pause, resume and rm: `events.jsonl`.
     pub fn log(&self, at: i64, id: &str, action: &str, reason: &str) -> Result<(), String> {
-        use std::io::Write;
         let line = serde_json::json!({"at": at, "id": id, "action": action, "reason": reason});
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("events.jsonl"))
-            .map_err(|e| e.to_string())?;
-        writeln!(f, "{line}").map_err(|e| e.to_string())
+        crate::jsonl::append_line(&self.dir.join("events.jsonl"), &line.to_string())
+            .map_err(|e| e.to_string())
     }
 
     /// Remove the session's state; never anything else.

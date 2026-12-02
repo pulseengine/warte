@@ -14,7 +14,6 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
 use std::path::PathBuf;
 
 /// An hour "waits" when on average at least this many self-hosted jobs stood
@@ -82,7 +81,9 @@ impl HubLedger {
             };
             let s = self.stored.entry(day).or_default();
             for r in rs {
-                if writeln!(f, "{}", serde_json::to_string(&r).unwrap_or_default()).is_ok() {
+                if crate::jsonl::append_to(&mut f, &serde_json::to_string(&r).unwrap_or_default())
+                    .is_ok()
+                {
                     s.0 += 1;
                     s.1 ^= r.id;
                     n += 1;

@@ -347,16 +347,30 @@ pub enum ReposCommands {
         /// The agent name its warte token names
         name: String,
     },
-    /// Replace an agent's repositories (1 to 10, owner/name)
+    /// Replace an agent's repositories (1 to 10, owner/name), or with --all
+    /// every repository of one account (read-only agents only)
     Set {
         name: String,
-        #[arg(required = true)]
+        #[arg(required_unless_present = "all")]
         repos: Vec<String>,
+        /// Every repository of this account's installation; the agent must
+        /// have the read-only grant
+        #[arg(long, value_name = "ACCOUNT", conflicts_with = "repos")]
+        all: Option<String>,
     },
     /// Remove an agent's repositories; its live tokens are revoked within a minute
     Clear { name: String },
-    /// Grant a permission beyond the configured set (actions:write or workflows:write)
-    Grant { name: String, permission: String },
+    /// Grant a per-agent permission: actions:write, or read-only
+    /// (contents:read only; excludes actions:write). workflows:write is
+    /// withdrawn and refused
+    Grant {
+        name: String,
+        permission: String,
+        /// Limit a write grant to these of the agent's repositories (owner/name;
+        /// repeatable). Without it, the grant covers all of them.
+        #[arg(long = "repo")]
+        repos: Vec<String>,
+    },
     /// Take a granted permission back
     Revoke { name: String, permission: String },
 }

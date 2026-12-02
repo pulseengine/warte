@@ -42,17 +42,48 @@ installation_id = 7890456
    installation: a token never reaches two accounts. `warte agents repos set`
    refuses repositories under different accounts, or under none configured.
 
-   `permissions` may only lower that set. `actions = "write"` and any
-   `workflows` are refused here: they are granted per agent.
+   `permissions` may only lower that set. `actions = "write"` is refused here:
+   it is granted per agent. Any `workflows` is refused everywhere.
 4. Give each agent that needs tokens the right, and assign its repositories, on the host:
 
 ```sh
 warte token mint my-agent --right github:token
 warte agents repos set my-agent your-org/repo-a your-org/repo-b
 warte agents repos grant my-agent actions:write    # only if it must re-run jobs
-warte agents repos grant my-agent workflows:write  # only if it must push changes under .github/workflows/
 warte agents repos list
 ```
+
+An agent that only reads (a nightly fetch, an org-wide scan) gets `read-only`:
+its tokens carry `contents: read` and `metadata: read` and nothing else,
+whatever `permissions` says. Only a read-only agent may reach every repository
+of an account, with `--all`; its tokens name no repositories and reach the
+whole installation: every repository the App's installation on that account
+can reach, private repositories included. `--all` is an operator setting;
+check which repositories the installation covers before using it. `read-only` excludes `actions:write`, and cannot be taken back while `--all` holds; setting a list
+again ends `--all`.
+
+```sh
+warte agents repos set reader your-org/repo-a
+warte agents repos grant reader read-only
+warte agents repos set reader --all your-org     # every repository of your-org, read only
+```
+
+A write grant can be limited to some of the agent's repositories with
+`--repo` (repeatable). A token then carries that permission only when every
+repository it reaches is in the list: the agent's default token over all its
+repositories comes without it, and `warte agent github-token --repo` for a
+repository in the list gets it. Granting again replaces the list; narrowing
+it revokes live tokens outside it within a minute.
+
+```sh
+warte agents repos grant my-agent actions:write --repo your-org/repo-a
+```
+
+No agent gets `workflows: write` (owner decision, 2026-12-02): workflow files
+change through the owner's own push. `grant … workflows:write` is refused. A
+grant stored by an earlier warte is listed as `workflows:write withdrawn, not
+minted` and never minted; `warte agents repos revoke <name> workflows:write`
+clears it from the listing.
 
 Agents can never set or widen their own repositories: there is no HTTP route
 for it, and `register` does not touch it. Each agent's warte token file must be
@@ -82,11 +113,13 @@ request within the hour gets the same live token back.
 - Issued tokens in memory only, never in the database, a file or a log.
 - `github-tokens.jsonl` next to the database: time, agent, outcome (issued,
   reused, refused, revoked), repositories, permissions, expiry, reason. Never
-  the token or a hash of it.
+  the token or a hash of it. Each record is one line, written in one piece
+  (since v1.6.66). Earlier versions could interleave records written at the
+  same moment; a reader skips a line that does not parse.
 
 Every minute warte revokes the live tokens of an agent whose row was removed
 (`warte agents rm`), whose repositories were narrowed or cleared, or whose
-actions or workflows grant was taken back. A restart forgets live tokens; they expire
+actions grant was taken back. A restart forgets live tokens; they expire
 within the hour.
 
 ## API

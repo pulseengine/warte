@@ -502,55 +502,71 @@ async fn actions_write_is_opt_in_per_agent() {
 
 // rivet: verifies REQ-GHTOKEN-005
 #[tokio::test]
-async fn workflows_write_is_opt_in_per_agent_and_never_configured() {
+async fn workflows_write_is_never_granted_nor_minted_from_a_stored_grant() {
     let t = start(12).await;
     assign(&t, "a1", &["pulseengine/warte"]).await;
-    assign(&t, "a2", &["pulseengine/warte"]).await;
     let a1 = tok(&t, "a1", &["github:token"]);
-    let a2 = tok(&t, "a2", &["github:token"]);
     let want = json!({"permissions":{"workflows":"write","contents":"write"}});
-    // not granted: asking is refused, and the default set leaves it out
-    let (s, _) = ask(&t, "a1", Some(&a1), want.clone()).await;
+    // a grant stored before v1.6.66, planted in the column directly
+    let db = warte::db::Database::connect(&t.config.db_path)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agent_github SET workflows_write = 1 WHERE name = 'a1'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let shown = t.store.get("a1").await.unwrap().unwrap();
+    assert!(shown.workflows_withdrawn);
+    assert_eq!(
+        warte::ghtoken::cli::line("a1", &shown),
+        "a1: pulseengine/warte  (workflows:write withdrawn, not minted)"
+    );
+    // asking for it is refused, and the default set leaves it out
+    let (s, _) = ask(&t, "a1", Some(&a1), want).await;
     assert_eq!(s, 403);
     let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
     assert_eq!(s, 200, "{v}");
     assert!(v["permissions"].get("workflows").is_none(), "{v}");
-    // granted to a1 only
-    t.store.set_workflows_write("a1", true).await.unwrap();
-    let (s, v) = ask(&t, "a1", Some(&a1), want.clone()).await;
-    assert_eq!(s, 200, "{v}");
-    assert_eq!(v["permissions"]["workflows"], "write", "{v}");
-    let granted = v["token"].as_str().unwrap().to_string();
-    let (s, _) = ask(&t, "a2", Some(&a2), want).await;
-    assert_eq!(s, 403, "a grant is per agent");
-    // the grants are separate: workflows does not bring actions write
-    let (s, _) = ask(
+    // nor does a token over that one repository carry it
+    let (s, v) = ask(
         &t,
         "a1",
         Some(&a1),
-        json!({"permissions":{"actions":"write"}}),
+        json!({"repositories": ["pulseengine/warte"]}),
     )
     .await;
-    assert_eq!(s, 403);
-    let shown = t.store.get("a1").await.unwrap().unwrap();
-    assert!(shown.workflows_write && !shown.actions_write);
-    // taken back: the live token carrying it is revoked by the sweep
-    t.store.set_workflows_write("a1", false).await.unwrap();
-    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["permissions"].get("workflows").is_none(), "{v}");
+    // the stored grant can be cleared, and read-only is not blocked by it
+    assert!(t.store.clear_withdrawn_workflows("a1").await.unwrap());
+    assert!(!t.store.clear_withdrawn_workflows("a1").await.unwrap());
     assert!(
-        t.gh.lock().unwrap().revoked.contains(&granted),
-        "the workflows token must be revoked"
+        !t.store
+            .get("a1")
+            .await
+            .unwrap()
+            .unwrap()
+            .workflows_withdrawn
     );
+    sqlx::query("UPDATE agent_github SET workflows_write = 1 WHERE name = 'a1'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    t.store
+        .set_grant("a1", Grant::ReadOnly, true)
+        .await
+        .unwrap();
     // the configured set can never carry it, at any level
     for level in ["read", "write"] {
         let mut g = app_config(t.dir.path(), "https://api.github.com");
         g.permissions.insert("workflows".into(), level.into());
-        assert!(g.check().unwrap_err().contains("per agent"), "{level}");
+        assert!(g.check().unwrap_err().contains("never granted"), "{level}");
     }
-    // only the two named grants exist
-    assert_eq!(Grant::parse("workflows:write"), Some(Grant::WorkflowsWrite));
+    // only actions:write and read-only can be granted
     assert_eq!(Grant::parse("actions:write"), Some(Grant::ActionsWrite));
+    assert_eq!(Grant::parse("read-only"), Some(Grant::ReadOnly));
     for bad in [
+        "workflows:write",
         "administration:write",
         "workflows:read",
         "workflows",
@@ -558,6 +574,7 @@ async fn workflows_write_is_opt_in_per_agent_and_never_configured() {
     ] {
         assert_eq!(Grant::parse(bad), None, "{bad}");
     }
+    assert!(warte::ghtoken::WORKFLOWS_WITHDRAWN.contains("withdrawn"));
 }
 
 // rivet: verifies REQ-GHTOKEN-003
@@ -745,4 +762,244 @@ fn the_installation_list_is_checked() {
             .unwrap_err()
             .contains("not a GitHub account name")
     );
+}
+
+// rivet: verifies REQ-GHTOKEN-007
+#[tokio::test]
+async fn read_only_tokens_carry_contents_read_and_exclude_the_write_grants() {
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    // a token minted before the grant carries the configured write set
+    let (s, before) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{before}");
+    t.store
+        .set_grant("a1", Grant::ReadOnly, true)
+        .await
+        .unwrap();
+    // the narrowed agent's old token is revoked by the next sweep
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert_eq!(
+        t.gh.lock().unwrap().revoked,
+        [before["token"].as_str().unwrap()]
+    );
+    let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["permissions"],
+        json!({"contents":"read","metadata":"read"})
+    );
+    assert_eq!(
+        t.gh.lock().unwrap().asked.last().unwrap()["permissions"],
+        json!({"contents":"read","metadata":"read"})
+    );
+    // asking for more than read is refused
+    let (s, _) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"permissions":{"contents":"write"}}),
+    )
+    .await;
+    assert_eq!(s, 403);
+    // read-only and the write grants exclude each other, both ways
+    let e = t
+        .store
+        .set_grant("a1", Grant::ActionsWrite, true)
+        .await
+        .unwrap_err();
+    assert!(e.contains("read-only"), "{e}");
+    assign(&t, "b2", &["pulseengine/rivet"]).await;
+    t.store
+        .set_grant("b2", Grant::ActionsWrite, true)
+        .await
+        .unwrap();
+    let e = t
+        .store
+        .set_grant("b2", Grant::ReadOnly, true)
+        .await
+        .unwrap_err();
+    assert!(e.contains("write grant"), "{e}");
+    assert_eq!(Grant::parse("read-only"), Some(Grant::ReadOnly));
+}
+
+// rivet: verifies REQ-GHTOKEN-007
+#[tokio::test]
+async fn every_repository_needs_read_only_and_mints_without_a_list() {
+    let t = start(12).await;
+    let accounts = ["pulseengine".to_string(), "example-user".to_string()];
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    // planted: --all on an agent that is not read-only, and on an account
+    // the App is not installed on
+    let e = t
+        .store
+        .set_all("a1", "pulseengine", &accounts)
+        .await
+        .unwrap_err();
+    assert!(e.contains("read-only"), "{e}");
+    t.store
+        .set_grant("a1", Grant::ReadOnly, true)
+        .await
+        .unwrap();
+    let e = t
+        .store
+        .set_all("a1", "elsewhere", &accounts)
+        .await
+        .unwrap_err();
+    assert!(e.contains("not an account"), "{e}");
+    t.store
+        .set_all("a1", "pulseengine", &accounts)
+        .await
+        .unwrap();
+    let (s, all) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{all}");
+    assert_eq!(all["repositories"], json!(["pulseengine/*"]));
+    {
+        let g = t.gh.lock().unwrap();
+        let asked = g.asked.last().unwrap();
+        assert!(asked.get("repositories").is_none(), "{asked}");
+        assert_eq!(
+            asked["permissions"],
+            json!({"contents":"read","metadata":"read"})
+        );
+        assert_eq!(*g.insts.last().unwrap(), INST);
+    }
+    // narrowing to named repositories of that account works, another account does not
+    let (s, v) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories":["pulseengine/anything"]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["repositories"], json!(["pulseengine/anything"]));
+    let (s, _) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories":["example-user/x"]}),
+    )
+    .await;
+    assert_eq!(s, 403);
+    // read-only cannot be taken back while the agent reaches every repository
+    let e = t
+        .store
+        .set_grant("a1", Grant::ReadOnly, false)
+        .await
+        .unwrap_err();
+    assert!(e.contains("list of repositories"), "{e}");
+    // a list again ends --all, and the every-repository token is revoked
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    assert_eq!(t.store.get("a1").await.unwrap().unwrap().all_account, None);
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert!(t
+        .gh
+        .lock()
+        .unwrap()
+        .revoked
+        .contains(&all["token"].as_str().unwrap().to_string()));
+}
+
+// rivet: verifies REQ-GHTOKEN-008
+#[tokio::test]
+async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
+    let t = start(12).await;
+    assign(
+        &t,
+        "a1",
+        &[
+            "pulseengine/relay",
+            "pulseengine/warte",
+            "pulseengine/rivet",
+        ],
+    )
+    .await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    // planted: a repository the agent does not have, and --repo on read-only
+    let e = t
+        .store
+        .set_grant_on(
+            "a1",
+            Grant::ActionsWrite,
+            true,
+            &["pulseengine/other".into()],
+        )
+        .await
+        .unwrap_err();
+    assert!(e.contains("not one of"), "{e}");
+    let e = t
+        .store
+        .set_grant_on("a1", Grant::ReadOnly, true, &["pulseengine/relay".into()])
+        .await
+        .unwrap_err();
+    assert!(e.contains("write grants"), "{e}");
+    t.store
+        .set_grant_on(
+            "a1",
+            Grant::ActionsWrite,
+            true,
+            &["pulseengine/relay".into()],
+        )
+        .await
+        .unwrap();
+    let a = t.store.get("a1").await.unwrap().unwrap();
+    assert_eq!(
+        warte::ghtoken::cli::line("a1", &a),
+        "a1: pulseengine/relay pulseengine/rivet pulseengine/warte  (actions:write on pulseengine/relay)"
+    );
+    // the default token over all three repositories carries no actions write
+    let (s, all) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{all}");
+    assert_ne!(all["permissions"]["actions"], "write", "{all}");
+    // asking for it over a wider set is refused
+    let (s, _) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories": ["pulseengine/relay", "pulseengine/warte"], "permissions": {"actions": "write"}}),
+    )
+    .await;
+    assert_eq!(s, 403);
+    // a token over relay alone carries it
+    let (s, relay) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories": ["pulseengine/relay"]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{relay}");
+    assert_eq!(relay["permissions"]["actions"], "write");
+    // narrowed to another repository: the relay token is revoked by the sweep
+    t.store
+        .set_grant_on(
+            "a1",
+            Grant::ActionsWrite,
+            true,
+            &["pulseengine/rivet".into()],
+        )
+        .await
+        .unwrap();
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    let revoked = t.gh.lock().unwrap().revoked.clone();
+    assert!(
+        revoked.contains(&relay["token"].as_str().unwrap().to_string()),
+        "{revoked:?}"
+    );
+    assert!(!revoked.contains(&all["token"].as_str().unwrap().to_string()));
+    // a grant without --repo still covers all of them
+    t.store
+        .set_grant("a1", Grant::ActionsWrite, true)
+        .await
+        .unwrap();
+    let (s, v) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"permissions": {"actions": "write", "contents": "write"}}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
 }

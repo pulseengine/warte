@@ -29,7 +29,7 @@ pub const SWEEP_EVERY_S: u64 = 60;
 
 /// The permissions a token may carry, and the most each may be. `actions`
 /// write and `workflows` are never in the configured set: the operator grants
-/// `actions:write` and `workflows:write` per agent (see [`Grant`]).
+/// `actions:write` per agent (see [`Grant`]); `workflows` is never granted.
 const CEILING: [(&str, &str); 5] = [
     ("contents", "write"),
     ("pull_requests", "write"),
@@ -162,7 +162,7 @@ impl GithubAppConfig {
             let Some((_, max)) = CEILING.iter().find(|(c, _)| c == k) else {
                 if k == "workflows" {
                     return Err(
-                        "[github_app] workflows is never in the configured set; grant workflows:write per agent with `warte agents repos grant`".into(),
+                        "[github_app] workflows is never in the configured set, and never granted per agent (owner decision 2026-12-02)".into(),
                     );
                 }
                 return Err(format!(
@@ -282,17 +282,30 @@ pub fn token_agent(token: &str) -> Option<String> {
 pub enum Grant {
     /// `actions: write`, to re-run jobs.
     ActionsWrite,
-    /// `workflows: write`, to push changes under `.github/workflows/`
-    /// (REQ-GHTOKEN-005; owner decision 2026-11-22).
-    WorkflowsWrite,
+    /// `read-only`: the agent's tokens carry `contents: read` and nothing
+    /// else, whatever the configured set says (REQ-GHTOKEN-007; owner
+    /// decision 2026-12-01). Lowers, never raises; excludes actions:write.
+    ReadOnly,
+}
+
+/// Why `workflows:write` is refused: withdrawn by the owner on 2026-12-02
+/// (REQ-GHTOKEN-005). Workflow files change through the owner's own push.
+pub const WORKFLOWS_WITHDRAWN: &str = "workflows:write is withdrawn (owner decision 2026-12-02): workflow files change through the owner's push, never with an agent token; grantable are actions:write and read-only";
+
+/// What a read-only agent's tokens carry: contents and metadata, read.
+pub fn read_only_permissions() -> BTreeMap<String, String> {
+    [("contents", "read"), ("metadata", "read")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 impl Grant {
-    /// The CLI spelling, `actions:write` or `workflows:write`.
+    /// The CLI spelling, `actions:write` or `read-only`.
     pub fn parse(s: &str) -> Option<Grant> {
         match s {
             "actions:write" => Some(Grant::ActionsWrite),
-            "workflows:write" => Some(Grant::WorkflowsWrite),
+            "read-only" => Some(Grant::ReadOnly),
             _ => None,
         }
     }
@@ -300,7 +313,7 @@ impl Grant {
     pub fn as_str(self) -> &'static str {
         match self {
             Grant::ActionsWrite => "actions:write",
-            Grant::WorkflowsWrite => "workflows:write",
+            Grant::ReadOnly => "read-only",
         }
     }
 }
@@ -308,15 +321,86 @@ impl Grant {
 /// What the operator assigned to one agent.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Assignment {
+    /// The listed repositories; empty when `all_account` is set.
     pub repos: Vec<String>,
     pub actions_write: bool,
-    pub workflows_write: bool,
+    /// A workflows:write grant stored before v1.6.66: listed so the operator
+    /// sees it, never minted (REQ-GHTOKEN-005).
+    pub workflows_withdrawn: bool,
+    /// Tokens carry `contents: read` only (REQ-GHTOKEN-007).
+    pub read_only: bool,
+    /// Tokens reach every repository of this account's installation; only on
+    /// a read-only agent (REQ-GHTOKEN-007).
+    pub all_account: Option<String>,
+    /// actions:write only on these repositories; None: all of the agent's
+    /// (REQ-GHTOKEN-008).
+    pub actions_repos: Option<Vec<String>>,
+}
+
+/// Whether a token over `repos` may carry a write grant limited to `only`:
+/// every repository inside the list (an every-repository token never is).
+pub fn within(only: &Option<Vec<String>>, repos: &[String]) -> bool {
+    match only {
+        None => true,
+        Some(list) => repos
+            .iter()
+            .all(|r| !r.ends_with("/*") && list.iter().any(|x| x.eq_ignore_ascii_case(r))),
+    }
+}
+
+impl Assignment {
+    /// Whether a repository is within the assignment.
+    pub fn covers(&self, repo: &str) -> bool {
+        match &self.all_account {
+            Some(a) => repo
+                .split('/')
+                .next()
+                .is_some_and(|o| o.eq_ignore_ascii_case(a) && valid_repo(repo)),
+            None => self.repos.iter().any(|r| r.eq_ignore_ascii_case(repo)),
+        }
+    }
+
+    /// Whether the assignment names anything a token could reach.
+    pub fn is_empty(&self) -> bool {
+        self.repos.is_empty() && self.all_account.is_none()
+    }
+}
+
+/// How an every-repository token's scope is written in answers and the audit.
+pub fn all_of(account: &str) -> String {
+    format!("{account}/*")
 }
 
 /// The operator-set scope, in warte's database (REQ-GHTOKEN-002).
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+}
+
+/// name, repos, actions_write, workflows_write, read_only, all_account.
+type Row = (
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+);
+
+fn assignment((n, r, a, w, ro, all, ar): Row) -> (String, Assignment) {
+    let list = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
+    (
+        n,
+        Assignment {
+            repos: serde_json::from_str(&r).unwrap_or_default(),
+            actions_write: a != 0,
+            workflows_withdrawn: w != 0,
+            read_only: ro != 0,
+            all_account: all.filter(|s| !s.is_empty()),
+            actions_repos: list(ar),
+        },
+    )
 }
 
 fn db(e: sqlx::Error) -> String {
@@ -329,41 +413,64 @@ impl Store {
     }
 
     pub async fn get(&self, name: &str) -> Result<Option<Assignment>, String> {
-        let row: Option<(String, i64, i64)> = sqlx::query_as(
-            "SELECT repos, actions_write, workflows_write FROM agent_github WHERE name = ?",
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos FROM agent_github WHERE name = ?",
         )
         .bind(name)
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.map(|(r, a, w)| Assignment {
-            repos: serde_json::from_str(&r).unwrap_or_default(),
-            actions_write: a != 0,
-            workflows_write: w != 0,
-        }))
+        Ok(row.map(|r| assignment(r).1))
     }
 
     pub async fn list(&self) -> Result<Vec<(String, Assignment)>, String> {
-        let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
-            "SELECT name, repos, actions_write, workflows_write FROM agent_github ORDER BY name",
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos FROM agent_github ORDER BY name",
         )
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        Ok(rows
-            .into_iter()
-            .map(|(n, r, a, w)| {
-                let repos = serde_json::from_str(&r).unwrap_or_default();
-                (
-                    n,
-                    Assignment {
-                        repos,
-                        actions_write: a != 0,
-                        workflows_write: w != 0,
-                    },
-                )
-            })
-            .collect())
+        Ok(rows.into_iter().map(assignment).collect())
+    }
+
+    /// Every repository of `account`'s installation for a read-only agent
+    /// (REQ-GHTOKEN-007): refused unless the agent has `read-only` and the App
+    /// is installed on the account. Setting a list again ends it.
+    pub async fn set_all(
+        &self,
+        name: &str,
+        account: &str,
+        accounts: &[String],
+    ) -> Result<(), String> {
+        let Some(acct) = accounts.iter().find(|a| a.eq_ignore_ascii_case(account)) else {
+            return Err(format!(
+                "{account} is not an account the App is installed on ({})",
+                accounts.join(", ")
+            ));
+        };
+        match self.get(name).await? {
+            None => {
+                return Err(format!(
+                    "{name} has no assignment; set repositories and grant read-only first"
+                ))
+            }
+            Some(a) if !a.read_only => {
+                return Err(format!(
+                    "{name} is not read-only; --all is accepted only with read-only"
+                ))
+            }
+            Some(_) => {}
+        }
+        sqlx::query(
+            "UPDATE agent_github SET all_account = ?, repos = '[]', updated_at = ? WHERE name = ? AND read_only = 1",
+        )
+        .bind(acct)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(name)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
     }
 
     /// Replace an agent's repositories (1..=MAX_REPOS, each `owner/name`).
@@ -403,7 +510,7 @@ impl Store {
         v.sort();
         sqlx::query(
             "INSERT INTO agent_github (name, repos, actions_write, updated_at) VALUES (?, ?, 0, ?)
-             ON CONFLICT(name) DO UPDATE SET repos = excluded.repos, updated_at = excluded.updated_at",
+             ON CONFLICT(name) DO UPDATE SET repos = excluded.repos, all_account = NULL, updated_at = excluded.updated_at",
         )
         .bind(name)
         .bind(serde_json::to_string(&v).unwrap_or_default())
@@ -429,25 +536,96 @@ impl Store {
         self.set_grant(name, Grant::ActionsWrite, on).await
     }
 
-    /// Grant or take back `workflows: write` for an agent that has
-    /// repositories (REQ-GHTOKEN-005).
-    pub async fn set_workflows_write(&self, name: &str, on: bool) -> Result<(), String> {
-        self.set_grant(name, Grant::WorkflowsWrite, on).await
+    /// Clear a workflows:write grant stored before v1.6.66, so the listing
+    /// stops showing it (REQ-GHTOKEN-005). It is never minted either way.
+    pub async fn clear_withdrawn_workflows(&self, name: &str) -> Result<bool, String> {
+        let r = sqlx::query(
+            "UPDATE agent_github SET workflows_write = 0, updated_at = ? WHERE name = ? AND workflows_write != 0",
+        )
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(name)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(r.rows_affected() > 0)
     }
 
-    /// Grant or take back one per-agent permission.
+    /// Grant or take back one per-agent permission, on all of the agent's
+    /// repositories.
     pub async fn set_grant(&self, name: &str, grant: Grant, on: bool) -> Result<(), String> {
+        self.set_grant_on(name, grant, on, &[]).await
+    }
+
+    /// Grant or take back one per-agent permission. A write grant with
+    /// `repos` applies to those of the agent's repositories only
+    /// (REQ-GHTOKEN-008); without, to all of them. Taking a grant back drops
+    /// its list; to narrow it, grant it again with the smaller list.
+    pub async fn set_grant_on(
+        &self,
+        name: &str,
+        grant: Grant,
+        on: bool,
+        repos: &[String],
+    ) -> Result<(), String> {
+        let list: Option<String> = if repos.is_empty() || !on {
+            None
+        } else {
+            if grant == Grant::ReadOnly {
+                return Err("read-only applies to all of the agent's repositories; --repo is for write grants".into());
+            }
+            let Some(a) = self.get(name).await? else {
+                return Err(format!(
+                    "{name} has no repositories assigned; set them first"
+                ));
+            };
+            let mut v: Vec<String> = vec![];
+            for r in repos {
+                let Some(x) = a.repos.iter().find(|x| x.eq_ignore_ascii_case(r)) else {
+                    return Err(format!("{r} is not one of {name}'s repositories"));
+                };
+                if !v.contains(x) {
+                    v.push(x.clone());
+                }
+            }
+            v.sort();
+            Some(serde_json::to_string(&v).unwrap_or_default())
+        };
+        // read-only excludes the write grants, and --all needs read-only
+        // (REQ-GHTOKEN-007)
+        if let Some(a) = self.get(name).await? {
+            match (grant, on) {
+                (Grant::ActionsWrite, true) if a.read_only => {
+                    return Err(format!(
+                        "{name} is read-only; take read-only back before granting {}",
+                        grant.as_str()
+                    ))
+                }
+                (Grant::ReadOnly, true) if a.actions_write => {
+                    return Err(format!(
+                        "{name} has a write grant; take actions:write back first"
+                    ))
+                }
+                (Grant::ReadOnly, false) if a.all_account.is_some() => {
+                    return Err(format!(
+                        "{name} reaches every repository of an account; set a list of repositories before taking read-only back"
+                    ))
+                }
+                _ => {}
+            }
+        }
         // the column comes from a closed enum, never from input
         let sql = match grant {
             Grant::ActionsWrite => {
-                "UPDATE agent_github SET actions_write = ?, updated_at = ? WHERE name = ?"
+                "UPDATE agent_github SET actions_write = ?, actions_repos = ?, updated_at = ? WHERE name = ?"
             }
-            Grant::WorkflowsWrite => {
-                "UPDATE agent_github SET workflows_write = ?, updated_at = ? WHERE name = ?"
+            Grant::ReadOnly => {
+                // every arm takes the same four binds; ?2 (the list) is unused here
+                "UPDATE agent_github SET read_only = ?1, updated_at = ?3 WHERE name = ?4"
             }
         };
         let r = sqlx::query(sql)
             .bind(on as i64)
+            .bind(list)
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(name)
             .execute(&self.pool)
@@ -574,16 +752,8 @@ impl Broker {
             "expires_at": expires,
             "why": why,
         });
-        use std::io::Write;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.audit);
-        match file {
-            Ok(mut f) => {
-                let _ = writeln!(f, "{line}");
-            }
-            Err(e) => tracing::warn!("github-tokens audit: {}", e.kind()),
+        if let Err(e) = crate::jsonl::append_line(&self.audit, &line.to_string()) {
+            tracing::warn!("github-tokens audit: {}", e.kind());
         }
     }
 
@@ -605,7 +775,7 @@ impl Broker {
             }
         }
         let assigned = match self.store.get(agent).await {
-            Ok(Some(a)) if !a.repos.is_empty() => a,
+            Ok(Some(a)) if !a.is_empty() => a,
             Ok(_) => return fail(refuse(
                 403,
                 "no repositories are assigned to this agent; the operator assigns them on the host",
@@ -616,15 +786,31 @@ impl Broker {
             }
         };
         let mut repos: Vec<String> = Vec::new();
+        // every repository of the account (REQ-GHTOKEN-007): no list unless asked
+        let all = assigned
+            .all_account
+            .clone()
+            .filter(|_| req.repositories.is_none());
         for r in req.repositories.unwrap_or_else(|| assigned.repos.clone()) {
-            let Some(a) = assigned.repos.iter().find(|a| a.eq_ignore_ascii_case(&r)) else {
+            let found = match &assigned.all_account {
+                Some(_) if assigned.covers(&r) => Some(r.clone()),
+                Some(_) => None,
+                None => assigned
+                    .repos
+                    .iter()
+                    .find(|a| a.eq_ignore_ascii_case(&r))
+                    .cloned(),
+            };
+            let Some(a) = found else {
                 return fail(refuse(403, format!("{r} is not assigned to this agent")));
             };
-            if !repos.contains(a) {
-                repos.push(a.clone());
+            if !repos.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
+                repos.push(a);
             }
         }
-        if repos.is_empty() || repos.len() > MAX_REPOS {
+        if let Some(acct) = &all {
+            repos = vec![all_of(acct)];
+        } else if repos.is_empty() || repos.len() > MAX_REPOS {
             return fail(refuse(
                 400,
                 format!("ask for 1 to {MAX_REPOS} repositories"),
@@ -653,12 +839,15 @@ impl Broker {
         }
         repos.sort();
 
-        let mut base = self.cfg.permissions.clone();
-        if assigned.actions_write {
+        let mut base = if assigned.read_only {
+            read_only_permissions()
+        } else {
+            self.cfg.permissions.clone()
+        };
+        // a write grant limited to some repositories joins only a token
+        // whose repositories are all inside it (REQ-GHTOKEN-008)
+        if assigned.actions_write && within(&assigned.actions_repos, &repos) {
             base.insert("actions".into(), "write".into());
-        }
-        if assigned.workflows_write {
-            base.insert("workflows".into(), "write".into());
         }
         let perms = match req.permissions {
             None => base.clone(),
@@ -731,13 +920,20 @@ impl Broker {
             self.cfg.api_base.trim_end_matches('/'),
             installation
         );
+        // an every-repository token names no repositories: GitHub then
+        // scopes it to the whole installation
+        let body = if all.is_some() {
+            serde_json::json!({"permissions": perms})
+        } else {
+            serde_json::json!({"repositories": names, "permissions": perms})
+        };
         let resp = self
             .http
             .post(&url)
             .bearer_auth(&jwt)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .json(&serde_json::json!({"repositories": names, "permissions": perms}))
+            .json(&body)
             .send()
             .await;
         let resp = match resp {
@@ -839,11 +1035,17 @@ impl Broker {
             for x in lives {
                 let still = exists
                     && assigned.as_ref().is_some_and(|a| {
-                        x.repos.iter().all(|r| a.repos.contains(r))
-                            && (a.actions_write
+                        x.repos.iter().all(|r| match r.strip_suffix("/*") {
+                            Some(acct) => a.all_account.as_deref() == Some(acct),
+                            None => a.covers(r),
+                        }) && (!a.read_only
+                            || x.permissions
+                                .iter()
+                                .all(|(k, v)| v == "read" && (k == "contents" || k == "metadata")))
+                            && ((a.actions_write && within(&a.actions_repos, &x.repos))
                                 || x.permissions.get("actions").map(String::as_str)
                                     != Some("write"))
-                            && (a.workflows_write || !x.permissions.contains_key("workflows"))
+                            && !x.permissions.contains_key("workflows")
                     });
                 if still {
                     continue;
@@ -992,21 +1194,37 @@ pub mod cli {
     use super::*;
     use crate::cli::{AgentClientCommands, ReposCommands};
 
-    fn show(name: &str, a: &Assignment) {
-        let grants: Vec<&str> = [
-            (a.actions_write, "actions:write"),
-            (a.workflows_write, "workflows:write"),
-        ]
-        .iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, g)| *g)
-        .collect();
+    /// One line per agent: its scope and grants, a limited grant with its
+    /// repositories (`actions:write on owner/name`).
+    pub fn line(name: &str, a: &Assignment) -> String {
+        let on = |g: &str, only: &Option<Vec<String>>| match only {
+            Some(l) => format!("{g} on {}", l.join(" ")),
+            None => g.to_string(),
+        };
+        let mut grants: Vec<String> = vec![];
+        if a.actions_write {
+            grants.push(on("actions:write", &a.actions_repos));
+        }
+        if a.workflows_withdrawn {
+            grants.push("workflows:write withdrawn, not minted".into());
+        }
+        if a.read_only {
+            grants.push("read-only".into());
+        }
         let grant = if grants.is_empty() {
             String::new()
         } else {
             format!("  ({})", grants.join(", "))
         };
-        println!("{name}: {}{grant}", a.repos.join(" "));
+        let scope = match &a.all_account {
+            Some(acct) => format!("every repository of {acct}"),
+            None => a.repos.join(" "),
+        };
+        format!("{name}: {scope}{grant}")
+    }
+
+    fn show(name: &str, a: &Assignment) {
+        println!("{}", line(name, a));
     }
 
     /// `warte agents repos …`, on the host, against the database directly.
@@ -1032,12 +1250,20 @@ pub mod cli {
                     Some(a) => show(&name, &a),
                     None => return Err(format!("{name} has no repositories assigned")),
                 },
-                ReposCommands::Set { name, repos } => {
+                ReposCommands::Set { name, repos, all } => {
                     if !store.agent_exists(&name).await? {
                         eprintln!("note: no agent named {name} is registered yet");
                     }
-                    let v = store.set_repos(&name, &repos, &accounts).await?;
-                    println!("{name}: {}", v.join(" "));
+                    match all {
+                        Some(acct) => {
+                            store.set_all(&name, &acct, &accounts).await?;
+                            println!("{name}: every repository of {acct} (read-only)");
+                        }
+                        None => {
+                            let v = store.set_repos(&name, &repos, &accounts).await?;
+                            println!("{name}: {}", v.join(" "));
+                        }
+                    }
                 }
                 ReposCommands::Clear { name } => {
                     if !store.clear(&name).await? {
@@ -1045,18 +1271,40 @@ pub mod cli {
                     }
                     println!("{name}: cleared; live tokens are revoked within a minute");
                 }
-                ReposCommands::Grant { name, permission }
+                ReposCommands::Grant {
+                    name, permission, ..
+                } if permission == "workflows:write" => {
+                    return Err(format!("{name}: {WORKFLOWS_WITHDRAWN}"));
+                }
+                // clears a grant stored before v1.6.66 from the listing
+                ReposCommands::Revoke { name, permission } if permission == "workflows:write" => {
+                    if store.clear_withdrawn_workflows(&name).await? {
+                        println!("{name}: the withdrawn workflows:write grant is cleared");
+                    } else {
+                        println!("{name}: holds no workflows:write grant");
+                    }
+                }
+                ReposCommands::Grant {
+                    name, permission, ..
+                }
                 | ReposCommands::Revoke { name, permission }
                     if Grant::parse(&permission).is_none() =>
                 {
                     return Err(format!(
-                        "{name}: only actions:write and workflows:write can be granted per agent, not {permission:?}"
+                        "{name}: only actions:write and read-only can be granted per agent, not {permission:?}"
                     ));
                 }
-                ReposCommands::Grant { name, permission } => {
+                ReposCommands::Grant {
+                    name,
+                    permission,
+                    repos,
+                } => {
                     let g = Grant::parse(&permission).expect("checked above");
-                    store.set_grant(&name, g, true).await?;
-                    println!("{name}: {} granted", g.as_str());
+                    store.set_grant_on(&name, g, true, &repos).await?;
+                    match store.get(&name).await? {
+                        Some(a) => println!("{} (granted)", line(&name, &a)),
+                        None => println!("{name}: {} granted", g.as_str()),
+                    }
                 }
                 ReposCommands::Revoke { name, permission } => {
                     let g = Grant::parse(&permission).expect("checked above");
