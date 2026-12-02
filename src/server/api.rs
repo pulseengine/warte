@@ -105,6 +105,7 @@ pub fn build_routes() -> Router<AppState> {
         .route("/glance", get(api_glance))
         .route("/reviews", get(api_reviews))
         .route("/outside", get(api_outside))
+        .route("/ci-red", get(api_ci_red))
         .route(
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
@@ -2652,6 +2653,31 @@ async fn api_outside(State(state): State<AppState>) -> axum::response::Response 
     match &state.outside {
         None => plain(StatusCode::NOT_FOUND, "no [outside] configured"),
         Some(s) => Json(s.lock().map(|g| g.clone()).unwrap_or_default()).into_response(),
+    }
+}
+
+/// Red workflows and their routing (REQ-ROUTE-001): ids, links and times,
+/// never error text. Signed-in only, like the work views.
+async fn api_ci_red(State(state): State<AppState>) -> axum::response::Response {
+    if !reviews_allowed(&state) {
+        return plain(
+            StatusCode::UNAUTHORIZED,
+            "red-run routing needs [auth], or a warte bound to loopback",
+        );
+    }
+    match &state.routing {
+        None => plain(StatusCode::NOT_FOUND, "no [routing] configured"),
+        Some(s) => {
+            let st = s.lock().map(|g| g.clone()).unwrap_or_default();
+            let org = state
+                .briefing
+                .as_ref()
+                .and_then(|b| b.latest())
+                .map(|b| b.facts.org)
+                .unwrap_or_default();
+            Json(serde_json::json!({ "red": crate::routing::public_view(&st, &org) }))
+                .into_response()
+        }
     }
 }
 

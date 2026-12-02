@@ -276,7 +276,7 @@ pub fn red_runs(
     for r in recs.iter().filter(|r| public.contains(&r.repo)) {
         let kind = if r.ev == "schedule" {
             "schedule"
-        } else if r.ev == "push" {
+        } else if r.ev == "push" || r.ev == "workflow_dispatch" {
             match (&r.br, default_branches.get(&r.repo)) {
                 (Some(b), Some(d)) if b == d => "main",
                 (Some(_), _) => continue,

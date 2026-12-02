@@ -52,6 +52,7 @@ pub mod reports;
 pub mod requeue;
 pub mod reviews;
 pub mod rivetext;
+pub mod routing;
 pub mod server;
 pub mod sessions;
 pub mod skills;

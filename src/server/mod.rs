@@ -24,6 +24,8 @@ pub struct AppState {
     pub reviews: Option<crate::reviews::Shared>,
     /// Outside contributions (REQ-OUTSIDE-001), with `[outside]` and sources.
     pub outside: Option<crate::outside::Shared>,
+    /// Red-run routing state (REQ-ROUTE-001), when `[routing]` is configured.
+    pub routing: Option<crate::routing::Shared>,
     pub realtime: Arc<crate::realtime::EventBroadcaster>,
     pub status: Arc<crate::status::StatusClient>,
     /// The ground station, when `[hub]` is configured.
@@ -111,6 +113,9 @@ pub async fn serve(config: Config, db: Database) -> anyhow::Result<()> {
     let state = build_state(config.clone(), db)?;
     let instance_id = state.config.instance_id();
     crate::alerts::spawn(state.clone()); // REQ-ALERT-001
+    if let Some(r) = state.routing.clone() {
+        crate::routing::run::spawn(state.clone(), r); // REQ-ROUTE-001
+    }
     let history = state.machines.as_ref().and_then(|m| m.history().cloned());
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
@@ -353,6 +358,13 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         None => None,
     };
 
+    if let Some(r) = &config.routing {
+        r.check().map_err(anyhow::Error::msg)?;
+        if config.github_app.is_none() {
+            anyhow::bail!("[routing] needs [github_app]: warte reads runs with the App");
+        }
+    }
+
     let expiry = {
         let cfg = config.expiry.clone().unwrap_or_default();
         cfg.check().map_err(anyhow::Error::msg)?;
@@ -425,6 +437,10 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             crate::reviews::spawn(r, config.github_app.clone(), shared.clone());
             shared
         }),
+        routing: config
+            .routing
+            .as_ref()
+            .map(|_| crate::routing::Shared::default()),
         outside: match (&config.outside, &config.reviews) {
             (Some(o), Some(r)) => {
                 let shared: crate::outside::Shared = Default::default();

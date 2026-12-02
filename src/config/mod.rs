@@ -151,6 +151,10 @@ pub struct Config {
     /// watch per `[[reviews.sources]]`, and who counts as inside.
     #[serde(default)]
     pub outside: Option<crate::outside::OutsideConfig>,
+    /// Red runs route themselves (REQ-ROUTE-001): the coordinator agent and the
+    /// App installation warte reads runs with.
+    #[serde(default)]
+    pub routing: Option<crate::routing::RoutingConfig>,
     /// The issue triage queue (REQ-TRIAGE-001).
     #[serde(default)]
     pub triage: Option<crate::triage::TriageConfig>,
@@ -501,6 +505,7 @@ impl Default for Config {
             glance: None,
             reviews: None,
             outside: None,
+            routing: None,
             canaries: None,
             expiry: None,
             notify: None,

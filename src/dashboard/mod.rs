@@ -281,6 +281,8 @@ pub async fn jobs_partial(State(state): State<crate::server::AppState>) -> Respo
 pub fn attention(
     findings: &[crate::probe::Finding],
     red: &[crate::briefing::RedRun],
+    escalated: &[crate::routing::Entry],
+    now: i64,
 ) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
     let disks = findings
@@ -301,6 +303,23 @@ pub fn attention(
             "view": "ci-history",
         }));
     }
+    // REQ-ROUTE-003: a red run nobody answered, or answered not-ours
+    for e in escalated
+        .iter()
+        .filter(|e| e.escalated_at.is_some() && (e.answered.is_none() || e.not_ours.is_some()))
+    {
+        out.push(serde_json::json!({
+            "kind": "red-escalated",
+            "text": format!(
+                "{} {} red for {} h{}",
+                e.repo,
+                e.workflow,
+                (now - e.since).max(0) / 3600,
+                if e.not_ours.is_some() { ", not theirs" } else { ", unanswered" }
+            ),
+            "view": "ci-history",
+        }));
+    }
     out
 }
 
@@ -311,6 +330,17 @@ pub fn attention(
 pub(crate) async fn red_runs_now(
     state: &crate::server::AppState,
     now: i64,
+) -> Vec<crate::briefing::RedRun> {
+    red_runs_within(state, now, 2).await
+}
+
+/// [`red_runs_now`] over the last `days` of the ledger: red-run routing
+/// (REQ-ROUTE-001) keeps a workflow red until a later run passes, however
+/// long ago it failed.
+pub(crate) async fn red_runs_within(
+    state: &crate::server::AppState,
+    now: i64,
+    days: i64,
 ) -> Vec<crate::briefing::RedRun> {
     let (Some(hub), Some(b)) = (
         state.hub.clone(),
@@ -323,7 +353,7 @@ pub(crate) async fn red_runs_now(
             .map(|d| d.format("%Y-%m-%d").to_string())
             .unwrap_or_default()
     };
-    let (from, until) = (day(now - 2 * 86_400), day(now));
+    let (from, until) = (day(now - days * 86_400), day(now));
     let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
         .await
         .unwrap_or_default();
@@ -366,7 +396,12 @@ pub async fn nav_state(State(state): State<crate::server::AppState>) -> Response
         .as_ref()
         .map(|m| m.findings(now))
         .unwrap_or_default();
-    let attention = attention(&findings, &red_runs_now(&state, now).await);
+    let escalated: Vec<crate::routing::Entry> = state
+        .routing
+        .as_ref()
+        .and_then(|r| r.lock().ok().map(|s| s.entries.values().cloned().collect()))
+        .unwrap_or_default();
+    let attention = attention(&findings, &red_runs_now(&state, now).await, &escalated, now);
     axum::Json(serde_json::json!({
         "attention": attention,
         "hidden": hidden,
