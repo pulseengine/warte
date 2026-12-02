@@ -15,6 +15,7 @@
 //! This module is the pure part: the state, the step that decides what to
 //! send, the acks' check and the error lines' extraction.
 
+pub mod client;
 pub mod run;
 
 use serde::{Deserialize, Serialize};
@@ -483,6 +484,104 @@ pub fn names_run(pr: &Value, run: u64, since: i64) -> bool {
             .any(|needle| has_token(body, needle))
 }
 
+/// The inbox id of a red workflow: its latest failed run.
+pub fn inbox_id(e: &Entry) -> String {
+    format!("ci-red-{}", e.run)
+}
+
+/// The kinds `warte agent inbox` knows in this release.
+pub const INBOX_KINDS: [&str; 1] = ["ci-red.v1"];
+
+/// One agent's open items (REQ-ROUTE-005): the red workflows of the
+/// repositories it owns that are not answered or fixed, newest red first,
+/// each with the newest `ci-red.v1` row written to it for that workflow
+/// (`rows`: the agent's own rows). `mine` is the agent's row ids.
+pub fn inbox(
+    s: &State,
+    owners: &BTreeMap<String, String>,
+    mine: &BTreeSet<String>,
+    rows: &[Value],
+    now: i64,
+) -> Vec<Value> {
+    let mut items: Vec<&Entry> = s
+        .entries
+        .values()
+        .filter(|e| owners.get(&e.repo).is_some_and(|a| mine.contains(a)))
+        .filter(|e| e.notified && e.answered.is_none() && e.not_ours.is_none())
+        .collect();
+    items.sort_by(|a, b| b.since.cmp(&a.since).then(a.repo.cmp(&b.repo)));
+    items
+        .into_iter()
+        .map(|e| {
+            let row = rows.iter().find(|r| {
+                r["repo"] == e.repo.as_str()
+                    && r["workflow"] == e.workflow.as_str()
+                    && r["kind"] == e.kind.as_str()
+            });
+            json!({
+                "kind": "ci-red.v1",
+                "id": inbox_id(e),
+                "repo": e.repo,
+                "workflow": e.workflow,
+                "red_kind": e.kind,
+                "url": row.and_then(|r| r["url"].as_str()).unwrap_or(""),
+                "jobs": row.map(|r| r["jobs"].clone()).unwrap_or(json!([])),
+                "errors": row.map(|r| r["errors"].clone()).unwrap_or(json!([])),
+                "since": e.since,
+                "age_s": (now - e.since).max(0),
+                "escalated": e.escalated_at.is_some(),
+            })
+        })
+        .collect()
+}
+
+/// An ack from `warte agent ack` (REQ-ROUTE-005): the item must be an open
+/// red workflow of a repository the agent owns. Returns the agent row to
+/// write to and the `ci-red-ack.v1` content.
+pub fn ack_for(
+    s: &State,
+    owners: &BTreeMap<String, String>,
+    mine: &BTreeSet<String>,
+    id: &str,
+    action: &str,
+    arg: Option<&str>,
+) -> Result<(String, Value), String> {
+    let e = s
+        .entries
+        .values()
+        .find(|e| inbox_id(e) == id)
+        .ok_or_else(|| "id: no open red run with this id".to_string())?;
+    let agent = owners
+        .get(&e.repo)
+        .filter(|a| mine.contains(*a))
+        .ok_or_else(|| "id: the repository is not this agent's".to_string())?;
+    let mut v =
+        json!({"schema_version": 1, "repo": e.repo, "workflow": e.workflow, "action": action});
+    match (action, arg) {
+        ("claimed", None) => {}
+        ("fix-pr", Some(n)) => {
+            v["pr"] = Value::from(
+                n.parse::<u64>()
+                    .map_err(|_| "fix-pr: a PR number".to_string())?,
+            )
+        }
+        ("not-ours", Some(r)) => v["reason"] = Value::from(r),
+        _ => {
+            return Err(format!(
+                "action: claimed, fix-pr <n>, or not-ours <{}>",
+                REASONS.join("|")
+            ))
+        }
+    }
+    parse_ack(&v).ok_or_else(|| {
+        format!(
+            "not-ours: one of {}; fix-pr: a number above 0",
+            REASONS.join(", ")
+        )
+    })?;
+    Ok((agent.clone(), v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,5 +868,53 @@ mod tests {
         c.escalate_after_h = 24;
         c.coordinator = " ".into();
         assert!(c.check().unwrap_err().contains("coordinator"));
+    }
+
+    // rivet: verifies REQ-ROUTE-005
+    #[test]
+    fn the_inbox_lists_only_the_agents_open_red_runs_and_acks_only_its_own() {
+        let mut s = State::default();
+        let owners: BTreeMap<String, String> = [
+            ("jig".to_string(), "row-jig".to_string()),
+            ("kiln".to_string(), "row-kiln".to_string()),
+        ]
+        .into();
+        let r = [
+            red("jig", "CI", "main", 7, 100),
+            red("jig", "Nightly", "schedule", 8, 200),
+            red("kiln", "CI", "main", 9, 300),
+        ];
+        step(&mut s, &r, &owners, &[], 24 * H, 400);
+        let mine: BTreeSet<String> = ["row-jig".to_string()].into();
+        let rows = vec![json!({"repo": "jig", "workflow": "CI", "kind": "main",
+            "url": "https://github.com/example-org/jig/actions/runs/7",
+            "jobs": [{"job": "test", "step": "cargo test"}], "errors": ["boom"]})];
+        let items = inbox(&s, &owners, &mine, &rows, 1000);
+        let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            ["ci-red-8", "ci-red-7"],
+            "newest red first, kiln is not mine"
+        );
+        assert_eq!(items[1]["errors"], json!(["boom"]));
+        assert_eq!(items[1]["age_s"], 900);
+        // an ack for my item is written to my row; another agent's or an unknown id is refused
+        let (row, v) = ack_for(&s, &owners, &mine, "ci-red-7", "fix-pr", Some("47")).unwrap();
+        assert_eq!(row, "row-jig");
+        assert_eq!(
+            parse_ack(&v),
+            Some(("jig".into(), "CI".into(), Ack::FixPr(47)))
+        );
+        assert!(ack_for(&s, &owners, &mine, "ci-red-9", "claimed", None).is_err());
+        assert!(ack_for(&s, &owners, &mine, "ci-red-1", "claimed", None).is_err());
+        assert!(ack_for(&s, &owners, &mine, "ci-red-7", "not-ours", Some("because")).is_err());
+        assert!(ack_for(&s, &owners, &mine, "ci-red-7", "fix-pr", Some("x")).is_err());
+        assert!(ack_for(&s, &owners, &mine, "ci-red-7", "claimed", Some("x")).is_err());
+        // once acked, the item leaves the inbox
+        let acks = [("row-jig".to_string(), v, 1000)];
+        step(&mut s, &r, &owners, &acks, 24 * H, 1100);
+        let items = inbox(&s, &owners, &mine, &rows, 1200);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "ci-red-8");
     }
 }

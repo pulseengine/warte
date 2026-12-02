@@ -246,7 +246,7 @@ const ALL_RIGHTS: [&str; 14] = [
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 13] = [
+const ROUTES: [(&str, &str); 15] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -258,6 +258,8 @@ const ROUTES: [(&str, &str); 13] = [
     ("/api/triage/done", "triage:write"),
     ("/api/news/state", "news:write"),
     ("/api/agents/{id}/github-token", "github:token"),
+    ("/api/agents/{id}/inbox", "agents:data"),
+    ("/api/agents/{id}/inbox/ack", "agents:data"),
     ("/api/reports/seam-check", "reports:write:seam-check"),
     ("/api/alerts/triage/verdict", "alerts:triage"),
 ];
@@ -329,6 +331,7 @@ async fn every_route_accepts_a_token_with_its_right() {
         // triage among them): only "not refused".
         if !path.ends_with("/costs")
             && !path.ends_with("/github-token")
+            && !path.ends_with("/inbox/ack")
             && !path.ends_with("/skill-usage")
             && !path.ends_with("/briefing")
             && !path.ends_with("/triage/done")

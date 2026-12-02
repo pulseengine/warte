@@ -382,6 +382,29 @@ pub enum AgentClientCommands {
         #[command(flatten)]
         conn: AgentConn,
     },
+    /// This agent's open red runs (ci-red v1): exit 0, 2 when warte cannot be reached
+    Inbox {
+        #[command(flatten)]
+        conn: AgentConn,
+        /// Kinds to list, comma-separated (default: every kind this warte knows)
+        #[arg(long, value_delimiter = ',')]
+        kinds: Vec<String>,
+        /// text or json
+        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+        format: String,
+    },
+    /// Answer an inbox item: claimed, fix-pr <n>, or not-ours <reason>
+    Ack {
+        /// The item id the inbox printed (ci-red-<run id>)
+        id: String,
+        /// claimed, fix-pr or not-ours
+        #[arg(value_parser = ["claimed", "fix-pr", "not-ours"])]
+        action: String,
+        /// The PR number (fix-pr) or reason code (not-ours: infra, upstream, other-repo, flaky, config)
+        arg: Option<String>,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
 }
 
 /// How the client reaches warte and proves which agent it is.

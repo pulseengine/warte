@@ -111,3 +111,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-01T22:00:00Z
+
+  - id: REQ-ROUTE-005
+    type: requirement
+    title: "An agent reads and answers its own red runs with warte's CLI"
+    status: verified
+    release: v1.6.65
+    description: "`warte agent inbox [--kinds k1,k2] [--format text|json]` SHALL print, with the agent's own warte token, the open red runs of the repositories routing gives that agent (not answered, not not-ours, not fixed), newest red first, each with its id, repository, workflow, link, failing jobs and steps, the first error lines marked as data, its age and whether it escalated; an empty inbox SHALL print nothing. It SHALL exit 0 on an answer, 2 when warte cannot be reached and 1 when warte refuses. Kinds the warte does not know SHALL be named in the JSON answer, never an error. `warte agent ack <id> claimed|fix-pr <n>|not-ours <reason>` SHALL store a ci-red-ack.v1 row on the agent's own row. Both routes SHALL be bound to the token's own agent name with right agents:data; an id of another agent's repository SHALL be refused. Seam notice-warte/ci-red."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-ROUTE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:45:00Z
+
+  - id: TEST-ROUTE-002
+    type: verification
+    title: The inbox and ack answer only the token's own agent, through the real router
+    status: verified
+    release: v1.6.65
+    description: "tests/routing.rs an_agent_reads_and_answers_only_its_own_red_runs: with two agents and a red run each, jig's inbox lists only ci-red-7 and names flake-report.v1 as unsupported; jig's token on kiln's inbox is 403, an ack for kiln's run is 409, no token is 401; jig's fix-pr 47 is stored as a ci-red-ack.v1 row on jig's agents row and parses back. the_inbox_text_quotes_error_lines_as_data: the text form names id, age and escalation, lists the failing step and at most 3 error lines marked as data, and prints nothing for an empty inbox. src/routing/mod.rs the_inbox_lists_only_the_agents_open_red_runs_and_acks_only_its_own: newest first, another agent's and unknown ids and bad arguments refused, an acked item leaves the inbox. Negative control on 2026-12-01: the inbox route bound to no agent failed the first test."
+    links:
+      - type: verifies
+        target: REQ-ROUTE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:45:00Z

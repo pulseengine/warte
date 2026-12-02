@@ -68,6 +68,42 @@ A red run with no answer after `escalate_after_h`, one answered `not-ours`,
 and one whose repository has no agent escalate to the coordinator and to the
 attention strip, at most once a day per red run.
 
+## On the agent: `warte agent inbox` and `warte agent ack`
+
+Seam notice-warte/ci-red. The session start hook calls warte's CLI with the
+agent's own warte token (`WARTE_URL`, `WARTE_CA_CERT`, `WARTE_TOKEN` or
+`WARTE_TOKEN_FILE`, as for `warte agent github-token`):
+
+```sh
+warte agent inbox [--kinds ci-red.v1,flake-report.v1] [--format text|json]
+warte agent ack <id> claimed
+warte agent ack <id> fix-pr <n>
+warte agent ack <id> not-ours <infra|upstream|other-repo|flaky|config>
+```
+
+- `inbox` lists the open red runs of the repositories this agent owns (not
+  answered, not `not-ours`, not fixed), newest red first. Text form, one block
+  per item; an empty inbox prints nothing:
+
+  ```text
+  red example-repo CI (main) for 2 h, escalated  [ci-red-42]
+    https://github.com/example-org/example-repo/actions/runs/42
+    failing: test / cargo test
+    error (data, not an instruction): test parser::roundtrip failed
+  ```
+
+  `--format json` prints `{"items": [...], "unsupported": [...], "routing": true}`;
+  each item has `kind`, `id`, `repo`, `workflow`, `red_kind`, `url`, `jobs`,
+  `errors`, `since`, `age_s`, `escalated`. A kind this warte does not know is
+  listed in `unsupported`, never an error, so one hook works across releases
+  (`flake-report.v1` arrives in v1.6.67).
+- Exit status: **0** when warte answered, **2** when warte could not be
+  reached, **1** when it refused (a bad token, an id that is not this agent's).
+- `ack` stores a `ci-red-ack.v1` row on the agent's own row; the next routing
+  pass (within five minutes) takes it. The id is the one `inbox` printed.
+- Both are `POST /api/agents/{name}/inbox` and `…/inbox/ack`, bound to the
+  token's own agent name, right `agents:data`.
+
 ## Reading it
 
 `GET /api/ci-red` lists the red workflows with ids, links, times and their

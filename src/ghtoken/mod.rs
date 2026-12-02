@@ -1081,6 +1081,17 @@ pub mod cli {
     /// `warte agent …`, on the agent's machine. Nothing is written to a file.
     pub async fn client(action: AgentClientCommands) -> i32 {
         let (conn, repos, mode) = match action {
+            AgentClientCommands::Inbox {
+                conn,
+                kinds,
+                format,
+            } => return crate::routing::client::inbox(conn, kinds, &format).await,
+            AgentClientCommands::Ack {
+                id,
+                action,
+                arg,
+                conn,
+            } => return crate::routing::client::ack(conn, &id, &action, arg.as_deref()).await,
             AgentClientCommands::GithubToken { conn, repos, json } => {
                 (conn, repos, if json { "json" } else { "token" })
             }
