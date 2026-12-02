@@ -357,6 +357,11 @@ b.hot { background: none; }
 }
 @media (max-width: 640px) {
   .header { padding: .6rem 1rem; }
+  /* a signed-in who line is too long for the first row on a phone: it would
+     push the switcher to the left edge, and its panel, anchored on its right,
+     off the screen. Keep the switcher top right; the who line gets its own row. */
+  .appswitch { order: 1; margin-left: auto; }
+  .header .who { order: 2; flex-basis: 100%; margin-left: 0; }
   .hero { grid-template-columns: 1fr; gap: .8rem; }
   .radar { display: none; }
   .runway { height: 32px; gap: 3px; }

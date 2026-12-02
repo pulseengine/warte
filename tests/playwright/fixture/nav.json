@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "home": {"name": "tower", "url": "/"},
+  "apps": [
+    {"id": "warte", "name": "warte", "url": "/warte/", "desc": "control tower", "mark": "見"},
+    {"id": "photos", "name": "Photos", "url": "/photos/", "mark": "光"},
+    {"id": "login", "name": "Login", "url": "https://login.example/"}
+  ]
+}
