@@ -114,6 +114,34 @@ warte agent ack <id> not-ours <infra|upstream|other-repo|flaky|config>
 `GET /api/ci-red` lists the red workflows with ids, links, times and their
 routing state, never error text; signed-in only (or a warte on loopback).
 
+## Flake rate: `flake-report.v1`
+
+Since warte v1.6.67 (REQ-FLAKE-001..003), from the ledger alone, once an hour.
+A **flip** is a job that failed in one attempt of a run and passed in a later
+attempt of the same run (the same commit). Not flips: a cancelled attempt
+then a pass (the queue), and a failure that carries an infrastructure
+signature or never got a runner (an **infra re-run**). A fresh run on the same
+commit is not matched in v1: the ledger carries no head SHA.
+
+Over 14 days a job with **3 or more flips is flaky**, at any rate; 1 or 2 is
+"watch", shown by `GET /api/ci-flaky` and reported to nobody. Each repository
+with a flaky job gets one `flake-report.v1` row on its agent, an issue draft:
+
+```json
+{"schema_version": 1, "repo": "example-repo", "window_days": 14, "threshold": 3,
+ "jobs": [{"workflow": "CI", "job": "test", "flips": 3, "runs": 600, "rate": 0.005,
+           "flip_runs": ["https://github.com/example-org/example-repo/actions/runs/42"]}],
+ "escalated": false}
+```
+
+The session files the issue with its own token and answers with
+`flake-report-ack.v1`: `{"schema_version": 1, "repo": "example-repo", "issue": 12}`.
+A job is reported once; after the ack it is reported again only once it has 3
+more flips. A report unanswered for 7 days, and one for a repository without
+an agent, goes to the coordinator (at most daily). Infra re-runs go to the
+coordinator only, as one `flake-report.v1` row with `"kind": "infra"`, at most
+daily. `GET /api/ci-flaky` is signed-in only.
+
 ## Kill criteria
 
 ci-red v1 is broken if:
@@ -123,3 +151,7 @@ ci-red v1 is broken if:
 - an unanswered red run is not escalated by 25 hours, or is escalated twice
   within a day;
 - warte sends GitHub anything but a GET for it.
+- a failure then a pass on the same run is not counted as a flip, or a
+  cancelled or infra-signature attempt is;
+- a job with 3 flips in 14 days is not reported, or is reported twice while
+  its report is unanswered.

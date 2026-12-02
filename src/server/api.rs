@@ -108,6 +108,7 @@ pub fn build_routes() -> Router<AppState> {
         .route("/reviews", get(api_reviews))
         .route("/outside", get(api_outside))
         .route("/ci-red", get(api_ci_red))
+        .route("/ci-flaky", get(api_ci_flaky))
         .route(
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
@@ -2655,6 +2656,24 @@ async fn api_outside(State(state): State<AppState>) -> axum::response::Response 
     match &state.outside {
         None => plain(StatusCode::NOT_FOUND, "no [outside] configured"),
         Some(s) => Json(s.lock().map(|g| g.clone()).unwrap_or_default()).into_response(),
+    }
+}
+
+/// Flake rate per job over 14 days (REQ-FLAKE-001): flaky and watch jobs,
+/// their reports, and infra re-runs. Signed-in only, like the work views.
+async fn api_ci_flaky(State(state): State<AppState>) -> axum::response::Response {
+    if !reviews_allowed(&state) {
+        return plain(
+            StatusCode::UNAUTHORIZED,
+            "the flake rate needs [auth], or a warte bound to loopback",
+        );
+    }
+    match &state.routing {
+        None => plain(StatusCode::NOT_FOUND, "no [routing] configured"),
+        Some(s) => {
+            let st = s.lock().map(|g| g.clone()).unwrap_or_default();
+            Json(crate::routing::flaky::view(&st.flake)).into_response()
+        }
     }
 }
 
