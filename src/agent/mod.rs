@@ -392,12 +392,7 @@ pub async fn rm_cli(
             "data_rows": rows,
             "reason": reason,
         });
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .and_then(|mut f| writeln!(f, "{line}"))
+        crate::jsonl::append_line(&log, &line.to_string())
             .map_err(|e| format!("removed, but the log {} failed: {e}", log.display()))?;
         Ok::<_, String>(format!("removed agent {id} ({name}), {rows} data row(s)"))
     };

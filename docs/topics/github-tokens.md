@@ -111,7 +111,9 @@ request within the hour gets the same live token back.
 - Issued tokens in memory only, never in the database, a file or a log.
 - `github-tokens.jsonl` next to the database: time, agent, outcome (issued,
   reused, refused, revoked), repositories, permissions, expiry, reason. Never
-  the token or a hash of it.
+  the token or a hash of it. Each record is one line, written in one piece
+  (since v1.6.66). Earlier versions could interleave records written at the
+  same moment; a reader skips a line that does not parse.
 
 Every minute warte revokes the live tokens of an agent whose row was removed
 (`warte agents rm`), whose repositories were narrowed or cleared, or whose

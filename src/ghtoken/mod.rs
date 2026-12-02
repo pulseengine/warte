@@ -752,16 +752,8 @@ impl Broker {
             "expires_at": expires,
             "why": why,
         });
-        use std::io::Write;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.audit);
-        match file {
-            Ok(mut f) => {
-                let _ = writeln!(f, "{line}");
-            }
-            Err(e) => tracing::warn!("github-tokens audit: {}", e.kind()),
+        if let Err(e) = crate::jsonl::append_line(&self.audit, &line.to_string()) {
+            tracing::warn!("github-tokens audit: {}", e.kind());
         }
     }
 
