@@ -108,6 +108,7 @@ pub fn build_routes() -> Router<AppState> {
         .route("/reviews", get(api_reviews))
         .route("/outside", get(api_outside))
         .route("/ci-red", get(api_ci_red))
+        .route("/ci-flaky", get(api_ci_flaky))
         .route(
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
@@ -2658,6 +2659,24 @@ async fn api_outside(State(state): State<AppState>) -> axum::response::Response 
     }
 }
 
+/// Flake rate per job over 14 days (REQ-FLAKE-001): flaky and watch jobs,
+/// their reports, and infra re-runs. Signed-in only, like the work views.
+async fn api_ci_flaky(State(state): State<AppState>) -> axum::response::Response {
+    if !reviews_allowed(&state) {
+        return plain(
+            StatusCode::UNAUTHORIZED,
+            "the flake rate needs [auth], or a warte bound to loopback",
+        );
+    }
+    match &state.routing {
+        None => plain(StatusCode::NOT_FOUND, "no [routing] configured"),
+        Some(s) => {
+            let st = s.lock().map(|g| g.clone()).unwrap_or_default();
+            Json(crate::routing::flaky::view(&st.flake)).into_response()
+        }
+    }
+}
+
 /// Red workflows and their routing (REQ-ROUTE-001): ids, links and times,
 /// never error text. Signed-in only, like the work views.
 async fn api_ci_red(State(state): State<AppState>) -> axum::response::Response {
@@ -2773,12 +2792,15 @@ async fn api_agent_inbox(
             .filter_map(|(c,)| serde_json::from_str(&c).ok()),
         );
     }
-    let items = if kinds.iter().any(|k| k == "ci-red.v1") {
-        let st = routing.lock().map(|g| g.clone()).unwrap_or_default();
-        crate::routing::inbox(&st, &owners, &mine, &rows, crate::hub::now())
-    } else {
-        vec![]
-    };
+    let st = routing.lock().map(|g| g.clone()).unwrap_or_default();
+    let now = crate::hub::now();
+    let mut items = vec![];
+    if kinds.iter().any(|k| k == "ci-red.v1") {
+        items.extend(crate::routing::inbox(&st, &owners, &mine, &rows, now));
+    }
+    if kinds.iter().any(|k| k == "flake-report.v1") {
+        items.extend(crate::routing::flaky::inbox(&st.flake, &owners, &mine, now));
+    }
     (
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -2811,22 +2833,41 @@ async fn api_agent_inbox_ack(
     };
     let (owners, mine) = inbox_scope(&state, &name).await;
     let st = routing.lock().map(|g| g.clone()).unwrap_or_default();
-    let (row, ack) = match crate::routing::ack_for(
-        &st,
-        &owners,
-        &mine,
-        &req.id,
-        &req.action,
-        req.arg.as_deref(),
-    ) {
+    let (kind, got) = if req.id.starts_with("flake-") {
+        (
+            "flake-report-ack.v1",
+            crate::routing::flaky::ack_for(
+                &st.flake,
+                &owners,
+                &mine,
+                &req.id,
+                &req.action,
+                req.arg.as_deref(),
+            ),
+        )
+    } else {
+        (
+            "ci-red-ack.v1",
+            crate::routing::ack_for(
+                &st,
+                &owners,
+                &mine,
+                &req.id,
+                &req.action,
+                req.arg.as_deref(),
+            ),
+        )
+    };
+    let (row, ack) = match got {
         Ok(x) => x,
         Err(e) => return plain(StatusCode::CONFLICT, &e),
     };
     let r = sqlx::query(
-        "INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) VALUES (?, ?, 'ci-red-ack.v1', ?, ?, ?)",
+        "INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(uuid::Uuid::now_v7().to_string())
     .bind(&row)
+    .bind(kind)
     .bind(ack.to_string())
     .bind(Utc::now().to_rfc3339())
     .bind(state.config.instance_id())

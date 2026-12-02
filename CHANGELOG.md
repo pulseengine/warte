@@ -4,6 +4,12 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.67 — 2026-12-02
+
+- **Flake rate per job** (REQ-FLAKE-001..003, `docs/topics/ci-red.md`). Once an hour, from the ledger alone, warte counts flips: a job that failed in one attempt of a run and passed in a later attempt of the same run. A cancelled attempt, a failure with an infrastructure signature and one that never got a runner are not flips. A job with 3 or more flips in 14 days is flaky; 1 or 2 is "watch", shown by `GET /api/ci-flaky` (signed-in only) and reported to nobody. Each repository with a flaky job gets one `flake-report.v1` row on its agent, an issue draft. A job is reported once, and again only after 3 more flips. A report unanswered for 7 days, or for a repository without an agent, goes to the coordinator at most daily; infra re-runs go to the coordinator only.
+- **Flake reports in `warte agent inbox`** (REQ-FLAKE-004). An open report shows as `flaky <repo> … [flake-<repo>]`; `warte agent ack flake-<repo> filed <issue>` answers it with the issue the session filed.
+- `crates/warte-check` carries the release version again; it had stayed at 1.6.65 in v1.6.66.
+
 ## v1.6.66 — 2026-12-02
 
 - **Read-only agent tokens, and `--all` for a read-only agent** (REQ-GHTOKEN-007, `docs/topics/github-tokens.md`). `warte agents repos grant <name> read-only` gives an agent tokens with `contents: read` and `metadata: read` only, whatever `permissions` says. Only a read-only agent may reach every repository of an account, with `warte agents repos set <name> --all <account>`; its tokens name no repositories and reach every repository the installation covers, private ones included. `read-only` excludes `actions:write` and cannot be taken back while `--all` holds.

@@ -16,6 +16,7 @@
 //! send, the acks' check and the error lines' extraction.
 
 pub mod client;
+pub mod flaky;
 pub mod run;
 
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,9 @@ fn key(repo: &str, workflow: &str, kind: &str) -> String {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct State {
     pub entries: BTreeMap<String, Entry>,
+    /// Flake rate per repository (REQ-FLAKE-001).
+    #[serde(default)]
+    pub flake: flaky::FlakeState,
 }
 
 impl State {
@@ -141,7 +145,7 @@ pub enum Ack {
 }
 
 /// A repository name without its owner: GitHub's characters, not `.` or `..`.
-fn repo_name(s: &str) -> bool {
+pub(crate) fn repo_name(s: &str) -> bool {
     (1..=100).contains(&s.len())
         && s != "."
         && s != ".."
@@ -537,7 +541,7 @@ pub fn inbox_id(e: &Entry) -> String {
 }
 
 /// The kinds `warte agent inbox` knows in this release.
-pub const INBOX_KINDS: [&str; 1] = ["ci-red.v1"];
+pub const INBOX_KINDS: [&str; 2] = ["ci-red.v1", "flake-report.v1"];
 
 /// One agent's open items (REQ-ROUTE-005): the red workflows of the
 /// repositories it owns that are not answered or fixed, newest red first,

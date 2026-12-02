@@ -407,14 +407,14 @@ pub enum AgentClientCommands {
         #[arg(long, default_value = "text", value_parser = ["text", "json"])]
         format: String,
     },
-    /// Answer an inbox item: claimed, fix-pr <n>, or not-ours <reason>
+    /// Answer an inbox item: claimed, fix-pr <n>, not-ours <reason>; a flake report: filed <issue>
     Ack {
         /// The item id the inbox printed (ci-red-<run id>)
         id: String,
-        /// claimed, fix-pr or not-ours
-        #[arg(value_parser = ["claimed", "fix-pr", "not-ours"])]
+        /// claimed, fix-pr, not-ours (red runs) or filed (flake reports)
+        #[arg(value_parser = ["claimed", "fix-pr", "not-ours", "filed"])]
         action: String,
-        /// The PR number (fix-pr) or reason code (not-ours: infra, upstream, other-repo, flaky, config)
+        /// The PR number (fix-pr), the issue number (filed) or reason code (not-ours: infra, upstream, other-repo, flaky, config)
         arg: Option<String>,
         #[command(flatten)]
         conn: AgentConn,

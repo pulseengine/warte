@@ -63,6 +63,30 @@ fn age(s: i64) -> String {
 pub fn text(items: &[Value]) -> String {
     let mut out = String::new();
     for i in items {
+        if i["kind"] == "flake-report.v1" {
+            out.push_str(&format!(
+                "flaky {} for {}{}  [{}]  answer: warte agent ack {} filed <issue>\n",
+                i["repo"].as_str().unwrap_or(""),
+                age(i["age_s"].as_i64().unwrap_or(0)),
+                if i["escalated"] == true {
+                    ", escalated"
+                } else {
+                    ""
+                },
+                i["id"].as_str().unwrap_or(""),
+                i["id"].as_str().unwrap_or(""),
+            ));
+            for j in i["jobs"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "  {} / {}: {} flips in {} runs\n",
+                    j["workflow"].as_str().unwrap_or(""),
+                    j["job"].as_str().unwrap_or(""),
+                    j["flips"],
+                    j["runs"]
+                ));
+            }
+            continue;
+        }
         out.push_str(&format!(
             "red {} {} ({}) for {}{}  [{}]\n",
             i["repo"].as_str().unwrap_or(""),

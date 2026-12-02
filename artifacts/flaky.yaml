@@ -1,0 +1,126 @@
+# Flake rate per repository. The owner approved the design on 2026-12-01:
+# flaky = 3 or more flips in 14 days at any rate; 1–2 flips are watch only.
+artifacts:
+  - id: REQ-FLAKE-001
+    type: requirement
+    title: "A flip is a failed then passed attempt of the same run, without an infrastructure cause"
+    status: verified
+    release: v1.6.67
+    description: "warte SHALL count, from the ledger over 14 days, per repository, workflow and job, the runs in which an attempt failed or timed out and a later attempt passed (a flip), and the runs of that job. A cancelled attempt SHALL NOT make a flip. A failure that carries an infrastructure signature (REQ-CI-005, REQ-QUEUE-003) or never got a runner SHALL be counted as an infra re-run of the repository instead."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-PREDICT-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:30:00Z
+
+  - id: REQ-FLAKE-002
+    type: requirement
+    title: "A job with 3 or more flips in 14 days is flaky at any rate; 1 or 2 is watch"
+    status: verified
+    release: v1.6.67
+    description: "A job SHALL be flaky with 3 or more flips in the 14-day window, whatever its run count; the rate (flips over runs) SHALL be shown, never decide. A job with 1 or 2 flips SHALL be listed as watch and reported to nobody."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-FLAKE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:30:00Z
+
+  - id: REQ-FLAKE-003
+    type: requirement
+    title: "Flaky jobs reach the repository's agent as one issue draft, answered or escalated"
+    status: verified
+    release: v1.6.67
+    description: "Each repository with a flaky job SHALL get one flake-report.v1 row on its agent listing its flaky jobs with flips, runs, rate and up to 10 flip links. The agent SHALL answer with flake-report-ack.v1 naming the issue it filed; an ack SHALL count only from the repository's own agent. A job SHALL be reported once, and after an ack again only once it has 3 more flips. A report unanswered for 7 days, and one for a repository without an agent, SHALL go to the coordinator, at most daily; infra re-runs SHALL go to the coordinator only, at most daily. warte SHALL NOT file issues. GET /api/ci-flaky SHALL answer a signed-in person only (or a warte bound to loopback)."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-FLAKE-001
+      - type: refines
+        target: REQ-ROUTE-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:30:00Z
+
+  - id: DD-FLAKE-001
+    type: design-decision
+    title: Flips come from attempts of one run, counted in the routing pass, with no GitHub request
+    status: verified
+    release: v1.6.67
+    description: "src/routing/flaky.rs counts flips from the job ledger (run id and attempt); src/routing/run.rs runs it once an hour inside the routing pass, reusing the owners, the coordinator and the agent data rows of red-run routing, and keeps what was reported in routing.json."
+    fields:
+      rationale: "Attempts of one run share the commit by construction, so no SHA is needed and nothing is guessed; a fresh dispatch run on the same commit is left out of v1 because the ledger carries no head SHA. Reading the ledger costs no GitHub request. Reusing the routing channel keeps one way for warte to reach a session."
+    links:
+      - type: satisfies
+        target: REQ-FLAKE-001
+      - type: satisfies
+        target: REQ-FLAKE-002
+      - type: satisfies
+        target: REQ-FLAKE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:30:00Z
+
+  - id: TEST-FLAKE-001
+    type: verification
+    title: Flip counting, the threshold, reporting and escalation are pinned with negative controls
+    status: verified
+    release: v1.6.67
+    description: "src/routing/flaky.rs: a failure then a pass of the same run is one flip, while cancelled then pass, a failure with an infra signature or without a runner (both infra re-runs), a failure never re-run or failing again, a first-attempt pass and a flip outside the window are not; 3 flips in 600 runs is flaky at rate 0.005 and 2 flips is watch, and only the flaky job is in the report; a report goes once, not again while unanswered, an ack from another agent is ignored, the owner's ack stops escalation and a new report needs 3 more flips; an unanswered report escalates after 7 days and then at most daily, a repository without an agent escalates at once, infra goes to the coordinator at most daily; bad acks are refused. tests/auth.rs the_flake_rate_answers_a_signed_in_person_only. Negative controls run on 2026-12-01, each failing a test: an infra failure counted as a flip, a cancelled attempt counted as failed, a threshold of 2, a re-report while unanswered, an ack from another agent counted."
+    links:
+      - type: verifies
+        target: REQ-FLAKE-001
+      - type: verifies
+        target: REQ-FLAKE-002
+      - type: verifies
+        target: REQ-FLAKE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-01T23:30:00Z
+
+  - id: REQ-FLAKE-004
+    type: requirement
+    title: "An agent sees its open flake reports in warte agent inbox and answers with the issue it filed"
+    status: verified
+    release: v1.6.67
+    description: "`warte agent inbox` SHALL list, per repository the agent owns, the flaky jobs reported and not yet answered (kind flake-report.v1, id flake-<repo>) with their flips and runs; `warte agent ack flake-<repo> filed <issue>` SHALL store a flake-report-ack.v1 row on the agent's own row. A repository of another agent, an action other than filed, and an issue number of 0 SHALL be refused."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-FLAKE-003
+      - type: refines
+        target: REQ-ROUTE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T00:00:00Z
+
+  - id: TEST-FLAKE-002
+    type: verification
+    title: The flake inbox item and its filed answer are pinned
+    status: verified
+    release: v1.6.67
+    description: "src/routing/flaky.rs the_inbox_lists_the_agents_unanswered_flake_reports_and_filed_closes_one: with flaky jobs in two repositories, kiln's agent sees only flake-kiln with 3 flips and its age; filed for loom, claimed, and filed 0 are refused; filed 12 is written to kiln's row and parses back, and after the next step the item leaves the inbox. tests/routing.rs the_inbox_text_shows_a_flake_report_and_how_to_answer_it pins the text block; an_agent_reads_and_answers_only_its_own_red_runs now names an unknown kind as unsupported."
+    links:
+      - type: verifies
+        target: REQ-FLAKE-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T00:00:00Z

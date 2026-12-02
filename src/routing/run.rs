@@ -19,6 +19,8 @@ pub const INTERVAL_S: u64 = 300;
 pub const WINDOW_DAYS: i64 = 14;
 /// The fix-PR search runs at most this often per red workflow.
 pub const SEARCH_EVERY_S: i64 = 3600;
+/// The flake counts are taken this often.
+pub const FLAKE_EVERY_S: i64 = 3600;
 /// Acks older than this are not read.
 const ACK_DAYS: i64 = 30;
 
@@ -69,13 +71,14 @@ pub(crate) fn org_of(state: &crate::server::AppState) -> String {
         .unwrap_or_default()
 }
 
-async fn acks(state: &crate::server::AppState, now: i64) -> Vec<(String, Value, i64)> {
+async fn acks(state: &crate::server::AppState, kind: &str, now: i64) -> Vec<(String, Value, i64)> {
     let since = chrono::DateTime::from_timestamp(now - ACK_DAYS * 86_400, 0)
         .map(|t| t.to_rfc3339())
         .unwrap_or_default();
     sqlx::query_as::<_, (String, String, String)>(
-        "SELECT agent_id, content, captured_at FROM agent_data WHERE data_type = 'ci-red-ack.v1' AND captured_at >= ? ORDER BY captured_at",
+        "SELECT agent_id, content, captured_at FROM agent_data WHERE data_type = ? AND captured_at >= ? ORDER BY captured_at",
     )
+    .bind(kind)
     .bind(since)
     .fetch_all(state.db.pool())
     .await
@@ -89,12 +92,13 @@ async fn acks(state: &crate::server::AppState, now: i64) -> Vec<(String, Value, 
     .collect()
 }
 
-async fn put_row(state: &crate::server::AppState, agent: &str, content: &Value) {
+async fn put_row(state: &crate::server::AppState, agent: &str, kind: &str, content: &Value) {
     let r = sqlx::query(
-        "INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) VALUES (?, ?, 'ci-red.v1', ?, ?, ?)",
+        "INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(uuid::Uuid::now_v7().to_string())
     .bind(agent)
+    .bind(kind)
     .bind(content.to_string())
     .bind(chrono::Utc::now().to_rfc3339())
     .bind(state.config.instance_id())
@@ -223,13 +227,13 @@ async fn pass(
         .iter()
         .find(|a| a.name == cfg.coordinator)
         .map(|a| a.id.clone());
-    let acks = acks(state, now).await;
+    let red_acks = acks(state, "ci-red-ack.v1", now).await;
     let mut st = shared.lock().map(|s| s.clone()).unwrap_or_default();
     let outs = super::step(
         &mut st,
         &red,
         &owners,
-        &acks,
+        &red_acks,
         cfg.escalate_after_h as i64 * 3600,
         now,
     );
@@ -266,7 +270,13 @@ async fn pass(
                     let d = detail(http, &base, &token, &org, &e).await;
                     match to {
                         Some(agent) => {
-                            put_row(state, &agent, &super::notice(&e, &org, &d, why)).await
+                            put_row(
+                                state,
+                                &agent,
+                                "ci-red.v1",
+                                &super::notice(&e, &org, &d, why),
+                            )
+                            .await
                         }
                         None => tracing::warn!(
                             repo = %e.repo,
@@ -304,6 +314,41 @@ async fn pass(
                 // nothing was sent: keep the old state so the next pass sends it
                 if !outs.is_empty() {
                     return;
+                }
+            }
+        }
+    }
+    // flake rate (REQ-FLAKE-001..003): from the ledger alone, once an hour
+    if st.flake.counted_at.is_none_or(|t| now - t >= FLAKE_EVERY_S) {
+        if let Some(hub) = state.hub.clone() {
+            let day = crate::hub::report::day_of;
+            let (from, until) = (day(now - super::flaky::WINDOW_DAYS * 86_400), day(now));
+            let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
+                .await
+                .unwrap_or_default();
+            let counts = super::flaky::count(&recs, now);
+            let facks = acks(state, "flake-report-ack.v1", now).await;
+            let org = org_of(state);
+            let outs = super::flaky::step(&mut st.flake, counts, &owners, &facks, now);
+            st.flake.counted_at = Some(now);
+            for o in outs {
+                let (to, row) = match &o {
+                    super::flaky::FlakeOut::Report { agent, repo } => (
+                        Some(agent.clone()),
+                        super::flaky::report(repo, &st.flake.counts, &org, None),
+                    ),
+                    super::flaky::FlakeOut::Escalate { repo, why } => (
+                        coordinator.clone(),
+                        super::flaky::report(repo, &st.flake.counts, &org, Some(why)),
+                    ),
+                    super::flaky::FlakeOut::Infra => (
+                        coordinator.clone(),
+                        super::flaky::infra_report(&st.flake.counts),
+                    ),
+                };
+                match to {
+                    Some(a) => put_row(state, &a, "flake-report.v1", &row).await,
+                    None => tracing::warn!("routing: no coordinator agent for a flake report"),
                 }
             }
         }

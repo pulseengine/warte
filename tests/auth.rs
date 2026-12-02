@@ -1812,3 +1812,15 @@ async fn red_run_routing_answers_a_signed_in_person_only() {
     // signed in, and no [routing] configured here
     assert_eq!(status(&s.base, "/api/ci-red", None, Some(&u1)).await, 404);
 }
+
+// rivet: verifies REQ-FLAKE-003
+#[tokio::test]
+async fn the_flake_rate_answers_a_signed_in_person_only() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    assert_eq!(status(&s.base, "/api/ci-flaky", None, None).await, 401);
+    let agent = status(&s.base, "/api/ci-flaky", Some(&s.reader), None).await;
+    assert!(agent == 401 || agent == 403, "agents:read answered {agent}");
+    let u1 = sign_in(&s, &i, "u1", "o1").await;
+    assert_eq!(status(&s.base, "/api/ci-flaky", None, Some(&u1)).await, 404);
+}
