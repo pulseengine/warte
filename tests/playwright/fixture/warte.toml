@@ -19,3 +19,8 @@ probe_self = false
 dir = "jobs"
 expected = "jobs-expected"
 hosts = { "vps-dir" = "example-vps" }
+
+# the house app switcher (REQ-NAV-003), so the browser tests see it
+[nav]
+file = "nav.json"
+self = "warte"

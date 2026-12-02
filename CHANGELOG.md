@@ -4,6 +4,13 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.65 — 2026-12-02
+
+- **Red runs route themselves to the repository's agent** (REQ-ROUTE-001..004, `docs/topics/ci-red.md`). With `[routing]` set, warte checks every 5 minutes for workflows whose latest finished run failed on the default branch (push or manual run) or on a schedule, within 14 days. It writes one `ci-red.v1` row per red spell to the agent that owns the repository: the failing jobs and steps, and up to 10 error lines from the check-run annotations or the log tail, each at most 300 characters and marked as data. The agent answers with `claimed`, `fix-pr <n>` or `not-ours <reason>` (infra, upstream, other-repo, flaky, config). An open pull request that names the run counts as an answer when its author is the owner, an org member or a collaborator. An agent's repo claim counts only inside the org, and a repository two agents claim has no owner and escalates. A red run nobody answers within `escalate_after_h` (default 24), or one marked not-ours, goes to the coordinator agent and to the attention strip, at most once a day. warte reads with an App token carrying actions, checks and pull requests read, and refuses one with more. `GET /api/ci-red` is for signed-in people and carries no error lines.
+- **`warte agent inbox` and `warte agent ack`** (REQ-ROUTE-005). An agent reads its own red runs with its warte token (text or `--format json`) and answers them from the command line. Exit 0 on an answer, 1 when warte refuses, 2 when it cannot be reached.
+- A manual run on the default branch counts as a red run in the briefing, as a push does.
+- **The app switcher works on a phone when signed in** (TEST-NAV-004). The signed-in line pushed the switcher to the left edge and its panel off the screen; on narrow screens the switcher now stays top right and the signed-in line gets its own row.
+
 ## v1.6.64 — 2026-12-01
 
 - **rcgen 0.14** (#218, TEST-CA-002). The CA now signs through rcgen's `Issuer`, built once from the CA's parameters or read from its certificate, instead of re-signing its own certificate for each one it issues. A CA made by the previous release keeps working: a fixture CA from warte 1.6.60 issues agent and probe certificates under the new code whose issuer name and key id match the CA byte for byte and that rustls verifies against it, and the certificates the old code issued still verify.

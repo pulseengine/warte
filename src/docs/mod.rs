@@ -87,6 +87,11 @@ const TOPICS: &[Topic] = &[
         content: include_str!("../../docs/topics/sessions.md"),
     },
     Topic {
+        name: "ci-red",
+        title: "Contract: ci-red v1, red runs routed to the repository's agent",
+        content: include_str!("../../docs/topics/ci-red.md"),
+    },
+    Topic {
         name: "lifecycle",
         title: "Contract: lifecycle v1, starting and keeping agent sessions",
         content: include_str!("../../docs/topics/lifecycle.md"),

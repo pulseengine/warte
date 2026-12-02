@@ -911,3 +911,45 @@ fn the_view_strikes_through_done_items_and_lists_red_now_first() {
         .unwrap();
     assert!(!warte::dashboard::briefing::view(Some(&quiet), None).contains("Red now"));
 }
+
+// rivet: verifies REQ-ROUTE-001
+#[test]
+fn a_manual_run_on_the_default_branch_counts_as_main_and_on_a_branch_does_not() {
+    let public: std::collections::BTreeSet<String> =
+        ["alpha"].iter().map(|s| s.to_string()).collect();
+    let defaults: std::collections::BTreeMap<String, String> =
+        [("alpha".to_string(), "main".to_string())].into();
+    let recs = vec![
+        job(
+            1,
+            "alpha",
+            "Release",
+            "workflow_dispatch",
+            Some("main"),
+            "failure",
+        ),
+        job(
+            2,
+            "alpha",
+            "Bench",
+            "workflow_dispatch",
+            Some("feature"),
+            "failure",
+        ),
+        // a merge-queue run belongs to its pull request, not to main
+        job(
+            3,
+            "alpha",
+            "CI",
+            "merge_group",
+            Some("gh-readonly-queue/main/pr-1"),
+            "failure",
+        ),
+    ];
+    let (red, _) = briefing::red_runs(&recs, &public, &defaults);
+    let got: Vec<(String, String)> = red
+        .iter()
+        .map(|r| (r.kind.clone(), r.workflow.clone()))
+        .collect();
+    assert_eq!(got, vec![("main".into(), "Release".into())]);
+}

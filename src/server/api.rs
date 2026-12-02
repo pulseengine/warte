@@ -19,6 +19,8 @@ pub fn build_routes() -> Router<AppState> {
         .route("/agents/register", post(register_agent))
         .route("/agents/{id}/heartbeat", post(agent_heartbeat))
         .route("/agents/{id}/github-token", post(api_github_token))
+        .route("/agents/{id}/inbox", post(api_agent_inbox))
+        .route("/agents/{id}/inbox/ack", post(api_agent_inbox_ack))
         .route("/agents/{id}/data", post(capture_data))
         .route("/access/grant", post(grant_access))
         .route("/access/revoke", post(revoke_access))
@@ -105,6 +107,7 @@ pub fn build_routes() -> Router<AppState> {
         .route("/glance", get(api_glance))
         .route("/reviews", get(api_reviews))
         .route("/outside", get(api_outside))
+        .route("/ci-red", get(api_ci_red))
         .route(
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
@@ -2655,6 +2658,31 @@ async fn api_outside(State(state): State<AppState>) -> axum::response::Response 
     }
 }
 
+/// Red workflows and their routing (REQ-ROUTE-001): ids, links and times,
+/// never error text. Signed-in only, like the work views.
+async fn api_ci_red(State(state): State<AppState>) -> axum::response::Response {
+    if !reviews_allowed(&state) {
+        return plain(
+            StatusCode::UNAUTHORIZED,
+            "red-run routing needs [auth], or a warte bound to loopback",
+        );
+    }
+    match &state.routing {
+        None => plain(StatusCode::NOT_FOUND, "no [routing] configured"),
+        Some(s) => {
+            let st = s.lock().map(|g| g.clone()).unwrap_or_default();
+            let org = state
+                .briefing
+                .as_ref()
+                .and_then(|b| b.latest())
+                .map(|b| b.facts.org)
+                .unwrap_or_default();
+            Json(serde_json::json!({ "red": crate::routing::public_view(&st, &org) }))
+                .into_response()
+        }
+    }
+}
+
 pub async fn outside_partial(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -2671,4 +2699,144 @@ pub async fn outside_partial(
         }
     };
     axum::response::Html(body).into_response()
+}
+
+/// The token's agent: its row ids and the repositories routing gives it.
+async fn inbox_scope(
+    state: &AppState,
+    name: &str,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeSet<String>,
+) {
+    let agents = state.agents.list().await.unwrap_or_default();
+    let mine = agents
+        .iter()
+        .filter(|a| a.name == name)
+        .map(|a| a.id.clone())
+        .collect();
+    (
+        crate::routing::owners(&agents, &crate::routing::run::org_of(state)),
+        mine,
+    )
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct InboxRequest {
+    #[serde(default)]
+    kinds: Option<Vec<String>>,
+}
+
+/// An agent's open red runs (REQ-ROUTE-005), for `warte agent inbox`: bound
+/// to the token's own agent name, right agents:data. Kinds this release does
+/// not know are named in `unsupported`, never an error, so one hook works
+/// across releases.
+async fn api_agent_inbox(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let req: InboxRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        InboxRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(_) => return plain(StatusCode::BAD_REQUEST, "the body is not an inbox request"),
+        }
+    };
+    let kinds = req
+        .kinds
+        .unwrap_or_else(|| crate::routing::INBOX_KINDS.map(String::from).to_vec());
+    let unsupported: Vec<&String> = kinds
+        .iter()
+        .filter(|k| !crate::routing::INBOX_KINDS.contains(&k.as_str()))
+        .collect();
+    let Some(routing) = &state.routing else {
+        return Json(
+            serde_json::json!({"items": [], "unsupported": unsupported, "routing": false}),
+        )
+        .into_response();
+    };
+    let (owners, mine) = inbox_scope(&state, &name).await;
+    let mut rows: Vec<serde_json::Value> = vec![];
+    for id in &mine {
+        rows.extend(
+            sqlx::query_as::<_, (String,)>(
+                "SELECT content FROM agent_data WHERE agent_id = ? AND data_type = 'ci-red.v1' ORDER BY captured_at DESC LIMIT 500",
+            )
+            .bind(id)
+            .fetch_all(state.db.pool())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(c,)| serde_json::from_str(&c).ok()),
+        );
+    }
+    let items = if kinds.iter().any(|k| k == "ci-red.v1") {
+        let st = routing.lock().map(|g| g.clone()).unwrap_or_default();
+        crate::routing::inbox(&st, &owners, &mine, &rows, crate::hub::now())
+    } else {
+        vec![]
+    };
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"items": items, "unsupported": unsupported, "routing": true})),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InboxAck {
+    id: String,
+    action: String,
+    #[serde(default)]
+    arg: Option<String>,
+}
+
+/// An agent answers one of its red runs (REQ-ROUTE-005): stored as a
+/// `ci-red-ack.v1` row on its own agents row, read by the next routing pass.
+async fn api_agent_inbox_ack(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let Ok(req) = serde_json::from_slice::<InboxAck>(&body) else {
+        return plain(StatusCode::BAD_REQUEST, "the body is not an ack");
+    };
+    let Some(routing) = &state.routing else {
+        return plain(StatusCode::NOT_FOUND, "no [routing] configured");
+    };
+    let (owners, mine) = inbox_scope(&state, &name).await;
+    let st = routing.lock().map(|g| g.clone()).unwrap_or_default();
+    let (row, ack) = match crate::routing::ack_for(
+        &st,
+        &owners,
+        &mine,
+        &req.id,
+        &req.action,
+        req.arg.as_deref(),
+    ) {
+        Ok(x) => x,
+        Err(e) => return plain(StatusCode::CONFLICT, &e),
+    };
+    let r = sqlx::query(
+        "INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) VALUES (?, ?, 'ci-red-ack.v1', ?, ?, ?)",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&row)
+    .bind(ack.to_string())
+    .bind(Utc::now().to_rfc3339())
+    .bind(state.config.instance_id())
+    .execute(state.db.pool())
+    .await;
+    match r {
+        Ok(_) => (StatusCode::CREATED, Json(ack)).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "inbox ack");
+            plain(StatusCode::INTERNAL_SERVER_ERROR, "database error")
+        }
+    }
 }

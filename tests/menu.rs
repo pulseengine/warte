@@ -167,7 +167,7 @@ fn red(repo: &str, kind: &str) -> warte::briefing::RedRun {
 fn the_strip_lists_only_always_open_items_and_names_no_host() {
     use warte::dashboard::attention;
     // nothing waiting: no item, so no strip
-    assert!(attention(&[], &[]).is_empty());
+    assert!(attention(&[], &[], &[], 0).is_empty());
     // planted: an amber disk, a red non-disk finding and a red scheduled run
     // are not items
     let quiet = attention(
@@ -176,6 +176,8 @@ fn the_strip_lists_only_always_open_items_and_names_no_host() {
             finding("red", "no report for 3 h"),
         ],
         &[red("spar", "schedule")],
+        &[],
+        0,
     );
     assert!(quiet.is_empty(), "{quiet:?}");
     // planted: two full disks and a red main put the strip up
@@ -185,6 +187,8 @@ fn the_strip_lists_only_always_open_items_and_names_no_host() {
             finding("red", "disk /data is 99% full"),
         ],
         &[red("rivet", "main")],
+        &[],
+        0,
     );
     assert_eq!(a.len(), 2, "{a:?}");
     assert_eq!(a[0]["kind"], "critical-disk");
@@ -241,14 +245,14 @@ fn a_private_repository_never_reaches_the_public_strip_by_name_or_count() {
         warte::briefing::red_runs(&[failed_main(1, "private-one")], &public, &defaults);
     assert!(red.is_empty(), "{red:?}");
     assert_eq!(unplaced, 0, "a private repository is not even counted");
-    assert!(attention(&[], &red).is_empty());
+    assert!(attention(&[], &red, &[], 0).is_empty());
     // beside a public red main, the strip holds the public one alone
     let (red, _) = warte::briefing::red_runs(
         &[failed_main(1, "private-one"), failed_main(2, "rivet")],
         &public,
         &defaults,
     );
-    let a = attention(&[], &red);
+    let a = attention(&[], &red, &[], 0);
     assert_eq!(a.len(), 1, "{a:?}");
     assert_eq!(a[0]["text"], "rivet is red on main: CI");
     assert!(!serde_json::to_string(&a).unwrap().contains("private-one"));
@@ -272,4 +276,38 @@ async fn with_nothing_waiting_nav_state_has_no_item_and_the_page_has_the_strip_h
     );
     // items are written as text, never as HTML
     assert!(PAGE.contains("link.textContent = a.text;"));
+}
+
+// rivet: verifies REQ-ROUTE-003
+#[test]
+fn an_escalated_red_run_is_on_the_strip_while_it_waits() {
+    use warte::dashboard::attention;
+    use warte::routing::Entry;
+    let e = |answered: Option<&str>, not_ours: Option<&str>, escalated: Option<i64>| Entry {
+        repo: "jig".into(),
+        workflow: "Nightly".into(),
+        kind: "schedule".into(),
+        run: 7,
+        since: 0,
+        notified: true,
+        answered: answered.map(String::from),
+        not_ours: not_ours.map(String::from),
+        escalated_at: escalated,
+        ..Default::default()
+    };
+    let a = attention(&[], &[], &[e(None, None, Some(90_000))], 30 * 3600);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert_eq!(a[0]["kind"], "red-escalated");
+    assert_eq!(a[0]["text"], "jig Nightly red for 30 h, unanswered");
+    let a = attention(&[], &[], &[e(None, Some("infra"), Some(60))], 3600);
+    assert_eq!(a[0]["text"], "jig Nightly red for 1 h, not theirs");
+    // not escalated yet, or answered since: no item
+    assert!(attention(&[], &[], &[e(None, None, None)], 30 * 3600).is_empty());
+    assert!(attention(
+        &[],
+        &[],
+        &[e(Some("claimed"), None, Some(90_000))],
+        30 * 3600
+    )
+    .is_empty());
 }

@@ -317,7 +317,7 @@ pub struct RouteRule {
 /// valid token, so a route added without a row is closed, not open; the
 /// test `every_mutating_route_in_the_router_has_a_right` also fails.
 /// The probe routes (`PROBE_OPEN_PATHS`) authenticate themselves and are not here.
-pub const MUTATING_ROUTES: [RouteRule; 13] = [
+pub const MUTATING_ROUTES: [RouteRule; 15] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/register",
@@ -382,6 +382,19 @@ pub const MUTATING_ROUTES: [RouteRule; 13] = [
         method: "POST",
         pattern: "/api/agents/{id}/github-token",
         right: RIGHT_GITHUB_TOKEN,
+        binding: Binding::TokenAgent,
+    },
+    // an agent reads and answers its own red runs (REQ-ROUTE-005)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/inbox",
+        right: "agents:data",
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/inbox/ack",
+        right: "agents:data",
         binding: Binding::TokenAgent,
     },
     // a producer posting its report (REQ-REPORTS-001, seam pulseengine-warte/reports)

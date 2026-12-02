@@ -1799,3 +1799,16 @@ async fn outside_contributions_answer_a_signed_in_person_only() {
     let u1 = sign_in(&s, &i, "u1", "o1").await;
     assert_eq!(status(&s.base, "/api/outside", None, Some(&u1)).await, 404);
 }
+
+// rivet: verifies REQ-ROUTE-002
+#[tokio::test]
+async fn red_run_routing_answers_a_signed_in_person_only() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    assert_eq!(status(&s.base, "/api/ci-red", None, None).await, 401);
+    let agent = status(&s.base, "/api/ci-red", Some(&s.reader), None).await;
+    assert!(agent == 401 || agent == 403, "agents:read answered {agent}");
+    let u1 = sign_in(&s, &i, "u1", "o1").await;
+    // signed in, and no [routing] configured here
+    assert_eq!(status(&s.base, "/api/ci-red", None, Some(&u1)).await, 404);
+}

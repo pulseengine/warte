@@ -618,6 +618,7 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/dashboard/security-partial",
     "/api/reviews",
     "/api/outside",
+    "/api/ci-red",
     "/api/glance",
     "/glance",
     "/api/dashboard/architecture-partial",

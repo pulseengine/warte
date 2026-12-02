@@ -470,3 +470,43 @@ test.describe("an open machine history", () => {
     expect(errors).toEqual([]);
   });
 });
+
+// rivet: verifies REQ-NAV-003
+// A signed-in who line is long. On a phone it once pushed the switcher to the
+// left edge, and its right-anchored panel off the screen, so no other app
+// could be opened. The fixture has no [auth]: the test writes the line as
+// api/me would.
+test.describe("app switcher", () => {
+  for (const [label, width, height] of [["a phone", 412, 915], ["a desktop", 1280, 720]] as const) {
+    test(`signed in on ${label}, the switcher's panel fits the screen`, async ({ page }) => {
+      const errors = collectErrors(page);
+      await page.setViewportSize({ width, height });
+      await page.goto("/");
+      await waitForHtmx(page);
+      await page.evaluate(() => {
+        const el = document.getElementById("who")!;
+        el.textContent = "owner@pulseengine.example.internal · owner · ";
+        for (const t of ["My hours", "Sign out"]) {
+          const a = document.createElement("a");
+          a.href = "#";
+          a.textContent = t;
+          el.appendChild(a);
+          el.appendChild(document.createTextNode(" · "));
+        }
+      });
+      await page.locator(".appswitch > summary").click();
+      const panel = page.locator(".appswitch nav.apps");
+      await expect(panel).toBeVisible();
+      const box = (await panel.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      // home and the three apps of fixture/nav.json, each wholly on screen
+      const links = panel.getByRole("link");
+      await expect(links).toHaveCount(4);
+      for (let i = 0; i < 4; i++) {
+        await expect(links.nth(i)).toBeInViewport({ ratio: 1 });
+      }
+      expect(errors).toEqual([]);
+    });
+  }
+});

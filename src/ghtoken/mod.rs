@@ -1081,6 +1081,17 @@ pub mod cli {
     /// `warte agent …`, on the agent's machine. Nothing is written to a file.
     pub async fn client(action: AgentClientCommands) -> i32 {
         let (conn, repos, mode) = match action {
+            AgentClientCommands::Inbox {
+                conn,
+                kinds,
+                format,
+            } => return crate::routing::client::inbox(conn, kinds, &format).await,
+            AgentClientCommands::Ack {
+                id,
+                action,
+                arg,
+                conn,
+            } => return crate::routing::client::ack(conn, &id, &action, arg.as_deref()).await,
             AgentClientCommands::GithubToken { conn, repos, json } => {
                 (conn, repos, if json { "json" } else { "token" })
             }
@@ -1155,12 +1166,33 @@ pub async fn installation_read_token(
     members: bool,
     now: i64,
 ) -> Result<String, String> {
+    installation_token_with(http, cfg, account, queue_permissions(members), now).await
+}
+
+/// The read permissions red-run routing reads with (REQ-ROUTE-004): runs and
+/// job logs, check-run annotations, and the PR search. Read only.
+pub fn routing_permissions() -> BTreeMap<String, String> {
+    ["actions", "checks", "pull_requests"]
+        .iter()
+        .map(|k| (k.to_string(), "read".to_string()))
+        .collect()
+}
+
+/// An installation token for `account` limited to `perms`, refused if
+/// GitHub grants more. Never handed out; errors never carry the token or the
+/// key.
+pub async fn installation_token_with(
+    http: &reqwest::Client,
+    cfg: &GithubAppConfig,
+    account: &str,
+    perms: BTreeMap<String, String>,
+    now: i64,
+) -> Result<String, String> {
     let installation = cfg
         .installation_for(account)
         .ok_or_else(|| format!("[github_app] has no installation for {account}"))?;
     let key = load_key(&cfg.key_path)?;
     let jwt = app_jwt(&key, cfg.app_id, now)?;
-    let perms = queue_permissions(members);
     let url = format!(
         "{}/app/installations/{installation}/access_tokens",
         cfg.api_base.trim_end_matches('/')
