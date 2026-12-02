@@ -362,7 +362,14 @@ pub enum ReposCommands {
     Clear { name: String },
     /// Grant a per-agent permission: actions:write, workflows:write, or
     /// read-only (contents:read only; excludes the write grants)
-    Grant { name: String, permission: String },
+    Grant {
+        name: String,
+        permission: String,
+        /// Limit a write grant to these of the agent's repositories (owner/name;
+        /// repeatable). Without it, the grant covers all of them.
+        #[arg(long = "repo")]
+        repos: Vec<String>,
+    },
     /// Take a granted permission back
     Revoke { name: String, permission: String },
 }

@@ -68,6 +68,17 @@ warte agents repos grant reader read-only
 warte agents repos set reader --all your-org     # every repository of your-org, read only
 ```
 
+A write grant can be limited to some of the agent's repositories with
+`--repo` (repeatable). A token then carries that permission only when every
+repository it reaches is in the list: the agent's default token over all its
+repositories comes without it, and `warte agent github-token --repo` for a
+repository in the list gets it. Granting again replaces the list; narrowing
+it revokes live tokens outside it within a minute.
+
+```sh
+warte agents repos grant my-agent workflows:write --repo your-org/repo-a
+```
+
 Agents can never set or widen their own repositories: there is no HTTP route
 for it, and `register` does not touch it. Each agent's warte token file must be
 unreadable to other agents: a stolen warte token with `github:token` is an hour

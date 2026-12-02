@@ -283,3 +283,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-01T23:00:00Z
+
+  - id: REQ-GHTOKEN-008
+    type: requirement
+    title: "A write grant can be limited to some of an agent's repositories"
+    status: verified
+    release: v1.6.66
+    description: "`warte agents repos grant <name> actions:write|workflows:write --repo owner/name` (repeatable) SHALL limit the grant to those repositories, each of which SHALL already be assigned to the agent; without --repo the grant SHALL cover all of them as before. A token SHALL carry a limited write permission only when every repository it reaches is in the list, and an every-repository token never; a request for it over a wider set SHALL be refused. Granting again SHALL replace the list, and the next sweep SHALL revoke a live token that carries the permission outside it. read-only SHALL refuse --repo. `repos show` SHALL print a limited grant with its repositories."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T00:30:00Z
+
+  - id: TEST-GHTOKEN-005
+    type: verification
+    title: A one-repository workflows grant joins only a token over that repository
+    status: verified
+    release: v1.6.66
+    description: "tests/github_token.rs a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it: --repo for a repository the agent lacks and --repo on read-only are refused; with workflows:write on pulseengine/relay of three repositories, repos show prints the limit, the default token has no workflows, asking for it over relay and warte is 403, a token over relay alone carries it; narrowed to rivet, the sweep revokes the relay token and keeps the default one; a grant without --repo covers all again. Negative controls run on 2026-12-02, each failing the test: the mint ignoring the list, the sweep ignoring it."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-02T00:30:00Z

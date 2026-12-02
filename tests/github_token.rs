@@ -884,3 +884,105 @@ async fn every_repository_needs_read_only_and_mints_without_a_list() {
         .revoked
         .contains(&all["token"].as_str().unwrap().to_string()));
 }
+
+// rivet: verifies REQ-GHTOKEN-008
+#[tokio::test]
+async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
+    let t = start(12).await;
+    assign(
+        &t,
+        "a1",
+        &[
+            "pulseengine/relay",
+            "pulseengine/warte",
+            "pulseengine/rivet",
+        ],
+    )
+    .await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    // planted: a repository the agent does not have, and --repo on read-only
+    let e = t
+        .store
+        .set_grant_on(
+            "a1",
+            Grant::WorkflowsWrite,
+            true,
+            &["pulseengine/other".into()],
+        )
+        .await
+        .unwrap_err();
+    assert!(e.contains("not one of"), "{e}");
+    let e = t
+        .store
+        .set_grant_on("a1", Grant::ReadOnly, true, &["pulseengine/relay".into()])
+        .await
+        .unwrap_err();
+    assert!(e.contains("write grants"), "{e}");
+    t.store
+        .set_grant_on(
+            "a1",
+            Grant::WorkflowsWrite,
+            true,
+            &["pulseengine/relay".into()],
+        )
+        .await
+        .unwrap();
+    let a = t.store.get("a1").await.unwrap().unwrap();
+    assert_eq!(
+        warte::ghtoken::cli::line("a1", &a),
+        "a1: pulseengine/relay pulseengine/rivet pulseengine/warte  (workflows:write on pulseengine/relay)"
+    );
+    // the default token over all three repositories carries no workflows
+    let (s, all) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{all}");
+    assert!(all["permissions"].get("workflows").is_none(), "{all}");
+    // asking for it over a wider set is refused
+    let (s, _) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories": ["pulseengine/relay", "pulseengine/warte"], "permissions": {"workflows": "write"}}),
+    )
+    .await;
+    assert_eq!(s, 403);
+    // a token over relay alone carries it
+    let (s, relay) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repositories": ["pulseengine/relay"]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{relay}");
+    assert_eq!(relay["permissions"]["workflows"], "write");
+    // narrowed to another repository: the relay token is revoked by the sweep
+    t.store
+        .set_grant_on(
+            "a1",
+            Grant::WorkflowsWrite,
+            true,
+            &["pulseengine/rivet".into()],
+        )
+        .await
+        .unwrap();
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    let revoked = t.gh.lock().unwrap().revoked.clone();
+    assert!(
+        revoked.contains(&relay["token"].as_str().unwrap().to_string()),
+        "{revoked:?}"
+    );
+    assert!(!revoked.contains(&all["token"].as_str().unwrap().to_string()));
+    // a grant without --repo still covers all of them
+    t.store
+        .set_grant("a1", Grant::WorkflowsWrite, true)
+        .await
+        .unwrap();
+    let (s, v) = ask(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"permissions": {"workflows": "write", "contents": "write"}}),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+}
