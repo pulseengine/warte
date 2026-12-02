@@ -9,4 +9,3 @@ ALTER TABLE agent_github ADD COLUMN all_account TEXT;
 -- a JSON list of owner/name the grant is limited to; NULL means all of the
 -- agent's repositories, as before.
 ALTER TABLE agent_github ADD COLUMN actions_repos TEXT;
-ALTER TABLE agent_github ADD COLUMN workflows_repos TEXT;

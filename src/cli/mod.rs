@@ -360,8 +360,9 @@ pub enum ReposCommands {
     },
     /// Remove an agent's repositories; its live tokens are revoked within a minute
     Clear { name: String },
-    /// Grant a per-agent permission: actions:write, workflows:write, or
-    /// read-only (contents:read only; excludes the write grants)
+    /// Grant a per-agent permission: actions:write, or read-only
+    /// (contents:read only; excludes actions:write). workflows:write is
+    /// withdrawn and refused
     Grant {
         name: String,
         permission: String,

@@ -29,7 +29,7 @@ pub const SWEEP_EVERY_S: u64 = 60;
 
 /// The permissions a token may carry, and the most each may be. `actions`
 /// write and `workflows` are never in the configured set: the operator grants
-/// `actions:write` and `workflows:write` per agent (see [`Grant`]).
+/// `actions:write` per agent (see [`Grant`]); `workflows` is never granted.
 const CEILING: [(&str, &str); 5] = [
     ("contents", "write"),
     ("pull_requests", "write"),
@@ -162,7 +162,7 @@ impl GithubAppConfig {
             let Some((_, max)) = CEILING.iter().find(|(c, _)| c == k) else {
                 if k == "workflows" {
                     return Err(
-                        "[github_app] workflows is never in the configured set; grant workflows:write per agent with `warte agents repos grant`".into(),
+                        "[github_app] workflows is never in the configured set, and never granted per agent (owner decision 2026-12-02)".into(),
                     );
                 }
                 return Err(format!(
@@ -282,14 +282,15 @@ pub fn token_agent(token: &str) -> Option<String> {
 pub enum Grant {
     /// `actions: write`, to re-run jobs.
     ActionsWrite,
-    /// `workflows: write`, to push changes under `.github/workflows/`
-    /// (REQ-GHTOKEN-005; owner decision 2026-11-22).
-    WorkflowsWrite,
     /// `read-only`: the agent's tokens carry `contents: read` and nothing
     /// else, whatever the configured set says (REQ-GHTOKEN-007; owner
-    /// decision 2026-12-01). Lowers, never raises; excludes the two above.
+    /// decision 2026-12-01). Lowers, never raises; excludes actions:write.
     ReadOnly,
 }
+
+/// Why `workflows:write` is refused: withdrawn by the owner on 2026-12-02
+/// (REQ-GHTOKEN-005). Workflow files change through the owner's own push.
+pub const WORKFLOWS_WITHDRAWN: &str = "workflows:write is withdrawn (owner decision 2026-12-02): workflow files change through the owner's push, never with an agent token; grantable are actions:write and read-only";
 
 /// What a read-only agent's tokens carry: contents and metadata, read.
 pub fn read_only_permissions() -> BTreeMap<String, String> {
@@ -300,11 +301,10 @@ pub fn read_only_permissions() -> BTreeMap<String, String> {
 }
 
 impl Grant {
-    /// The CLI spelling, `actions:write`, `workflows:write` or `read-only`.
+    /// The CLI spelling, `actions:write` or `read-only`.
     pub fn parse(s: &str) -> Option<Grant> {
         match s {
             "actions:write" => Some(Grant::ActionsWrite),
-            "workflows:write" => Some(Grant::WorkflowsWrite),
             "read-only" => Some(Grant::ReadOnly),
             _ => None,
         }
@@ -313,7 +313,6 @@ impl Grant {
     pub fn as_str(self) -> &'static str {
         match self {
             Grant::ActionsWrite => "actions:write",
-            Grant::WorkflowsWrite => "workflows:write",
             Grant::ReadOnly => "read-only",
         }
     }
@@ -325,7 +324,9 @@ pub struct Assignment {
     /// The listed repositories; empty when `all_account` is set.
     pub repos: Vec<String>,
     pub actions_write: bool,
-    pub workflows_write: bool,
+    /// A workflows:write grant stored before v1.6.66: listed so the operator
+    /// sees it, never minted (REQ-GHTOKEN-005).
+    pub workflows_withdrawn: bool,
     /// Tokens carry `contents: read` only (REQ-GHTOKEN-007).
     pub read_only: bool,
     /// Tokens reach every repository of this account's installation; only on
@@ -334,8 +335,6 @@ pub struct Assignment {
     /// actions:write only on these repositories; None: all of the agent's
     /// (REQ-GHTOKEN-008).
     pub actions_repos: Option<Vec<String>>,
-    /// workflows:write only on these repositories; None: all of the agent's.
-    pub workflows_repos: Option<Vec<String>>,
 }
 
 /// Whether a token over `repos` may carry a write grant limited to `only`:
@@ -387,21 +386,19 @@ type Row = (
     i64,
     Option<String>,
     Option<String>,
-    Option<String>,
 );
 
-fn assignment((n, r, a, w, ro, all, ar, wr): Row) -> (String, Assignment) {
+fn assignment((n, r, a, w, ro, all, ar): Row) -> (String, Assignment) {
     let list = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
     (
         n,
         Assignment {
             repos: serde_json::from_str(&r).unwrap_or_default(),
             actions_write: a != 0,
-            workflows_write: w != 0,
+            workflows_withdrawn: w != 0,
             read_only: ro != 0,
             all_account: all.filter(|s| !s.is_empty()),
             actions_repos: list(ar),
-            workflows_repos: list(wr),
         },
     )
 }
@@ -417,7 +414,7 @@ impl Store {
 
     pub async fn get(&self, name: &str) -> Result<Option<Assignment>, String> {
         let row: Option<Row> = sqlx::query_as(
-            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos, workflows_repos FROM agent_github WHERE name = ?",
+            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos FROM agent_github WHERE name = ?",
         )
         .bind(name)
         .fetch_optional(&self.pool)
@@ -428,7 +425,7 @@ impl Store {
 
     pub async fn list(&self) -> Result<Vec<(String, Assignment)>, String> {
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos, workflows_repos FROM agent_github ORDER BY name",
+            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos FROM agent_github ORDER BY name",
         )
         .fetch_all(&self.pool)
         .await
@@ -539,10 +536,18 @@ impl Store {
         self.set_grant(name, Grant::ActionsWrite, on).await
     }
 
-    /// Grant or take back `workflows: write` for an agent that has
-    /// repositories (REQ-GHTOKEN-005).
-    pub async fn set_workflows_write(&self, name: &str, on: bool) -> Result<(), String> {
-        self.set_grant(name, Grant::WorkflowsWrite, on).await
+    /// Clear a workflows:write grant stored before v1.6.66, so the listing
+    /// stops showing it (REQ-GHTOKEN-005). It is never minted either way.
+    pub async fn clear_withdrawn_workflows(&self, name: &str) -> Result<bool, String> {
+        let r = sqlx::query(
+            "UPDATE agent_github SET workflows_write = 0, updated_at = ? WHERE name = ? AND workflows_write != 0",
+        )
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(name)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(r.rows_affected() > 0)
     }
 
     /// Grant or take back one per-agent permission, on all of the agent's
@@ -589,15 +594,15 @@ impl Store {
         // (REQ-GHTOKEN-007)
         if let Some(a) = self.get(name).await? {
             match (grant, on) {
-                (Grant::ActionsWrite | Grant::WorkflowsWrite, true) if a.read_only => {
+                (Grant::ActionsWrite, true) if a.read_only => {
                     return Err(format!(
                         "{name} is read-only; take read-only back before granting {}",
                         grant.as_str()
                     ))
                 }
-                (Grant::ReadOnly, true) if a.actions_write || a.workflows_write => {
+                (Grant::ReadOnly, true) if a.actions_write => {
                     return Err(format!(
-                        "{name} has a write grant; take actions:write and workflows:write back first"
+                        "{name} has a write grant; take actions:write back first"
                     ))
                 }
                 (Grant::ReadOnly, false) if a.all_account.is_some() => {
@@ -612,9 +617,6 @@ impl Store {
         let sql = match grant {
             Grant::ActionsWrite => {
                 "UPDATE agent_github SET actions_write = ?, actions_repos = ?, updated_at = ? WHERE name = ?"
-            }
-            Grant::WorkflowsWrite => {
-                "UPDATE agent_github SET workflows_write = ?, workflows_repos = ?, updated_at = ? WHERE name = ?"
             }
             Grant::ReadOnly => {
                 // every arm takes the same four binds; ?2 (the list) is unused here
@@ -855,9 +857,6 @@ impl Broker {
         if assigned.actions_write && within(&assigned.actions_repos, &repos) {
             base.insert("actions".into(), "write".into());
         }
-        if assigned.workflows_write && within(&assigned.workflows_repos, &repos) {
-            base.insert("workflows".into(), "write".into());
-        }
         let perms = match req.permissions {
             None => base.clone(),
             Some(want) => {
@@ -1054,8 +1053,7 @@ impl Broker {
                             && ((a.actions_write && within(&a.actions_repos, &x.repos))
                                 || x.permissions.get("actions").map(String::as_str)
                                     != Some("write"))
-                            && ((a.workflows_write && within(&a.workflows_repos, &x.repos))
-                                || !x.permissions.contains_key("workflows"))
+                            && !x.permissions.contains_key("workflows")
                     });
                 if still {
                     continue;
@@ -1205,7 +1203,7 @@ pub mod cli {
     use crate::cli::{AgentClientCommands, ReposCommands};
 
     /// One line per agent: its scope and grants, a limited grant with its
-    /// repositories (`workflows:write on owner/name`).
+    /// repositories (`actions:write on owner/name`).
     pub fn line(name: &str, a: &Assignment) -> String {
         let on = |g: &str, only: &Option<Vec<String>>| match only {
             Some(l) => format!("{g} on {}", l.join(" ")),
@@ -1215,8 +1213,8 @@ pub mod cli {
         if a.actions_write {
             grants.push(on("actions:write", &a.actions_repos));
         }
-        if a.workflows_write {
-            grants.push(on("workflows:write", &a.workflows_repos));
+        if a.workflows_withdrawn {
+            grants.push("workflows:write withdrawn, not minted".into());
         }
         if a.read_only {
             grants.push("read-only".into());
@@ -1283,12 +1281,25 @@ pub mod cli {
                 }
                 ReposCommands::Grant {
                     name, permission, ..
+                } if permission == "workflows:write" => {
+                    return Err(format!("{name}: {WORKFLOWS_WITHDRAWN}"));
+                }
+                // clears a grant stored before v1.6.66 from the listing
+                ReposCommands::Revoke { name, permission } if permission == "workflows:write" => {
+                    if store.clear_withdrawn_workflows(&name).await? {
+                        println!("{name}: the withdrawn workflows:write grant is cleared");
+                    } else {
+                        println!("{name}: holds no workflows:write grant");
+                    }
+                }
+                ReposCommands::Grant {
+                    name, permission, ..
                 }
                 | ReposCommands::Revoke { name, permission }
                     if Grant::parse(&permission).is_none() =>
                 {
                     return Err(format!(
-                        "{name}: only actions:write, workflows:write and read-only can be granted per agent, not {permission:?}"
+                        "{name}: only actions:write and read-only can be granted per agent, not {permission:?}"
                     ));
                 }
                 ReposCommands::Grant {

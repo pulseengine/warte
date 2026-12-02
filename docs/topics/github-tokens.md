@@ -42,15 +42,14 @@ installation_id = 7890456
    installation: a token never reaches two accounts. `warte agents repos set`
    refuses repositories under different accounts, or under none configured.
 
-   `permissions` may only lower that set. `actions = "write"` and any
-   `workflows` are refused here: they are granted per agent.
+   `permissions` may only lower that set. `actions = "write"` is refused here:
+   it is granted per agent. Any `workflows` is refused everywhere.
 4. Give each agent that needs tokens the right, and assign its repositories, on the host:
 
 ```sh
 warte token mint my-agent --right github:token
 warte agents repos set my-agent your-org/repo-a your-org/repo-b
 warte agents repos grant my-agent actions:write    # only if it must re-run jobs
-warte agents repos grant my-agent workflows:write  # only if it must push changes under .github/workflows/
 warte agents repos list
 ```
 
@@ -58,8 +57,7 @@ An agent that only reads (a nightly fetch, an org-wide scan) gets `read-only`:
 its tokens carry `contents: read` and `metadata: read` and nothing else,
 whatever `permissions` says. Only a read-only agent may reach every repository
 of an account, with `--all`; its tokens name no repositories and reach the
-whole installation. `read-only` excludes `actions:write` and
-`workflows:write`, and cannot be taken back while `--all` holds; setting a list
+whole installation. `read-only` excludes `actions:write`, and cannot be taken back while `--all` holds; setting a list
 again ends `--all`.
 
 ```sh
@@ -76,8 +74,14 @@ repository in the list gets it. Granting again replaces the list; narrowing
 it revokes live tokens outside it within a minute.
 
 ```sh
-warte agents repos grant my-agent workflows:write --repo your-org/repo-a
+warte agents repos grant my-agent actions:write --repo your-org/repo-a
 ```
+
+No agent gets `workflows: write` (owner decision, 2026-12-02): workflow files
+change through the owner's own push. `grant … workflows:write` is refused. A
+grant stored by an earlier warte is listed as `workflows:write withdrawn, not
+minted` and never minted; `warte agents repos revoke <name> workflows:write`
+clears it from the listing.
 
 Agents can never set or widen their own repositories: there is no HTTP route
 for it, and `register` does not touch it. Each agent's warte token file must be
@@ -111,7 +115,7 @@ request within the hour gets the same live token back.
 
 Every minute warte revokes the live tokens of an agent whose row was removed
 (`warte agents rm`), whose repositories were narrowed or cleared, or whose
-actions or workflows grant was taken back. A restart forgets live tokens; they expire
+actions grant was taken back. A restart forgets live tokens; they expire
 within the hour.
 
 ## API

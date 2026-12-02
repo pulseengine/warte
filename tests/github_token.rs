@@ -502,55 +502,71 @@ async fn actions_write_is_opt_in_per_agent() {
 
 // rivet: verifies REQ-GHTOKEN-005
 #[tokio::test]
-async fn workflows_write_is_opt_in_per_agent_and_never_configured() {
+async fn workflows_write_is_never_granted_nor_minted_from_a_stored_grant() {
     let t = start(12).await;
     assign(&t, "a1", &["pulseengine/warte"]).await;
-    assign(&t, "a2", &["pulseengine/warte"]).await;
     let a1 = tok(&t, "a1", &["github:token"]);
-    let a2 = tok(&t, "a2", &["github:token"]);
     let want = json!({"permissions":{"workflows":"write","contents":"write"}});
-    // not granted: asking is refused, and the default set leaves it out
-    let (s, _) = ask(&t, "a1", Some(&a1), want.clone()).await;
+    // a grant stored before v1.6.66, planted in the column directly
+    let db = warte::db::Database::connect(&t.config.db_path)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agent_github SET workflows_write = 1 WHERE name = 'a1'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let shown = t.store.get("a1").await.unwrap().unwrap();
+    assert!(shown.workflows_withdrawn);
+    assert_eq!(
+        warte::ghtoken::cli::line("a1", &shown),
+        "a1: pulseengine/warte  (workflows:write withdrawn, not minted)"
+    );
+    // asking for it is refused, and the default set leaves it out
+    let (s, _) = ask(&t, "a1", Some(&a1), want).await;
     assert_eq!(s, 403);
     let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
     assert_eq!(s, 200, "{v}");
     assert!(v["permissions"].get("workflows").is_none(), "{v}");
-    // granted to a1 only
-    t.store.set_workflows_write("a1", true).await.unwrap();
-    let (s, v) = ask(&t, "a1", Some(&a1), want.clone()).await;
-    assert_eq!(s, 200, "{v}");
-    assert_eq!(v["permissions"]["workflows"], "write", "{v}");
-    let granted = v["token"].as_str().unwrap().to_string();
-    let (s, _) = ask(&t, "a2", Some(&a2), want).await;
-    assert_eq!(s, 403, "a grant is per agent");
-    // the grants are separate: workflows does not bring actions write
-    let (s, _) = ask(
+    // nor does a token over that one repository carry it
+    let (s, v) = ask(
         &t,
         "a1",
         Some(&a1),
-        json!({"permissions":{"actions":"write"}}),
+        json!({"repositories": ["pulseengine/warte"]}),
     )
     .await;
-    assert_eq!(s, 403);
-    let shown = t.store.get("a1").await.unwrap().unwrap();
-    assert!(shown.workflows_write && !shown.actions_write);
-    // taken back: the live token carrying it is revoked by the sweep
-    t.store.set_workflows_write("a1", false).await.unwrap();
-    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["permissions"].get("workflows").is_none(), "{v}");
+    // the stored grant can be cleared, and read-only is not blocked by it
+    assert!(t.store.clear_withdrawn_workflows("a1").await.unwrap());
+    assert!(!t.store.clear_withdrawn_workflows("a1").await.unwrap());
     assert!(
-        t.gh.lock().unwrap().revoked.contains(&granted),
-        "the workflows token must be revoked"
+        !t.store
+            .get("a1")
+            .await
+            .unwrap()
+            .unwrap()
+            .workflows_withdrawn
     );
+    sqlx::query("UPDATE agent_github SET workflows_write = 1 WHERE name = 'a1'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    t.store
+        .set_grant("a1", Grant::ReadOnly, true)
+        .await
+        .unwrap();
     // the configured set can never carry it, at any level
     for level in ["read", "write"] {
         let mut g = app_config(t.dir.path(), "https://api.github.com");
         g.permissions.insert("workflows".into(), level.into());
-        assert!(g.check().unwrap_err().contains("per agent"), "{level}");
+        assert!(g.check().unwrap_err().contains("never granted"), "{level}");
     }
-    // only the two named grants exist
-    assert_eq!(Grant::parse("workflows:write"), Some(Grant::WorkflowsWrite));
+    // only actions:write and read-only can be granted
     assert_eq!(Grant::parse("actions:write"), Some(Grant::ActionsWrite));
+    assert_eq!(Grant::parse("read-only"), Some(Grant::ReadOnly));
     for bad in [
+        "workflows:write",
         "administration:write",
         "workflows:read",
         "workflows",
@@ -558,6 +574,7 @@ async fn workflows_write_is_opt_in_per_agent_and_never_configured() {
     ] {
         assert_eq!(Grant::parse(bad), None, "{bad}");
     }
+    assert!(warte::ghtoken::WORKFLOWS_WITHDRAWN.contains("withdrawn"));
 }
 
 // rivet: verifies REQ-GHTOKEN-003
@@ -794,7 +811,7 @@ async fn read_only_tokens_carry_contents_read_and_exclude_the_write_grants() {
     assert!(e.contains("read-only"), "{e}");
     assign(&t, "b2", &["pulseengine/rivet"]).await;
     t.store
-        .set_grant("b2", Grant::WorkflowsWrite, true)
+        .set_grant("b2", Grant::ActionsWrite, true)
         .await
         .unwrap();
     let e = t
@@ -905,7 +922,7 @@ async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
         .store
         .set_grant_on(
             "a1",
-            Grant::WorkflowsWrite,
+            Grant::ActionsWrite,
             true,
             &["pulseengine/other".into()],
         )
@@ -921,7 +938,7 @@ async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
     t.store
         .set_grant_on(
             "a1",
-            Grant::WorkflowsWrite,
+            Grant::ActionsWrite,
             true,
             &["pulseengine/relay".into()],
         )
@@ -930,18 +947,18 @@ async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
     let a = t.store.get("a1").await.unwrap().unwrap();
     assert_eq!(
         warte::ghtoken::cli::line("a1", &a),
-        "a1: pulseengine/relay pulseengine/rivet pulseengine/warte  (workflows:write on pulseengine/relay)"
+        "a1: pulseengine/relay pulseengine/rivet pulseengine/warte  (actions:write on pulseengine/relay)"
     );
-    // the default token over all three repositories carries no workflows
+    // the default token over all three repositories carries no actions write
     let (s, all) = ask(&t, "a1", Some(&a1), json!({})).await;
     assert_eq!(s, 200, "{all}");
-    assert!(all["permissions"].get("workflows").is_none(), "{all}");
+    assert_ne!(all["permissions"]["actions"], "write", "{all}");
     // asking for it over a wider set is refused
     let (s, _) = ask(
         &t,
         "a1",
         Some(&a1),
-        json!({"repositories": ["pulseengine/relay", "pulseengine/warte"], "permissions": {"workflows": "write"}}),
+        json!({"repositories": ["pulseengine/relay", "pulseengine/warte"], "permissions": {"actions": "write"}}),
     )
     .await;
     assert_eq!(s, 403);
@@ -954,12 +971,12 @@ async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
     )
     .await;
     assert_eq!(s, 200, "{relay}");
-    assert_eq!(relay["permissions"]["workflows"], "write");
+    assert_eq!(relay["permissions"]["actions"], "write");
     // narrowed to another repository: the relay token is revoked by the sweep
     t.store
         .set_grant_on(
             "a1",
-            Grant::WorkflowsWrite,
+            Grant::ActionsWrite,
             true,
             &["pulseengine/rivet".into()],
         )
@@ -974,14 +991,14 @@ async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
     assert!(!revoked.contains(&all["token"].as_str().unwrap().to_string()));
     // a grant without --repo still covers all of them
     t.store
-        .set_grant("a1", Grant::WorkflowsWrite, true)
+        .set_grant("a1", Grant::ActionsWrite, true)
         .await
         .unwrap();
     let (s, v) = ask(
         &t,
         "a1",
         Some(&a1),
-        json!({"permissions": {"workflows": "write", "contents": "write"}}),
+        json!({"permissions": {"actions": "write", "contents": "write"}}),
     )
     .await;
     assert_eq!(s, 200, "{v}");
