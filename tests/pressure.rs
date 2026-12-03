@@ -481,6 +481,23 @@ fn a_worktree_is_idle_only_when_nothing_runs_there_and_nothing_is_unsaved() {
 
 // rivet: verifies REQ-PRESSURE-003
 #[test]
+fn a_spent_limit_is_too_long_however_fast_git_answers() {
+    // git on a clean repository answers in milliseconds; a zero limit must
+    // still say "too long" every time, not when the scheduler happens to be
+    // slow (PR #255's CI run saw Idle)
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = std::fs::canonicalize(tmp.path()).unwrap();
+    let (repo, _) = pushed_repo_with_worktree(&tmp);
+    for _ in 0..50 {
+        let why = git_check(&repo, Duration::ZERO).unwrap_err();
+        assert!(why.contains("took too long"), "{why}");
+    }
+    // negative control: the same repository within a real limit is clean
+    assert_eq!(git_check(&repo, Duration::from_secs(20)), Ok(None));
+}
+
+// rivet: verifies REQ-PRESSURE-003
+#[test]
 fn measure_marks_a_worktree_in_use_by_a_process_though_no_session_is_live_there() {
     let tmp = tempfile::tempdir().unwrap();
     let tmp = std::fs::canonicalize(tmp.path()).unwrap();
