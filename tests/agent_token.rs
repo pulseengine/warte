@@ -246,7 +246,7 @@ const ALL_RIGHTS: [&str; 14] = [
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 15] = [
+const ROUTES: [(&str, &str); 17] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -260,6 +260,8 @@ const ROUTES: [(&str, &str); 15] = [
     ("/api/agents/{id}/github-token", "github:token"),
     ("/api/agents/{id}/inbox", "agents:data"),
     ("/api/agents/{id}/inbox/ack", "agents:data"),
+    ("/api/agents/{id}/owner-actions", "agents:data"),
+    ("/api/agents/{id}/owner-actions/list", "agents:data"),
     ("/api/reports/seam-check", "reports:write:seam-check"),
     ("/api/alerts/triage/verdict", "alerts:triage"),
 ];
@@ -280,6 +282,10 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
     } else if path == "/api/reports/seam-check" {
         serde_json::json!({"schema": "seam-check.v1", "now": "2026-11-22T00:00:00Z", "seams": [],
                            "issues_without_block": [], "errors": [], "exit": 0})
+    } else if path.ends_with("/owner-actions") {
+        serde_json::json!({"schema_version": 1, "action": "rerun", "repo": "example-org/tool",
+                           "machine": "any", "command": "gh run rerun 9", "why": "red",
+                           "done_when": "manual"})
     } else if path.ends_with("/data") {
         serde_json::json!({"data_type": "notice", "content": "x"})
     } else if path.ends_with("/grant") {

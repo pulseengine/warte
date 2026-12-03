@@ -4,10 +4,16 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.69 — 2026-12-03
+
+- **My actions: what only the owner can do, in one place** (REQ-OWNERACT-001..003, `warte docs owner-actions`, #254). A session asks for a push, merge, rerun, review, setting or confirmation with `warte agent action post`, naming the machine, the one-line command, an optional link, why, and when it is done (`pr-merged`, `run-success`, `branch-at` or `manual`). warte refuses a multi-line or over-long command, a link off github.com, the GHE host or warte, a machine label that is not 1 to 40 identifier characters, and anything it does not know, and stores nothing then. The poster is the token's agent. An agent may have at most 20 open items; the next is refused with 429. The signed-in My actions view lists the open items by machine, each command verbatim with a copy button, marked "runs as you", and red when it pipes into a shell, uses `eval` or chains more than 2 commands. warte never runs a command. An item resolves itself when its pull request is merged, its run succeeded or its branch reached the sha. warte checks at intake and then every 10 minutes, for the `[routing]` account's repositories, with read-only App tokens. Otherwise the owner presses Done. Either way the posting agent gets an `owner-action-done.v1` row, and `warte agent action list` shows it.
+- The `warte agent` commands also read `PULSEENGINE_WARTE_URL`, `PULSEENGINE_WARTE_CACERT` and `PULSEENGINE_WARTE_TOKEN(_FILE)` when the `WARTE_*` names are unset, so sessions need no second token.
+
 ## v1.6.68 — 2026-12-03
 
 - **`warte ci-agent`** (REQ-CIAGENT-001, `warte docs ci-agent`, #244). The fleet agent for a self-hosted CI host moves into warte as `warte ci-agent snapshot|agent|arch`: runners and load, the organisation's queue and a ledger of finished jobs, sent to one or more ground stations over the existing fleet-agent wire, so the hub needs no change. It only reads. Host paths and unit patterns are `[ci_agent]` keys with neutral defaults, and an unknown key is an error. GitHub calls use reqwest's blocking client with roots from the OS store (REQ-TLS-001). Step 1 of 2; folding it into `warte probe` is a separate design.
 - temper reports may carry the `workflow.hostname_scan` check (TEST-TEMPER-006, temper#151): `missing` when the scan workflow is absent, `weaker_than_standard` when it is present but its check is not required. temper emits it only behind a flag until the hub runs this version.
+- A spent time limit on a disk holder's git check always reports "too long" (REQ-PRESSURE-003). The exit status was read before the deadline, so a git that had already exited could win the race and leave the holder idle instead of unknown; it failed CI once on #255.
 
 ## v1.6.67 — 2026-12-02
 

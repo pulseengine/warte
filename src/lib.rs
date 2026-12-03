@@ -47,6 +47,7 @@ pub mod news;
 pub mod northstar;
 pub mod operator;
 pub mod outside;
+pub mod owneractions;
 pub mod platform;
 pub mod probe;
 pub mod realtime;

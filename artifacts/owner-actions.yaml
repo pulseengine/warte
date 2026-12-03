@@ -1,0 +1,91 @@
+# Owner actions (warte#254, seam notice-warte/owner-actions): every action
+# only the owner can take, queued in warte by the session that needs it.
+artifacts:
+  - id: REQ-OWNERACT-001
+    type: requirement
+    title: A session posts an owner action with `warte agent action post`, and warte refuses one that breaks the intake rules
+    status: verified
+    release: v1.6.69
+    description: "warte SHALL define the owner-action shape (schema_version 1; action push|merge|rerun|review|setting|confirm, repo owner/name, machine, command, url, why, done_when) in crates/warte-check, deny unknown fields, and refuse at intake: a command that is not one line of at most 500 characters without control characters; a url that is not https on github.com or the configured GHE host, nor a warte path; a machine label that is not 1 to 40 identifier characters; a why that is not one line of at most 500 characters; a done_when that is not pr-merged:<repo>#<n>, run-success:<repo>:<run-id>, branch-at:<repo>:<branch>:<sha> or manual. POST /api/agents/{id}/owner-actions SHALL take the poster from the token (right agents:data, bound to the token's agent), never from the body. An action equal to an open one on (action, repo, done_when), or on (action, repo, command) when done_when is manual, SHALL return the open one and store nothing. An agent with 20 open items SHALL be refused a new one with 429 and the reason, so one misbehaving session cannot flood the owner's queue. `warte agent action post` and `warte agent action list` SHALL authenticate like the other agent subcommands and read PULSEENGINE_WARTE_URL, PULSEENGINE_WARTE_CACERT and PULSEENGINE_WARTE_TOKEN(_FILE) when the WARTE_* names are unset."
+    fields:
+      category: functional
+      priority: should
+      upstream-ref: https://github.com/pulseengine/warte/issues/254
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T10:30:00Z
+
+  - id: REQ-OWNERACT-002
+    type: requirement
+    title: The owner sees the open owner actions in a signed-in My actions view, grouped by machine, and marks them done there
+    status: verified
+    release: v1.6.69
+    description: "warte SHALL list open owner actions in a signed-in My actions view and at signed-in GET /api/owner-actions, grouped by machine label with `any` last, oldest first. Each item SHALL show its command verbatim and escaped with a copy button and the posting agent beside it, never executed or linked, marked as running as the owner, and marked red when it pipes into a shell, uses eval or chains more than 2 commands; its url SHALL be a link. Items older than 7 days SHALL be marked stale. A stored row that fails the intake rules SHALL not be shown and SHALL be counted with its reason. POST /api/owner-actions/done SHALL mark one done only for a signed-in owner, from this origin with the session's CSRF token, and only for an open item."
+    fields:
+      category: functional
+      priority: should
+      upstream-ref: https://github.com/pulseengine/warte/issues/254
+    links:
+      - type: refines
+        target: REQ-OWNERACT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T10:30:00Z
+
+  - id: REQ-OWNERACT-003
+    type: requirement
+    title: warte resolves an owner action itself when its done_when holds, and reports every resolution to the posting agent
+    status: verified
+    release: v1.6.69
+    description: "With [routing] and [github_app] configured, warte SHALL check open items whose repository is in the routing account at most every 10 minutes, and once at intake, with read-only App tokens: pr-merged holds when the pull request is merged, run-success when the run completed with conclusion success, branch-at when the branch's head is the sha. An item whose done_when already holds at intake SHALL be stored resolved and never listed. Every resolution, by warte or by the owner, SHALL be an owner-action-done.v1 row (schema_version 1, id, resolved_by warte|owner, at) on the posting agent, and `warte agent action list` SHALL show it."
+    fields:
+      category: functional
+      priority: should
+      upstream-ref: https://github.com/pulseengine/warte/issues/254
+    links:
+      - type: refines
+        target: REQ-OWNERACT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T10:30:00Z
+
+  - id: DD-OWNERACT-001
+    type: design-decision
+    title: warte is the provider end to end; the rules are pure functions over agent_data rows; the done button reuses the login-write machinery
+    status: verified
+    release: v1.6.69
+    description: "The shapes and intake rules live in crates/warte-check (OwnerAction::check, DoneWhen::parse, red_marks), so the CLI checks before posting and the server checks again with the same code. Items and resolutions are agent_data rows (owner-action.v1 wrapped as {id, received_at, item}, owner-action-done.v1), so no migration is needed. owneractions::fold, duplicate_of, by_machine and mark_done decide over the stored rows without a server. A resolution counts only on the agents row the item was posted under. POST /api/owner-actions/done joins auth::LOGIN_WRITES like the decisions answer. The resolver mints read-only App tokens per pass (actions and pull_requests read; contents read only for branch-at) and reads only the [routing] account's repositories."
+    fields:
+      rationale: "notice.py gains no owner-action kind: a feature change there would port its 3,078 lines of Python under the no-new-Python rule (pulseengine.eu and warte, 2026-12-03). A command reaching the owner is instruction-shaped, so warte shows it escaped and marked, never runs or links it, and takes the poster from the token."
+    links:
+      - type: satisfies
+        target: REQ-OWNERACT-001
+      - type: satisfies
+        target: REQ-OWNERACT-002
+      - type: satisfies
+        target: REQ-OWNERACT-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T12:00:00Z
+
+  - id: TEST-OWNERACT-001
+    type: verification
+    title: Every intake rule, the red marks, folding, GitHub's answers, the env fallback, and the owner-only done on a live server
+    status: verified
+    release: v1.6.69
+    description: "tests/owner_actions.rs (8 tests): a good action passes and each rule refuses (multi-line, over-long, control-character and blank commands and whys; http, look-alike, userinfo, javascript, protocol-relative and whitespace urls; the GHE host only when configured; machine labels; repos; schema_version; posted_by; an unknown field and an unknown action); done_when's four forms round-trip and 15 bad forms are refused; red marks for a shell pipe, eval and long chains, none for 5 ordinary commands; fold sorts oldest first, counts refusals by reason, marks stale after 7 days, groups any last, merges duplicates, and ignores a resolution on another agent's row; the view escapes the command; holds() reads merged, completed+success and the branch sha; the PULSEENGINE_WARTE_* fallback applies only when WARTE_* are unset. tests/auth.rs a_session_queues_an_owner_action_and_only_the_owner_marks_it_done: 201 open, the duplicate returns the same id, a two-line command and an unknown field are 422, another agent's path 403, no token 401; one_agent_may_have_at_most_twenty_open_owner_actions: the 21st open item is 429 with the reason, a duplicate still answers, another agent has its own cap, and a done item frees a place; the list is signed-in only; no CSRF token, a foreign origin and a member are 403, an unknown id 409; the owner's done is 201 once, then 409, reaches the posting agent as resolved_by owner, and empties the view. tests/agent_token.rs covers both new token routes with agents:data. Negative controls: dropping the owner-role check made the member's done 201 (tests/auth.rs:1979); counting a resolution on any agents row failed the fold test (tests/owner_actions.rs:317); without the cap the 21st post was 201 (tests/auth.rs:2036)."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-001
+      - type: verifies
+        target: REQ-OWNERACT-002
+      - type: verifies
+        target: REQ-OWNERACT-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T12:00:00Z

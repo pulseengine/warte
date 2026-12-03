@@ -29,13 +29,14 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
-/// REQ-DECIDE-001). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 5] = [
+/// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
+pub const LOGIN_WRITES: [(&str, &str); 6] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
     ("POST", "/api/security/accept"),
     ("POST", "/api/requeue/clear"),
     ("POST", "/api/alerts/owner-verdict"),
+    ("POST", "/api/owner-actions/done"),
 ];
 
 pub const PROBE_OPEN_PATHS: [&str; 5] = [
@@ -317,7 +318,7 @@ pub struct RouteRule {
 /// valid token, so a route added without a row is closed, not open; the
 /// test `every_mutating_route_in_the_router_has_a_right` also fails.
 /// The probe routes (`PROBE_OPEN_PATHS`) authenticate themselves and are not here.
-pub const MUTATING_ROUTES: [RouteRule; 15] = [
+pub const MUTATING_ROUTES: [RouteRule; 17] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/register",
@@ -394,6 +395,19 @@ pub const MUTATING_ROUTES: [RouteRule; 15] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/{id}/inbox/ack",
+        right: "agents:data",
+        binding: Binding::TokenAgent,
+    },
+    // a session queues an action for the owner and reads its own (REQ-OWNERACT-001)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/owner-actions",
+        right: "agents:data",
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/owner-actions/list",
         right: "agents:data",
         binding: Binding::TokenAgent,
     },
