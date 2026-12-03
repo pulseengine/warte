@@ -49,7 +49,7 @@ installation_id = 7890456
 ```sh
 warte token mint my-agent --right github:token
 warte agents repos set my-agent your-org/repo-a your-org/repo-b
-warte agents repos grant my-agent actions:write    # only if it must re-run jobs
+warte agents repos grant my-agent actions:write    # only if it must re-run jobs (through warte)
 warte agents repos list
 ```
 
@@ -68,12 +68,40 @@ warte agents repos grant reader read-only
 warte agents repos set reader --all your-org     # every repository of your-org, read only
 ```
 
-A write grant can be limited to some of the agent's repositories with
-`--repo` (repeatable). A token then carries that permission only when every
-repository it reaches is in the list: the agent's default token over all its
-repositories comes without it, and `warte agent github-token --repo` for a
-repository in the list gets it. Granting again replaces the list; narrowing
-it revokes live tokens outside it within a minute.
+### Re-runs through warte (since v1.6.72)
+
+No token warte hands out carries `actions: write` (REQ-GHTOKEN-009, owner
+decision 2026-12-03): a token with it could also start, cancel or delete runs
+for an hour. The `actions:write` grant instead lets the agent ask warte to
+re-run a run:
+
+```sh
+warte agent rerun --repo your-org/repo-a --run 123456789
+```
+
+warte re-runs the failed and cancelled jobs of the run (GitHub's
+rerun-failed-jobs) when all of these hold, and refuses with the reason
+otherwise, re-running nothing:
+
+- the repository is assigned to the agent and inside its `actions:write`
+  grant (403);
+- agents re-ran the run fewer than 2 times, whichever agent asked (429): a
+  further re-run is the owner's;
+- the run completed with `failure`, `cancelled` or `timed_out` (409);
+- the run was not started by hand or from outside: `workflow_dispatch` and
+  `repository_dispatch` runs stay the owner's (409).
+
+warte mints a token with `actions: write` for that one repository, reads the
+run, asks for the re-run and revokes the token; the token never leaves
+warte. Each re-run is a `rerun.v1` row on the agent, a `rerun` line in the
+audit log, and a line under My actions for 7 days. Exit 0 when re-run, 1
+when refused, 2 when warte cannot be reached. The App itself needs
+`actions: write` for this. A re-run of a failed tag-push release run starts
+its failed jobs again, publish jobs included; that is the known residual.
+
+A grant can be limited to some of the agent's repositories with `--repo`
+(repeatable); warte then re-runs only in those. Granting again replaces the
+list.
 
 ```sh
 warte agents repos grant my-agent actions:write --repo your-org/repo-a

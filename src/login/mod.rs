@@ -621,6 +621,7 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/outside",
     "/api/ci-red",
     "/api/ci-flaky",
+    "/api/dashboard/flaky-partial",
     "/api/owner-actions",
     "/api/glance",
     "/glance",

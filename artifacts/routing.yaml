@@ -142,3 +142,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-01T23:45:00Z
+
+  - id: REQ-ROUTE-006
+    type: requirement
+    title: "A red spell ends when a later run of the workflow on the default branch passes, whatever its event, or the failing run's re-run passes"
+    status: implemented
+    release: v1.6.72
+    description: "A run SHALL be judged by its latest attempt: red when a job failed or timed out, green when every job passed or was skipped and one passed; a cancelled run SHALL be neither. A red spell (REQ-ROUTE-001, REQ-BRIEF-007) SHALL end when a later run of the same workflow (a higher run id) on the repository's default branch is green, whatever its event (push, workflow_dispatch, schedule or another), or when a later attempt of the failing run itself is green. A pull request run, a run on another branch, a cancelled run and a green run older than the failure SHALL NOT end it."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-ROUTE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T20:30:00Z
+
+  - id: TEST-ROUTE-003
+    type: verification
+    title: A later green run on the default branch, or the failing run's green re-run, ends the spell; nothing else does
+    status: implemented
+    release: v1.6.72
+    description: "tests/briefing.rs a_later_green_run_on_the_default_branch_ends_the_spell_whatever_its_event: a schedule red ended by a later green workflow_dispatch on main, a main red ended by its own green second attempt, a schedule red ended by a later green push; still red after a later green pull request run and a green run on another branch, after a later cancelled run, with a green run older than the failure, and when a second attempt failed."
+    links:
+      - type: verifies
+        target: REQ-ROUTE-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T20:30:00Z

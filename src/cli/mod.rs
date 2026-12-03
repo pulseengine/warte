@@ -420,6 +420,21 @@ pub enum AgentClientCommands {
         #[command(subcommand)]
         action: OwnerActionCommands,
     },
+    /// Ask warte to re-run the failed and cancelled jobs of a run
+    /// (REQ-GHTOKEN-009): a failed, cancelled or timed-out run of a
+    /// repository the agent has actions:write on, not started by hand, at
+    /// most twice per run. Exit 0 when re-run, 1 when refused, 2 when warte
+    /// cannot be reached
+    Rerun {
+        /// The repository (owner/name)
+        #[arg(long)]
+        repo: String,
+        /// The run id
+        #[arg(long)]
+        run: u64,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
     /// Answer an inbox item: claimed, fix-pr <n>, not-ours <reason>; a flake report: filed <issue>
     Ack {
         /// The item id the inbox printed (ci-red-<run id>)

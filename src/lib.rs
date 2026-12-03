@@ -53,6 +53,7 @@ pub mod probe;
 pub mod realtime;
 pub mod reports;
 pub mod requeue;
+pub mod rerun;
 pub mod reviews;
 pub mod rivetext;
 pub mod routing;

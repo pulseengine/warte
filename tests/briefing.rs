@@ -836,6 +836,79 @@ fn red_now_is_the_latest_run_on_the_default_branch_or_of_a_schedule() {
     );
 }
 
+fn attempt(mut j: warte::hub::model::JobRecord, att: u32) -> warte::hub::model::JobRecord {
+    j.att = att;
+    j.id += att as u64;
+    j
+}
+
+// rivet: verifies REQ-ROUTE-006
+#[test]
+fn a_later_green_run_on_the_default_branch_ends_the_spell_whatever_its_event() {
+    let public: std::collections::BTreeSet<String> =
+        ["alpha", "beta", "gamma", "delta", "eps", "zeta", "eta"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    let defaults: std::collections::BTreeMap<String, String> = public
+        .iter()
+        .map(|r| (r.clone(), "main".to_string()))
+        .collect();
+    let recs = vec![
+        // alpha: the scheduled run failed, a later manual run on main passed (the
+        // case that stayed red: a schedule red, then a green workflow_dispatch)
+        job(46498350758, "alpha", "Nightly", "schedule", None, "failure"),
+        job(
+            46711086550,
+            "alpha",
+            "Nightly",
+            "workflow_dispatch",
+            Some("main"),
+            "success",
+        ),
+        // beta: main red, the failing run's own re-run attempt passed
+        job(20, "beta", "CI", "push", Some("main"), "failure"),
+        attempt(job(20, "beta", "CI", "push", Some("main"), "success"), 2),
+        // gamma: a schedule red, a later push on main passed
+        job(30, "gamma", "Nightly", "schedule", None, "failure"),
+        job(31, "gamma", "Nightly", "push", Some("main"), "success"),
+        // planted: a pull request and another branch passed later; neither ends it
+        job(40, "delta", "CI", "push", Some("main"), "failure"),
+        job(41, "delta", "CI", "pull_request", Some("main"), "success"),
+        job(42, "delta", "CI", "push", Some("feature"), "success"),
+        // planted: a later run was cancelled (no runner); cancelled is not green
+        job(50, "eps", "Release", "push", Some("main"), "failure"),
+        job(51, "eps", "Release", "push", Some("main"), "cancelled"),
+        // planted: a green run older than the failure does not end it
+        job(
+            60,
+            "zeta",
+            "Nightly",
+            "workflow_dispatch",
+            Some("main"),
+            "success",
+        ),
+        job(61, "zeta", "Nightly", "schedule", None, "failure"),
+        // planted: a re-run attempt that failed again keeps it red
+        job(70, "eta", "CI", "push", Some("main"), "success"),
+        attempt(job(70, "eta", "CI", "push", Some("main"), "failure"), 2),
+    ];
+    let (red, _) = briefing::red_runs(&recs, &public, &defaults);
+    let got: Vec<(String, String, u64)> = red
+        .iter()
+        .map(|r| (r.kind.clone(), r.repo.clone(), r.run))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("main".into(), "delta".into(), 40),
+            ("main".into(), "eps".into(), 50),
+            ("main".into(), "eta".into(), 70),
+            ("schedule".into(), "zeta".into(), 61),
+        ]
+    );
+}
+
 // rivet: verifies REQ-BRIEF-007
 #[test]
 fn the_view_strikes_through_done_items_and_lists_red_now_first() {

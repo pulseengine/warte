@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64};
@@ -32,6 +32,8 @@ struct Gh {
     overgrant: bool,
     /// The installation each mint went to.
     insts: Vec<u64>,
+    /// Each re-run asked of GitHub: (run, the bearer it came with).
+    reruns: Vec<(u64, String)>,
 }
 
 #[derive(Clone)]
@@ -93,6 +95,42 @@ async fn access_tokens(
                     "permissions": perms})),
     )
         .into_response()
+}
+
+fn bearer(headers: &HeaderMap) -> String {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Planted runs: 101 failed, 102
+/// cancelled, 103 failed but started by hand, 104 passed, 105 still running.
+async fn a_run(Path((_o, _n, run)): Path<(String, String, u64)>, headers: HeaderMap) -> Response {
+    if !bearer(&headers).starts_with("ghs_planted") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let (status, conclusion, event) = match run {
+        101 => ("completed", json!("failure"), "push"),
+        102 => ("completed", json!("cancelled"), "schedule"),
+        103 => ("completed", json!("failure"), "workflow_dispatch"),
+        104 => ("completed", json!("success"), "push"),
+        105 => ("in_progress", Value::Null, "push"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    Json(json!({"id": run, "status": status, "conclusion": conclusion, "event": event}))
+        .into_response()
+}
+
+async fn rerun_failed(
+    State(m): State<Mock>,
+    Path((_o, _n, run)): Path<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    m.gh.lock().unwrap().reruns.push((run, bearer(&headers)));
+    StatusCode::CREATED.into_response()
 }
 
 async fn revoke(State(m): State<Mock>, headers: HeaderMap) -> Response {
@@ -196,6 +234,11 @@ async fn start(per_agent: u32) -> T {
             post(access_tokens),
         )
         .route("/installation/token", delete(revoke))
+        .route("/repos/{o}/{n}/actions/runs/{run}", get(a_run))
+        .route(
+            "/repos/{o}/{n}/actions/runs/{run}/rerun-failed-jobs",
+            post(rerun_failed),
+        )
         .with_state(mock.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
@@ -479,21 +522,22 @@ async fn a_removed_or_narrowed_agent_has_its_live_tokens_revoked() {
     assert_eq!(audit.matches("\"revoked\"").count(), 2);
 }
 
-// rivet: verifies REQ-GHTOKEN-002
+// rivet: verifies REQ-GHTOKEN-009
 #[tokio::test]
-async fn actions_write_is_opt_in_per_agent() {
+async fn actions_write_never_joins_a_token_even_with_the_grant() {
     let t = start(12).await;
     assign(&t, "a1", &["pulseengine/warte"]).await;
     let a1 = tok(&t, "a1", &["github:token"]);
     let want = json!({"permissions":{"actions":"write"}});
     let (s, _) = ask(&t, "a1", Some(&a1), want.clone()).await;
     assert_eq!(s, 403);
+    // the grant lets the agent ask warte for a re-run, never put it in a token
     t.store.set_actions_write("a1", true).await.unwrap();
     let (s, v) = ask(&t, "a1", Some(&a1), want).await;
+    assert_eq!(s, 403, "{v}");
+    let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
     assert_eq!(s, 200, "{v}");
-    t.store.set_actions_write("a1", false).await.unwrap();
-    t.broker.sweep(chrono::Utc::now().timestamp()).await;
-    assert_eq!(t.gh.lock().unwrap().revoked, [v["token"].as_str().unwrap()]);
+    assert_eq!(v["permissions"]["actions"], "read", "{v}");
     // the configured set can never carry it
     let mut g = app_config(t.dir.path(), "https://api.github.com");
     g.permissions.insert("actions".into(), "write".into());
@@ -904,7 +948,7 @@ async fn every_repository_needs_read_only_and_mints_without_a_list() {
 
 // rivet: verifies REQ-GHTOKEN-008
 #[tokio::test]
-async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
+async fn a_write_grant_limited_to_one_repo_is_checked_and_shown() {
     let t = start(12).await;
     assign(
         &t,
@@ -949,57 +993,180 @@ async fn a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it() {
         warte::ghtoken::cli::line("a1", &a),
         "a1: pulseengine/relay pulseengine/rivet pulseengine/warte  (actions:write on pulseengine/relay)"
     );
-    // the default token over all three repositories carries no actions write
+    // no token carries it, over all three repositories or over relay alone
     let (s, all) = ask(&t, "a1", Some(&a1), json!({})).await;
     assert_eq!(s, 200, "{all}");
     assert_ne!(all["permissions"]["actions"], "write", "{all}");
-    // asking for it over a wider set is refused
     let (s, _) = ask(
         &t,
         "a1",
         Some(&a1),
-        json!({"repositories": ["pulseengine/relay", "pulseengine/warte"], "permissions": {"actions": "write"}}),
+        json!({"repositories": ["pulseengine/relay"], "permissions": {"actions": "write"}}),
     )
     .await;
     assert_eq!(s, 403);
-    // a token over relay alone carries it
-    let (s, relay) = ask(
-        &t,
-        "a1",
-        Some(&a1),
-        json!({"repositories": ["pulseengine/relay"]}),
-    )
-    .await;
-    assert_eq!(s, 200, "{relay}");
-    assert_eq!(relay["permissions"]["actions"], "write");
-    // narrowed to another repository: the relay token is revoked by the sweep
+}
+
+async fn rerun(t: &T, path_agent: &str, bearer: Option<&str>, body: Value) -> (u16, String) {
+    let mut r = reqwest::Client::new()
+        .post(format!("{}/api/agents/{path_agent}/rerun", t.base))
+        .json(&body);
+    if let Some(b) = bearer {
+        r = r.bearer_auth(b);
+    }
+    let r = r.send().await.unwrap();
+    (r.status().as_u16(), r.text().await.unwrap_or_default())
+}
+
+// rivet: verifies REQ-GHTOKEN-009
+#[tokio::test]
+async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte", "pulseengine/rivet"]).await;
+    assign(&t, "b2", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    let b2 = tok(&t, "b2", &["github:token"]);
+    let run = |n: u64| json!({"repo": "pulseengine/warte", "run": n});
+    // planted: no grant yet
+    let (s, why) = rerun(&t, "a1", Some(&a1), run(101)).await;
+    assert_eq!(s, 403, "{why}");
+    assert!(why.contains("actions:write"), "{why}");
     t.store
         .set_grant_on(
             "a1",
             Grant::ActionsWrite,
             true,
-            &["pulseengine/rivet".into()],
+            &["pulseengine/warte".into()],
         )
         .await
         .unwrap();
-    t.broker.sweep(chrono::Utc::now().timestamp()).await;
-    let revoked = t.gh.lock().unwrap().revoked.clone();
-    assert!(
-        revoked.contains(&relay["token"].as_str().unwrap().to_string()),
-        "{revoked:?}"
+    // a failed push run: re-run, with a one-repository actions:write token
+    // that is revoked afterwards
+    let (s, v) = rerun(&t, "a1", Some(&a1), run(101)).await;
+    assert_eq!(s, 201, "{v}");
+    let v: Value = serde_json::from_str(&v).unwrap();
+    assert_eq!(
+        (v["reruns"].as_u64(), v["max"].as_u64()),
+        (Some(1), Some(2))
     );
-    assert!(!revoked.contains(&all["token"].as_str().unwrap().to_string()));
-    // a grant without --repo still covers all of them
-    t.store
-        .set_grant("a1", Grant::ActionsWrite, true)
-        .await
-        .unwrap();
-    let (s, v) = ask(
+    {
+        let g = t.gh.lock().unwrap();
+        assert_eq!(g.reruns.len(), 1);
+        let used = &g.reruns[0].1;
+        let asked = g.asked.last().unwrap();
+        assert_eq!(asked["repositories"], json!(["warte"]));
+        assert_eq!(asked["permissions"], json!({"actions": "write"}));
+        assert!(g.revoked.contains(used), "the re-run token is revoked");
+    }
+    // a cancelled scheduled run may be re-run too
+    let (s, v) = rerun(&t, "a1", Some(&a1), run(102)).await;
+    assert_eq!(s, 201, "{v}");
+    // planted: started by hand, passed, still running, unknown
+    for (n, code, says) in [
+        (103, 409, "by hand"),
+        (104, 409, "success"),
+        (105, 409, "not completed"),
+        (999, 404, "no run"),
+    ] {
+        let (s, why) = rerun(&t, "a1", Some(&a1), run(n)).await;
+        assert_eq!(s, code, "run {n}: {why}");
+        assert!(why.contains(says), "run {n}: {why}");
+    }
+    // planted: a repository outside the grant, and one not assigned
+    let (s, _) = rerun(
         &t,
         "a1",
         Some(&a1),
-        json!({"permissions": {"actions": "write", "contents": "write"}}),
+        json!({"repo": "pulseengine/rivet", "run": 101}),
     )
     .await;
-    assert_eq!(s, 200, "{v}");
+    assert_eq!(s, 403);
+    let (s, _) = rerun(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repo": "pulseengine/sigil", "run": 101}),
+    )
+    .await;
+    assert_eq!(s, 403);
+    // planted: another agent's path, no token, an unknown field
+    let (s, _) = rerun(&t, "a1", Some(&b2), run(101)).await;
+    assert_eq!(s, 403);
+    let (s, _) = rerun(&t, "a1", None, run(101)).await;
+    assert_eq!(s, 401);
+    let (s, _) = rerun(
+        &t,
+        "a1",
+        Some(&a1),
+        json!({"repo": "pulseengine/warte", "run": 101, "jobs": "all"}),
+    )
+    .await;
+    assert_eq!(s, 422);
+    // a second re-run of 101, then the cap: the third is refused, whichever
+    // agent asks
+    let (s, v) = rerun(&t, "a1", Some(&a1), run(101)).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, why) = rerun(&t, "a1", Some(&a1), run(101)).await;
+    assert_eq!(s, 429, "{why}");
+    assert!(why.contains("owner"), "{why}");
+    t.store
+        .set_grant_on(
+            "b2",
+            Grant::ActionsWrite,
+            true,
+            &["pulseengine/warte".into()],
+        )
+        .await
+        .unwrap();
+    let (s, _) = rerun(&t, "b2", Some(&b2), run(101)).await;
+    assert_eq!(s, 429);
+    let asked: Vec<u64> = t.gh.lock().unwrap().reruns.iter().map(|r| r.0).collect();
+    assert_eq!(asked, [101, 102, 101]);
+    // each re-run is a rerun.v1 row on the asking agent, and the audit names it
+    let db = warte::db::Database::connect(&t.config.db_path)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT agent_id, content FROM agent_data WHERE data_type = 'rerun.v1' ORDER BY captured_at",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|(a, _)| a == "row-a1"));
+    let first: Value = serde_json::from_str(&rows[0].1).unwrap();
+    assert_eq!(
+        (
+            first["run"].as_u64(),
+            first["conclusion"].as_str(),
+            first["event"].as_str()
+        ),
+        (Some(101), Some("failure"), Some("push"))
+    );
+    let audit = std::fs::read_to_string(t.dir.path().join("github-tokens.jsonl")).unwrap();
+    assert_eq!(audit.matches("\"rerun\"").count(), 3);
+    assert!(
+        !audit.contains("ghs_planted"),
+        "the audit never holds a token"
+    );
+}
+
+// rivet: verifies REQ-GHTOKEN-009
+#[test]
+fn only_a_finished_failed_or_cancelled_run_not_started_by_hand_is_re_run() {
+    use warte::ghtoken::rerun_allowed;
+    assert!(rerun_allowed("completed", Some("failure"), "push").is_ok());
+    assert!(rerun_allowed("completed", Some("timed_out"), "schedule").is_ok());
+    assert!(rerun_allowed("completed", Some("cancelled"), "pull_request").is_ok());
+    for (st, c, ev) in [
+        ("completed", Some("success"), "push"),
+        ("completed", Some("skipped"), "push"),
+        ("completed", None, "push"),
+        ("in_progress", None, "push"),
+        ("queued", Some("failure"), "push"),
+        ("completed", Some("failure"), "workflow_dispatch"),
+        ("completed", Some("cancelled"), "repository_dispatch"),
+    ] {
+        assert!(rerun_allowed(st, c, ev).is_err(), "{st} {c:?} {ev}");
+    }
 }

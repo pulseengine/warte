@@ -22,6 +22,7 @@ pub fn build_routes() -> Router<AppState> {
         .route("/agents/{id}/inbox", post(api_agent_inbox))
         .route("/agents/{id}/inbox/ack", post(api_agent_inbox_ack))
         .route("/agents/{id}/owner-actions", post(api_agent_owner_action))
+        .route("/agents/{id}/rerun", post(api_agent_rerun))
         .route(
             "/agents/{id}/owner-actions/list",
             post(api_agent_owner_actions),
@@ -184,6 +185,10 @@ pub fn build_routes() -> Router<AppState> {
         .route(
             "/api/dashboard/ci-history-partial",
             get(crate::dashboard::ci_history_partial),
+        )
+        .route(
+            "/api/dashboard/flaky-partial",
+            get(crate::server::api::flaky_partial),
         )
         .route("/airport.js", get(crate::dashboard::airport_js))
         .route(
@@ -2369,6 +2374,70 @@ async fn api_agent_owner_action(
         .into_response()
 }
 
+/// A session asks warte to re-run a failed or cancelled run
+/// (REQ-GHTOKEN-009): bound to the token's agent by the middleware; the
+/// broker checks the grant, the cap and GitHub's answer. Each re-run is a
+/// `rerun.v1` row on the agent; one re-run at a time, so the cap holds.
+async fn api_agent_rerun(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let Some(b) = state.github_tokens.as_deref() else {
+        return plain(
+            StatusCode::NOT_FOUND,
+            "no [github_app] configured on this warte",
+        );
+    };
+    let Ok(req) = serde_json::from_slice::<crate::rerun::Request>(&body) else {
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not a re-run request (repo, run; no other fields)",
+        );
+    };
+    let (_, mine) = inbox_scope(&state, &name).await;
+    let Some(agent_row) = mine.iter().next().cloned() else {
+        return plain(StatusCode::CONFLICT, "register the agent first");
+    };
+    let _one = b.rerun_lock.lock().await;
+    let prior = crate::rerun::count(&crate::rerun::load(&state).await, &req.repo, req.run);
+    let done = match b
+        .rerun(&name, &req.repo, req.run, prior, crate::hub::now())
+        .await
+    {
+        Ok(d) => d,
+        Err(r) => {
+            return plain(
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &r.why,
+            )
+        }
+    };
+    let row = crate::rerun::Row {
+        schema_version: 1,
+        repo: req.repo.clone(),
+        run: req.run,
+        at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        conclusion: done.conclusion,
+        event: done.event,
+    };
+    let content = serde_json::to_value(&row).unwrap_or(serde_json::Value::Null);
+    if !crate::owneractions::resolve::put(&state, &agent_row, crate::rerun::KIND, &content).await {
+        tracing::error!(agent = %name, run = req.run, "re-run done but not recorded");
+    }
+    tracing::info!(agent = %name, repo = %req.repo, run = req.run, "re-run through warte");
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "repo": req.repo,
+            "run": req.run,
+            "reruns": prior + 1,
+            "max": crate::ghtoken::MAX_RERUNS_PER_RUN,
+        })),
+    )
+        .into_response()
+}
+
 /// The token's agent's own owner actions, open and resolved
 /// (REQ-OWNERACT-003), for `warte agent action list`.
 async fn api_agent_owner_actions(
@@ -2425,12 +2494,10 @@ pub async fn owner_actions_partial(
     let (rows, dones) = oa::resolve::load(&state).await;
     let ghe = owner_ghe(&state);
     let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
-    axum::response::Html(oa::view(
-        &f,
-        &agent_names(&state).await,
-        &state.tokens.csrf_token(&session),
-    ))
-    .into_response()
+    let names = agent_names(&state).await;
+    let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
+    axum::response::Html(oa::view(&f, &names, &state.tokens.csrf_token(&session)) + &reruns)
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -2881,13 +2948,44 @@ async fn api_ci_flaky(State(state): State<AppState>) -> axum::response::Response
             "the flake rate needs [auth], or a warte bound to loopback",
         );
     }
-    match &state.routing {
-        None => plain(StatusCode::NOT_FOUND, "no [routing] configured"),
-        Some(s) => {
-            let st = s.lock().map(|g| g.clone()).unwrap_or_default();
-            Json(crate::routing::flaky::view(&st.flake)).into_response()
-        }
-    }
+    let Some(st) = flake_now(&state).await else {
+        return plain(StatusCode::NOT_FOUND, "no ground station on this warte");
+    };
+    Json(crate::routing::flaky::view(&st)).into_response()
+}
+
+/// The flake counts over the window from the ledger now, with what routing
+/// reported when `[routing]` is on (REQ-FLAKE-005); None without a ground
+/// station.
+async fn flake_now(state: &AppState) -> Option<crate::routing::flaky::FlakeState> {
+    let hub = state.hub.clone()?;
+    let now = crate::hub::now();
+    let day = crate::hub::report::day_of;
+    let (from, until) = (
+        day(now - crate::routing::flaky::WINDOW_DAYS * 86_400),
+        day(now),
+    );
+    let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
+        .await
+        .unwrap_or_default();
+    let mut st = state
+        .routing
+        .as_ref()
+        .and_then(|s| s.lock().ok().map(|g| g.flake.clone()))
+        .unwrap_or_default();
+    st.counts = crate::routing::flaky::count(&recs, now);
+    Some(st)
+}
+
+/// HTMX partial: the Flaky jobs table under CI history (REQ-FLAKE-005),
+/// signed-in only. Without a ground station it is empty.
+pub async fn flaky_partial(State(state): State<AppState>) -> axum::response::Response {
+    let Some(st) = flake_now(&state).await else {
+        return axum::response::Html(String::new()).into_response();
+    };
+    let org = crate::routing::run::org_of(&state);
+    axum::response::Html(crate::routing::flaky::table(&st.counts, &st.reported, &org))
+        .into_response()
 }
 
 /// Red workflows and their routing (REQ-ROUTE-001): ids, links and times,
