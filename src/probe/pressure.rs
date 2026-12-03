@@ -385,7 +385,15 @@ fn git_out(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String>
         .map_err(|_| "git could not run".to_string())?;
     let deadline = Instant::now() + limit;
     loop {
-        match child.try_wait() {
+        // The deadline is checked before the exit status, so a limit that has
+        // passed always wins, however fast git was (a zero limit raced a fast
+        // git on CI, PR #255).
+        let waited = if Instant::now() < deadline {
+            child.try_wait()
+        } else {
+            Ok(None)
+        };
+        match waited {
             Ok(Some(st)) if st.success() => {
                 let mut out = String::new();
                 if let Some(mut o) = child.stdout.take() {
