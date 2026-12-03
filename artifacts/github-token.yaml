@@ -318,7 +318,7 @@ artifacts:
   - id: REQ-GHTOKEN-009
     type: requirement
     title: "An agent with actions:write re-runs its own failed or cancelled run through warte, at most twice per run, and never holds the token"
-    status: implemented
+    status: verified
     release: v1.6.72
     description: "Owner decision 2026-12-03: sessions may re-run failed or cancelled jobs on their own repositories; starting or cancelling a workflow, above all a manually started publish workflow, stays the owner's. No token warte hands out SHALL carry actions:write, and the sweep SHALL revoke a live one that does. `warte agent rerun --repo owner/name --run N` SHALL post to POST /api/agents/{name}/rerun (right github:token, bound to the token's agent). warte SHALL refuse, re-running nothing, unless the repository is assigned to the agent and inside its actions:write grant, agents re-ran the run fewer than 2 times (whichever agent asked; 429 with the reason), and GitHub reports the run completed with conclusion failure, cancelled or timed_out and an event other than workflow_dispatch or repository_dispatch (409 with the reason). warte SHALL mint an installation token with actions:write for that one repository, use it for one GET of the run and one POST to rerun-failed-jobs, and revoke it; the token SHALL never leave warte or reach the audit log. Each re-run SHALL be stored as a rerun.v1 row on the asking agent, logged in the token audit as rerun, and listed in My actions for 7 days. Re-runs SHALL be serialised so the cap holds. Known residual: a re-run of a failed run started by another event (push, schedule, a tag) starts its failed jobs again, including a failed publish job of a tag-push release."
     fields:
@@ -337,7 +337,7 @@ artifacts:
   - id: TEST-GHTOKEN-006
     type: verification
     title: Re-runs go through warte, only for the agent's own failed or cancelled run, at most twice, and no token carries actions:write
-    status: implemented
+    status: verified
     release: v1.6.72
     description: "tests/github_token.rs an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice, against a mock of GitHub: without the grant 403; with actions:write on pulseengine/warte, a failed push run is re-run with a token minted for warte alone with actions write and revoked afterwards; a cancelled scheduled run is re-run; a run started by hand, a passed run, a running run and an unknown run are refused (409, 409, 409, 404); a repository outside the grant and one not assigned are 403; another agent's token on the path is 403, no token 401, an unknown field 422; the third re-run of one run is 429, also for another agent; 3 rerun.v1 rows on the asking agent, 3 rerun lines in the audit and no token in it. only_a_finished_failed_or_cancelled_run_not_started_by_hand_is_re_run: 3 allowed and 7 refused cases. actions_write_never_joins_a_token_even_with_the_grant: with the grant, asking for actions write is 403 and the default token carries actions read."
     links:

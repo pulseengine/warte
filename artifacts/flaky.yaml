@@ -128,7 +128,7 @@ artifacts:
   - id: REQ-FLAKE-005
     type: requirement
     title: "Signed in, CI history shows a Flaky jobs table counted from the ledger, with or without [routing]"
-    status: implemented
+    status: verified
     release: v1.6.72
     description: "Under CI history, a signed-in person SHALL see a Flaky jobs table over the last 14 days (REQ-FLAKE-001's count, taken from the ledger when shown, also without [routing]): every job with a flip, flaky (3 or more flips) before watch, then by flips; its repository, workflow, job, class, flips over runs, rate, latest flip, links to its 3 newest flipped runs, and the report's issue or state when routing reported it; then the infra re-runs per repository. An empty window SHALL say no job flipped. Every string SHALL be escaped. The table's route SHALL be signed-in only; /api/ci-flaky SHALL answer from the same count without [routing]."
     fields:
@@ -145,7 +145,7 @@ artifacts:
   - id: TEST-FLAKE-003
     type: verification
     title: The Flaky jobs table orders, links, escapes and is signed-in only
-    status: implemented
+    status: verified
     release: v1.6.72
     description: "src/routing/flaky.rs the_flaky_table_lists_flaky_first_links_three_runs_and_escapes: a flaky job with 4 flips is listed before a watch job, marked red, 4 / 4, links its 3 newest flipped runs and not the 4th, shows the reported issue; an infra re-run is counted; planted markup in a job name is escaped; an empty count says no job flipped. tests/auth.rs classes every GET route; the flaky partial is in the signed-in list."
     links:
