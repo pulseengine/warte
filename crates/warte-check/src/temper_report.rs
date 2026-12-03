@@ -140,6 +140,10 @@ pub enum CheckId {
     /// Workflow actions pinned as the org standard asks (temper, warte 1.6.64).
     #[serde(rename = "actions.pinned")]
     ActionsPinned,
+    /// A required workflow that scans for private hostnames, the org rollout
+    /// (temper#151, warte 1.6.68).
+    #[serde(rename = "workflow.hostname_scan")]
+    WorkflowHostnameScan,
 }
 
 impl CheckId {
@@ -492,6 +496,39 @@ pub mod tests {
         assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
         v["repos"][0]["checks"][0] =
             serde_json::json!({"id": "actions.pin", "ok": true, "severity": "high", "code": "ok"});
+        assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
+    }
+
+    // rivet: verifies REQ-TEMPER-002
+    #[test]
+    fn the_hostname_scan_check_is_accepted_with_its_codes() {
+        for (ok, code) in [
+            (Some(true), "ok"),
+            (Some(true), "not_applicable"),
+            (Some(false), "missing"),
+            (Some(false), "weaker_than_standard"),
+            (None, "error_api"),
+            (None, "error_permission"),
+        ] {
+            let mut v = sample();
+            v["repos"][0]["checks"][0] = serde_json::json!(
+                {"id": "workflow.hostname_scan", "ok": ok, "severity": "high", "code": code}
+            );
+            let r =
+                parse(&serde_json::to_vec(&v).unwrap()).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!(r.repos[0].checks[0].id.as_str(), "workflow.hostname_scan");
+            assert_eq!(r.repos[0].checks[0].code.as_str(), code);
+        }
+        // a finding is decided, an undecided code has no verdict, no workflow
+        // path travels, the id is exact
+        let mut v = sample();
+        v["repos"][0]["checks"][0] = serde_json::json!({"id": "workflow.hostname_scan", "ok": null, "severity": "high", "code": "missing"});
+        assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
+        v["repos"][0]["checks"][0] = serde_json::json!({"id": "workflow.hostname_scan", "ok": false, "severity": "high", "code": "error_permission"});
+        assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
+        v["repos"][0]["checks"][0] = serde_json::json!({"id": "workflow.hostname_scan", "ok": false, "severity": "high", "code": "missing", "workflows": [".github/workflows/scan.yml"]});
+        assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
+        v["repos"][0]["checks"][0] = serde_json::json!({"id": "workflow.hostname-scan", "ok": true, "severity": "high", "code": "ok"});
         assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
     }
 

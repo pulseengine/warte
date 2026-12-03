@@ -1,0 +1,28 @@
+artifacts:
+  - id: REQ-CIAGENT-001
+    type: requirement
+    title: warte ci-agent reports a CI host's runners, queue and job ledger over the fleet-agent wire, read-only
+    status: verified
+    release: v1.6.68
+    description: "`warte ci-agent snapshot|agent|arch` SHALL read a self-hosted CI host's runners and load, the organisation's queue and finished jobs, and send them as CCSDS telemetry over UDP to one or more ground stations in the existing fleet-agent wire format, so the hub needs no change. It SHALL only read: no change on the host and only GET calls to GitHub. Host paths and unit patterns SHALL come from the [ci_agent] config section with neutral defaults, and an unknown key SHALL be an error. TLS roots SHALL come from the OS trust store (REQ-TLS-001). Imported from the owners' private fleet tool as step 1; folding it into `warte probe` is a separate design. Contract: docs/topics/ci-agent.md."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T07:00:00Z
+
+  - id: TEST-CIAGENT-001
+    type: verification
+    title: The imported ci-agent keeps its parser, ledger and wire behaviour and reads its config section strictly
+    status: verified
+    release: v1.6.68
+    description: "60 unit tests under src/ciagent/ (55 carried over from the original tool, 5 new), among them the_section_parses_with_defaults_for_missing_keys, default_patterns_match_the_runner_units, custom_patterns_and_a_bad_one and a_component_without_zone_is_an_error; [ci_agent] is deny_unknown_fields. tests/os_trust_store.rs covers the TLS roots (it failed with the original client's bundled roots, which is why the import uses reqwest's blocking client). All passed in the full suite on the rebased head of #244 (ae3f85e) (699 passed, 0 failed, local CI toolchain) and in PR CI."
+    links:
+      - type: verifies
+        target: REQ-CIAGENT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T07:00:00Z

@@ -4,6 +4,11 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.68 — 2026-12-03
+
+- **`warte ci-agent`** (REQ-CIAGENT-001, `warte docs ci-agent`, #244). The fleet agent for a self-hosted CI host moves into warte as `warte ci-agent snapshot|agent|arch`: runners and load, the organisation's queue and a ledger of finished jobs, sent to one or more ground stations over the existing fleet-agent wire, so the hub needs no change. It only reads. Host paths and unit patterns are `[ci_agent]` keys with neutral defaults, and an unknown key is an error. GitHub calls use reqwest's blocking client with roots from the OS store (REQ-TLS-001). Step 1 of 2; folding it into `warte probe` is a separate design.
+- temper reports may carry the `workflow.hostname_scan` check (TEST-TEMPER-006, temper#151): `missing` when the scan workflow is absent, `weaker_than_standard` when it is present but its check is not required. temper emits it only behind a flag until the hub runs this version.
+
 ## v1.6.67 — 2026-12-02
 
 - **Flake rate per job** (REQ-FLAKE-001..003, `docs/topics/ci-red.md`). Once an hour, from the ledger alone, warte counts flips: a job that failed in one attempt of a run and passed in a later attempt of the same run. A cancelled attempt, a failure with an infrastructure signature and one that never got a runner are not flips. A job with 3 or more flips in 14 days is flaky; 1 or 2 is "watch", shown by `GET /api/ci-flaky` (signed-in only) and reported to nobody. Each repository with a flaky job gets one `flake-report.v1` row on its agent, an issue draft. A job is reported once, and again only after 3 more flips. A report unanswered for 7 days, or for a repository without an agent, goes to the coordinator at most daily; infra re-runs go to the coordinator only.
