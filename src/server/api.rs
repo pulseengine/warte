@@ -2336,6 +2336,20 @@ async fn api_agent_owner_action(
     if let Some(d) = oa::duplicate_of(&f.open, &a, &dw) {
         return Json(serde_json::json!({"id": d.id, "status": "duplicate"})).into_response();
     }
+    // waits_on names open items only (REQ-OWNERACT-005)
+    if let Some(w) = a
+        .waits_on
+        .iter()
+        .find(|w| !f.open.iter().any(|i| &i.id == *w))
+    {
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!(
+                "waits_on: {} is not an open owner action",
+                w.chars().take(80).collect::<String>()
+            ),
+        );
+    }
     // a capped queue per agent (MAX_OPEN_PER_AGENT); a duplicate above still answers
     let open_mine = f
         .open
@@ -2461,11 +2475,7 @@ async fn api_agent_owner_actions(
 /// The open owner actions (REQ-OWNERACT-002), signed-in only: each with the
 /// posting agent's name, and the refused rows counted by reason.
 async fn api_owner_actions(State(state): State<AppState>) -> axum::response::Response {
-    use crate::owneractions as oa;
-    let (rows, dones) = oa::resolve::load(&state).await;
-    let ghe = owner_ghe(&state);
-    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
-    let names = agent_names(&state).await;
+    let (f, chores, names) = ranked_chores(&state).await;
     let open: Vec<serde_json::Value> = f
         .open
         .iter()
@@ -2475,7 +2485,7 @@ async fn api_owner_actions(State(state): State<AppState>) -> axum::response::Res
             v
         })
         .collect();
-    Json(serde_json::json!({"open": open, "refused": f.refused})).into_response()
+    Json(serde_json::json!({"open": open, "chores": chores, "refused": f.refused})).into_response()
 }
 
 /// HTMX partial: My actions (REQ-OWNERACT-002), signed-in only.
@@ -2491,13 +2501,72 @@ pub async fn owner_actions_partial(
     else {
         return axum::response::Html(r#"<div class="overview"><h2>My actions</h2><p class="empty">Your actions need a login: configure <code>[auth]</code> and sign in.</p></div>"#.to_string()).into_response();
     };
-    let (rows, dones) = oa::resolve::load(&state).await;
-    let ghe = owner_ghe(&state);
-    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
-    let names = agent_names(&state).await;
+    let csrf = state.tokens.csrf_token(&session);
+    let (f, chores, names) = ranked_chores(&state).await;
+    let (drows, answers) = decision_rows(&state).await;
+    let mut ds = crate::decisions::open(&drows, &answers, &always_open(&state));
+    ds.sort_by_key(|d| crate::decisions::prio(d).0);
+    let decisions = if ds.is_empty() {
+        r#"<h3>Decisions</h3><p class="empty">No decision waits for you.</p>"#.to_string()
+    } else {
+        crate::decisions::view(&ds, &csrf)
+    };
     let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
-    axum::response::Html(oa::view(&f, &names, &state.tokens.csrf_token(&session)) + &reruns)
+    axum::response::Html(oa::ranked_view(&decisions, &chores, &f.refused, &csrf) + &reruns)
         .into_response()
+}
+
+/// Every chore on the owner, ranked (REQ-OWNERACT-005): the open posted
+/// items, and what warte collects itself: red default-branch workflows,
+/// critical security findings, and from the review scan the green pull
+/// requests waiting for the owner's merge and the review requests.
+async fn ranked_chores(
+    state: &AppState,
+) -> (
+    crate::owneractions::Folded,
+    Vec<crate::owneractions::priority::Chore>,
+    std::collections::BTreeMap<String, String>,
+) {
+    use crate::owneractions as oa;
+    let now = crate::hub::now();
+    let (rows, dones) = oa::resolve::load(state).await;
+    let ghe = owner_ghe(state);
+    let f = oa::fold(&rows, &dones, ghe.as_deref(), now);
+    let names = agent_names(state).await;
+    let red = crate::dashboard::red_runs_within(state, now, 14).await;
+    let org = crate::routing::run::org_of(state);
+    let ctx = oa::priority::Ctx {
+        red_runs: red
+            .iter()
+            .map(|r| (r.repo.to_ascii_lowercase(), r.run))
+            .collect(),
+        now,
+    };
+    let mut collected: Vec<oa::priority::Chore> = red
+        .iter()
+        .map(|r| oa::priority::red_main(&org, r, now))
+        .collect();
+    collected.extend(
+        crate::findings::Store::new(state.db.pool().clone())
+            .open()
+            .await
+            .iter()
+            .filter(|o| o.finding.severity == crate::findings::Severity::Critical)
+            .map(|o| oa::priority::finding(o, now)),
+    );
+    if let Some(r) = &state.reviews {
+        let q = r.lock().map(|g| g.clone()).unwrap_or_default();
+        let prs: Vec<crate::reviews::Pr> = q.accounts.into_iter().flat_map(|a| a.prs).collect();
+        let rule = state
+            .config
+            .owner_actions
+            .as_ref()
+            .map(|o| o.merge_rule())
+            .unwrap_or_default();
+        collected.extend(oa::priority::pull_requests(&prs, &rule, now));
+    }
+    let chores = oa::chores(&f, &names, &ctx, collected);
+    (f, chores, names)
 }
 
 #[derive(Deserialize)]

@@ -451,6 +451,7 @@ pub enum AgentClientCommands {
 
 /// `warte agent action`.
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // parsed once per process
 pub enum OwnerActionCommands {
     /// Queue an action for the owner: exit 0 with its id, 1 when warte refuses
     /// it (the reason on stderr), 2 when warte cannot be reached
@@ -477,6 +478,19 @@ pub enum OwnerActionCommands {
         /// branch-at:<owner/name>:<branch>:<sha> or manual
         #[arg(long)]
         done_when: String,
+        /// What happens when it is done, and what stays stuck if not (one
+        /// line, at most 160 characters). With it the post is v2 and is
+        /// ranked fully (REQ-OWNERACT-005); without, v1
+        #[arg(long)]
+        unblocks: Option<String>,
+        /// yes or no: whether the step can be undone (default from the
+        /// action: rerun, review, push yes; merge, setting, confirm no); v2
+        #[arg(long, value_parser = ["yes", "no"])]
+        reversible: Option<String>,
+        /// The id of another open owner action this one needs first
+        /// (repeatable); v2
+        #[arg(long = "waits-on", value_name = "ID")]
+        waits_on: Vec<String>,
         #[command(flatten)]
         conn: AgentConn,
     },

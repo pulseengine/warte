@@ -18,14 +18,22 @@ pub async fn run(cmd: OwnerActionCommands) -> i32 {
             link,
             why,
             done_when,
+            unblocks,
+            reversible,
+            waits_on,
             conn,
         } => {
+            let v2 = unblocks.is_some() || reversible.is_some() || !waits_on.is_empty();
             let Some(action) = Action::parse(&action) else {
                 eprintln!("warte agent action post: action: not one this warte knows");
                 return 1;
             };
             let a = OwnerAction {
-                schema_version: SCHEMA_VERSION,
+                schema_version: if v2 {
+                    super::ACTION_SCHEMA_MAX
+                } else {
+                    SCHEMA_VERSION
+                },
                 action,
                 repo,
                 machine,
@@ -34,6 +42,9 @@ pub async fn run(cmd: OwnerActionCommands) -> i32 {
                 why,
                 done_when,
                 posted_by: None,
+                unblocks,
+                reversible: reversible.map(|r| r == "yes"),
+                waits_on,
             };
             // the GHE host is warte's to know: an https url on another host
             // is checked there

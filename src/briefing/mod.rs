@@ -488,6 +488,13 @@ impl Facts {
             n.insert(p.days_open as u64);
         }
         n.insert(self.red.len() as u64);
+        // the counts behind the gaps the facts hand to the writer (#224)
+        for g in &self.gaps {
+            n.extend(
+                g.split(|c: char| !c.is_ascii_digit())
+                    .filter_map(|d| d.parse::<u64>().ok()),
+            );
+        }
         // the period's dates: a text may say "2026", "11 November", "11-09"
         let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
         if let (Some(a), Some(b)) = (day(&self.from), day(&self.until)) {
@@ -548,7 +555,7 @@ pub fn check(text: &Text, f: &Facts) -> Result<(), String> {
             return Err("markup, a link or a control character".into());
         }
     }
-    let joined = all.join(" ");
+    let joined = join_thousands(&all.join(" "));
     let known: BTreeSet<String> = f.known_repos.iter().map(|r| r.to_lowercase()).collect();
     let active = f.active();
     let numbers = f.numbers();
@@ -579,6 +586,46 @@ pub fn check(text: &Text, f: &Facts) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// "5,169" or "5 169" (a thin or narrow no-break space) as "5169" (#224): a
+/// group of 1 to 3 digits followed by groups of exactly 3, not inside a longer
+/// number. Dots are left alone, since "1.100.0" is a version.
+pub fn join_thousands(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let sep = |x: char| x == ',' || x == '\u{202F}' || x == '\u{2009}';
+    let digit = |i: usize| c.get(i).is_some_and(|x| x.is_ascii_digit());
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        let start_ok = digit(i) && (i == 0 || !digit(i - 1));
+        if start_ok {
+            let mut j = i;
+            while digit(j) {
+                j += 1;
+            }
+            let lead = j - i;
+            let mut groups = vec![];
+            let mut k = j;
+            while lead <= 3
+                && c.get(k).is_some_and(|x| sep(*x))
+                && (1..=3).all(|d| digit(k + d))
+                && !digit(k + 4)
+            {
+                groups.push(k + 1);
+                k += 4;
+            }
+            out.extend(&c[i..j]);
+            for g in &groups {
+                out.extend(&c[*g..*g + 3]);
+            }
+            i = k;
+            continue;
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
 }
 
 // ---------- the template ----------

@@ -21,6 +21,9 @@ fn good() -> OwnerAction {
         why: "every check passed".into(),
         done_when: "pr-merged:example-org/tool#12".into(),
         posted_by: None,
+        unblocks: None,
+        reversible: None,
+        waits_on: vec![],
     }
 }
 
@@ -159,7 +162,7 @@ fn a_good_action_passes_and_every_intake_rule_refuses() {
     }
     refused(
         OwnerAction {
-            schema_version: 2,
+            schema_version: 3,
             ..good()
         },
         "schema_version",
@@ -516,7 +519,11 @@ fn routing(account: &str) -> warte::routing::RoutingConfig {
 #[test]
 fn the_resolver_reads_the_owner_actions_account_without_routing() {
     use warte::owneractions::{check_config, resolver_account, OwnerActionsConfig};
-    let oa = |a: &str| OwnerActionsConfig { account: a.into() };
+    let oa = |a: &str| OwnerActionsConfig {
+        account: Some(a.into()),
+        merge_repos: vec![],
+        automerge_label: "automerge".into(),
+    };
     // [owner_actions] alone resolves, without [routing]
     let c = warte::Config {
         github_app: Some(app()),
@@ -564,4 +571,325 @@ fn the_resolver_reads_the_owner_actions_account_without_routing() {
     assert!(
         toml::from_str::<OwnerActionsConfig>("account = \"a\"\ncoordinator = \"b\"\n").is_err()
     );
+}
+
+fn v2(a: OwnerAction, unblocks: &str) -> OwnerAction {
+    OwnerAction {
+        schema_version: 2,
+        unblocks: Some(unblocks.into()),
+        ..a
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-005
+#[test]
+fn v2_adds_unblocks_reversible_and_waits_on_and_v1_keeps_working() {
+    assert!(good().check(None).is_ok(), "v1 still accepted");
+    assert!(v2(good(), "the release can be tagged").check(None).is_ok());
+    // planted: v2 fields on a v1 post, v2 without unblocks, too long, a
+    // control character, too many or bad waits_on ids, an unknown version
+    refused(
+        OwnerAction {
+            unblocks: Some("x".into()),
+            ..good()
+        },
+        "schema_version",
+    );
+    refused(
+        OwnerAction {
+            schema_version: 2,
+            ..good()
+        },
+        "unblocks",
+    );
+    refused(v2(good(), &"u".repeat(161)), "unblocks");
+    assert!(v2(good(), &"u".repeat(160)).check(None).is_ok());
+    refused(v2(good(), "two\nlines"), "unblocks");
+    refused(
+        OwnerAction {
+            waits_on: (0..11).map(|i| format!("id-{i}")).collect(),
+            ..v2(good(), "u")
+        },
+        "waits_on",
+    );
+    refused(
+        OwnerAction {
+            waits_on: vec!["../x".into()],
+            ..v2(good(), "u")
+        },
+        "waits_on",
+    );
+    refused(
+        OwnerAction {
+            schema_version: 3,
+            ..good()
+        },
+        "schema_version",
+    );
+    // reversible: the action's default, or as posted
+    let of = |action| OwnerAction { action, ..good() }.is_reversible();
+    assert!(of(Action::Rerun) && of(Action::Review) && of(Action::Push));
+    assert!(!of(Action::Merge) && !of(Action::Setting) && !of(Action::Confirm));
+    assert!(OwnerAction {
+        reversible: Some(true),
+        action: Action::Setting,
+        ..v2(good(), "u")
+    }
+    .is_reversible());
+}
+
+fn pr(repo: &str, n: u64, why: &str, build: &str, labels: &[&str]) -> warte::reviews::Pr {
+    warte::reviews::Pr {
+        account: "example-user@github.com".into(),
+        repo: repo.into(),
+        number: n,
+        title: format!("<i>change {n}</i>"),
+        url: format!("https://github.com/{repo}/pull/{n}"),
+        author: "example-user".into(),
+        why: why.into(),
+        created_at: "2026-12-03T08:00:00Z".into(),
+        updated_at: "2026-12-03T10:00:00Z".into(),
+        requested_at: None,
+        additions: 1,
+        deletions: 1,
+        changed_files: 1,
+        size: "S".into(),
+        build: build.into(),
+        failed_check: None,
+        decision: String::new(),
+        my_review: None,
+        re_review: false,
+        done: false,
+        highlighted: false,
+        labels: labels.iter().map(|l| l.to_string()).collect(),
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-005
+#[test]
+fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
+    use warte::owneractions::priority::{self, Ctx, MergeRule};
+    let names = BTreeMap::from([("row-a1".to_string(), "a1".to_string())]);
+    // a push nobody waits on: P4; a merge: P2; a push two items wait on: P3;
+    // a rerun whose run warte sees red on the default branch: P1
+    let push = OwnerAction {
+        action: Action::Push,
+        machine: "any".into(),
+        command: "git push origin feat/x".into(),
+        done_when: "manual".into(),
+        url: None,
+        ..good()
+    };
+    let blocker = OwnerAction {
+        command: "git push origin feat/y".into(),
+        ..push.clone()
+    };
+    let waiting = |c: &str| OwnerAction {
+        command: c.into(),
+        waits_on: vec!["i3".into()],
+        ..v2(push.clone(), "u")
+    };
+    let rerun = OwnerAction {
+        action: Action::Rerun,
+        command: "gh run rerun 77".into(),
+        done_when: "run-success:example-org/tool:77".into(),
+        url: None,
+        ..good()
+    };
+    // planted: an item that says it waits on itself, and one on a closed id
+    let self_wait = OwnerAction {
+        command: "git push origin feat/z".into(),
+        waits_on: vec!["i7".into()],
+        ..v2(push.clone(), "u")
+    };
+    let closed_wait = OwnerAction {
+        command: "git push origin feat/w".into(),
+        waits_on: vec!["gone".into()],
+        ..v2(push.clone(), "u")
+    };
+    let rows: Vec<(String, Value)> = [
+        ("i1", "2026-12-03T09:00:00Z", &push),
+        ("i2", "2026-12-03T08:00:00Z", &good()),
+        ("i3", "2026-12-03T10:00:00Z", &blocker),
+        ("i4", "2026-12-03T10:01:00Z", &waiting("git push origin a")),
+        ("i5", "2026-12-03T10:02:00Z", &waiting("git push origin b")),
+        ("i6", "2026-12-03T11:00:00Z", &rerun),
+        ("i7", "2026-12-03T07:00:00Z", &self_wait),
+        ("i8", "2026-12-03T07:30:00Z", &closed_wait),
+    ]
+    .iter()
+    .map(|(id, at, a)| ("row-a1".to_string(), stored(id, at, a)))
+    .collect();
+    let f = fold(&rows, &[], None, NOW);
+    let ctx = Ctx {
+        red_runs: [("tool".to_string(), 77u64)].into(),
+        now: NOW,
+    };
+    let chores = warte::owneractions::chores(&f, &names, &ctx, vec![]);
+    let got: Vec<(&str, u8)> = chores
+        .iter()
+        .map(|c| (c.id.as_deref().unwrap(), c.prio.rank))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("i6", 1),
+            ("i2", 2),
+            ("i3", 3),
+            ("i7", 4),
+            ("i8", 4),
+            ("i1", 4),
+            ("i4", 4),
+            ("i5", 4)
+        ]
+    );
+    assert_eq!(
+        chores[0].prio.reason,
+        "P1: red main: run 77 on example-org/tool"
+    );
+    assert_eq!(chores[1].prio.reason, "P2: cannot be undone (merge)");
+    assert_eq!(chores[2].prio.reason, "P3: 2 items wait on this");
+    assert!(chores[3].prio.reason.starts_with("P4: mechanical (push), "));
+    // without the red run the rerun is mechanical
+    let calm = warte::owneractions::chores(
+        &f,
+        &names,
+        &Ctx {
+            now: NOW,
+            ..Default::default()
+        },
+        vec![],
+    );
+    assert_eq!(
+        calm.iter()
+            .find(|c| c.id.as_deref() == Some("i6"))
+            .unwrap()
+            .prio
+            .rank,
+        4
+    );
+
+    // collected pull requests: green without the label in a merge repo is a
+    // P2 merge; with the label, red, or in another repo it is not; a review
+    // request is P4
+    let rule = MergeRule {
+        repos: vec!["Example-Org/Config".into()],
+        automerge_label: "automerge".into(),
+    };
+    let prs = vec![
+        pr("example-org/config", 5, "repo", "green", &[]),
+        pr("example-org/config", 6, "repo", "green", &["automerge"]),
+        pr("example-org/config", 7, "repo", "red", &[]),
+        pr("example-org/other", 8, "repo", "green", &[]),
+        pr("example-org/tool", 12, "me", "running", &[]),
+    ];
+    let c = priority::pull_requests(&prs, &rule, NOW);
+    let got: Vec<(&str, u8)> = c.iter().map(|c| (c.title.as_str(), c.prio.rank)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("merge example-org/config#5", 2),
+            ("review example-org/tool#12", 4)
+        ]
+    );
+    assert!(!c[0].reversible && c[1].reversible);
+    // a posted merge of tool#12 and the collected review of it are one chore,
+    // shown as the posted one with the better rank
+    let merged = warte::owneractions::chores(&f, &names, &ctx, c);
+    assert_eq!(
+        merged
+            .iter()
+            .filter(|x| x.title.contains("tool#12") || x.id.as_deref() == Some("i2"))
+            .count(),
+        1
+    );
+    assert_eq!(merged.len(), 8 + 1, "the config#5 merge is added");
+    // the view: ranks and reasons, unblocks or "not said", undo, escaping
+    let html =
+        warte::owneractions::ranked_view("<h3>Decisions</h3>", &merged, &BTreeMap::new(), "tok");
+    let d = html.find("<h3>Decisions</h3>").unwrap();
+    let ch = html.find("<h3>Chores</h3>").unwrap();
+    assert!(d < ch, "decisions first");
+    assert!(html.contains("P1: red main: run 77 on example-org/tool"));
+    assert!(html.contains(r#"unblocks: <span class="mark">not said</span>"#));
+    assert!(html.contains("can be undone: no") && html.contains("can be undone: yes"));
+    assert!(html.contains("Chores: P1 1, P2 2, P3 1, P4 5."), "{html}");
+    assert!(!html.contains("<i>change"), "titles escaped");
+}
+
+// rivet: verifies REQ-OWNERACT-005
+#[test]
+fn a_decision_shows_its_case_against_or_a_red_mark() {
+    use warte::decisions::case_against;
+    let (a, w) =
+        case_against("Cheaper now. Against: it blocks the night run. Wrong if: the run moves.");
+    assert_eq!(a.as_deref(), Some("it blocks the night run."));
+    assert_eq!(w.as_deref(), Some("the run moves."));
+    assert_eq!(
+        case_against("Against: only this."),
+        (Some("only this.".into()), None)
+    );
+    // planted: lower case, inside a word, an empty clause
+    assert_eq!(case_against("against: no").0, None);
+    assert_eq!(case_against("ReAgainst: no").0, None);
+    assert_eq!(case_against("x. Against:  Wrong if: y").0, None);
+    let d = warte::decisions::Decision {
+        agent_row: "row-a1".into(),
+        notice: json!({"id": "n1", "revision": 1, "kind": "needs-decision", "title": "t",
+                       "question": "<b>q</b>", "recommended": "a",
+                       "recommended_why": "fast. Against: <script>x</script>",
+                       "options": [{"id": "a", "label": "A"}]}),
+        urgent: false,
+    };
+    let html = warte::decisions::view(std::slice::from_ref(&d), "tok");
+    assert!(html.contains("P2: needs your decision"));
+    assert!(html.contains("<b>Against:</b> &lt;script&gt;"), "{html}");
+    let none = warte::decisions::Decision {
+        notice: json!({"id": "n2", "revision": 1, "title": "t", "question": "q",
+                       "recommended_why": "it is faster", "options": []}),
+        urgent: true,
+        ..d
+    };
+    let html = warte::decisions::view(&[none], "tok");
+    assert!(html.contains("no case against given"));
+    assert!(html.contains("P1: an always-open kind"));
+}
+
+// rivet: verifies REQ-OWNERACT-005
+#[test]
+fn merge_repos_must_be_read_by_the_review_scan() {
+    use warte::owneractions::{check_config, OwnerActionsConfig};
+    let cfg: OwnerActionsConfig = toml::from_str("merge_repos = [\"example-org/config\"]").unwrap();
+    assert_eq!(cfg.automerge_label, "automerge");
+    assert!(cfg.account.is_none());
+    let reviews = |repos: &[&str]| -> warte::reviews::ReviewsConfig {
+        let list: Vec<String> = repos.iter().map(|r| format!("{r:?}")).collect();
+        toml::from_str(&format!("highlight_repos = [{}]", list.join(", "))).unwrap()
+    };
+    let c = warte::Config {
+        owner_actions: Some(cfg.clone()),
+        reviews: Some(reviews(&["Example-Org/Config"])),
+        ..Default::default()
+    };
+    assert!(check_config(&c).is_ok(), "no account needs no [github_app]");
+    // planted: not read by the review scan, no [reviews], a bad repo, an
+    // empty label, an unknown key
+    let e = check_config(&warte::Config {
+        reviews: Some(reviews(&["example-org/other"])),
+        ..c.clone()
+    })
+    .unwrap_err();
+    assert!(e.contains("highlight_repos"), "{e}");
+    assert!(check_config(&warte::Config {
+        reviews: None,
+        ..c.clone()
+    })
+    .is_err());
+    let bad = |toml: &str| {
+        let o: OwnerActionsConfig = toml::from_str(toml).unwrap();
+        o.check().unwrap_err()
+    };
+    assert!(bad("merge_repos = [\"no-slash\"]").contains("merge_repos"));
+    assert!(bad("automerge_label = \" \"").contains("automerge_label"));
+    assert!(toml::from_str::<OwnerActionsConfig>("surprise = 1").is_err());
 }

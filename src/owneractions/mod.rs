@@ -6,41 +6,82 @@
 //! posting agent. The rules here are pure functions over the stored rows.
 
 pub mod client;
+pub mod priority;
 pub mod resolve;
 
 pub use warte_check::owner_action::*;
 
 /// `[owner_actions]`: the App installation (account) whose repositories warte
-/// reads to resolve owner actions itself (REQ-OWNERACT-004). Without it warte
-/// falls back to `[routing]`'s account; without either, the owner's Done
+/// reads to resolve owner actions itself (REQ-OWNERACT-004), and the
+/// repositories where only the owner merges (REQ-OWNERACT-005). Without an
+/// account warte falls back to `[routing]`'s; without either, the owner's Done
 /// button is the only resolution.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerActionsConfig {
-    pub account: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Repositories (owner/name) where only the owner merges: their green
+    /// pull requests without the auto-merge label are collected into My
+    /// actions. Each must also be in `[reviews] highlight_repos`, which is how
+    /// warte reads them.
+    #[serde(default)]
+    pub merge_repos: Vec<String>,
+    /// A pull request with this label is merged by a gate, not the owner.
+    #[serde(default = "default_automerge")]
+    pub automerge_label: String,
+}
+
+fn default_automerge() -> String {
+    "automerge".into()
 }
 
 impl OwnerActionsConfig {
     /// An error names the field, never its value.
     pub fn check(&self) -> Result<(), String> {
-        if self.account.trim().is_empty() {
+        if self.account.as_deref().is_some_and(|a| a.trim().is_empty()) {
             return Err(
                 "[owner_actions] account: the App installation's account is required".into(),
             );
         }
+        if !self.merge_repos.iter().all(|r| check_repo(r).is_ok()) {
+            return Err("[owner_actions] merge_repos: each is owner/name".into());
+        }
+        let l = self.automerge_label.trim();
+        if l.is_empty() || l.chars().count() > 50 || l.chars().any(char::is_control) {
+            return Err("[owner_actions] automerge_label: 1 to 50 characters".into());
+        }
         Ok(())
+    }
+
+    pub fn merge_rule(&self) -> priority::MergeRule {
+        priority::MergeRule {
+            repos: self.merge_repos.clone(),
+            automerge_label: self.automerge_label.clone(),
+        }
     }
 }
 
-/// The startup check of `[owner_actions]`: a non-empty account, and
-/// `[github_app]` to read with.
+/// The startup check of `[owner_actions]`: its fields, `[github_app]` when an
+/// account is set, and each merge repository in `[reviews] highlight_repos`.
 pub fn check_config(config: &crate::Config) -> Result<(), String> {
     let Some(o) = &config.owner_actions else {
         return Ok(());
     };
     o.check()?;
-    if config.github_app.is_none() {
+    if o.account.is_some() && config.github_app.is_none() {
         return Err("[owner_actions] needs [github_app]: warte reads with the App".into());
+    }
+    let read = config
+        .reviews
+        .as_ref()
+        .map(|r| r.highlight_repos.clone())
+        .unwrap_or_default();
+    if o.merge_repos
+        .iter()
+        .any(|r| !read.iter().any(|x| x.eq_ignore_ascii_case(r)))
+    {
+        return Err("[owner_actions] merge_repos: each must also be in [reviews] highlight_repos, which is how warte reads its pull requests".into());
     }
     Ok(())
 }
@@ -52,7 +93,7 @@ pub fn resolver_account(config: &crate::Config) -> Option<String> {
     config
         .owner_actions
         .as_ref()
-        .map(|o| o.account.clone())
+        .and_then(|o| o.account.clone())
         .or_else(|| config.routing.as_ref().map(|r| r.account.clone()))
         .filter(|a| !a.trim().is_empty())
 }
@@ -211,15 +252,54 @@ pub fn ghe_host(api_url: Option<&str>) -> Option<String> {
         .then(|| host.to_ascii_lowercase())
 }
 
-/// The My actions view: open items by machine, each command verbatim with a
-/// copy button, a done button for the owner.
+/// The My actions view of posted items alone (no collected items, no
+/// decisions): what [`ranked_view`] shows with nothing else known.
 pub fn view(f: &Folded, agent_names: &BTreeMap<String, String>, csrf: &str) -> String {
+    let ctx = priority::Ctx {
+        now: crate::hub::now(),
+        ..Default::default()
+    };
+    let chores = chores(f, agent_names, &ctx, vec![]);
+    ranked_view("", &chores, &f.refused, csrf)
+}
+
+/// The posted items as ranked chores, merged with the collected ones.
+pub fn chores(
+    f: &Folded,
+    agent_names: &BTreeMap<String, String>,
+    ctx: &priority::Ctx,
+    collected: Vec<priority::Chore>,
+) -> Vec<priority::Chore> {
+    let waits = priority::waiting(&f.open);
+    let posted = f
+        .open
+        .iter()
+        .map(|i| {
+            let agent = agent_names
+                .get(&i.agent_row)
+                .map(String::as_str)
+                .unwrap_or(&i.agent_row);
+            priority::chore(i, agent, &waits, ctx)
+        })
+        .collect();
+    priority::merge(posted, collected)
+}
+
+/// My actions (REQ-OWNERACT-002, -005): a count by rank, then Decisions
+/// (`decisions`, already rendered), then Chores by machine, each with its rank
+/// and the reason, why, what it unblocks and whether it can be undone. A
+/// command is shown verbatim with a copy button, never run or linked.
+pub fn ranked_view(
+    decisions: &str,
+    chores: &[priority::Chore],
+    refused: &BTreeMap<String, usize>,
+    csrf: &str,
+) -> String {
     let esc = crate::dashboard::fleet::esc;
-    let refused = if f.refused.is_empty() {
+    let refused = if refused.is_empty() {
         String::new()
     } else {
-        let parts: Vec<String> = f
-            .refused
+        let parts: Vec<String> = refused
             .iter()
             .map(|(r, n)| format!("{n} × {}", esc(r)))
             .collect();
@@ -228,34 +308,37 @@ pub fn view(f: &Folded, agent_names: &BTreeMap<String, String>, csrf: &str) -> S
             parts.join(", ")
         )
     };
-    if f.open.is_empty() {
-        return format!(
-            r#"<div class="overview"><h2>My actions</h2><p class="empty">Nothing waits for you.</p>{refused}</div>"#
-        );
+    let mut counts = [0usize; 5];
+    for c in chores {
+        counts[usize::from(c.prio.rank.min(4))] += 1;
     }
-    let groups: String = by_machine(&f.open)
+    let summary = if chores.is_empty() {
+        String::new()
+    } else {
+        let parts: Vec<String> = (1..=4)
+            .filter(|r| counts[*r] > 0)
+            .map(|r| format!("P{r} {}", counts[r]))
+            .collect();
+        format!(r#"<p class="dim">Chores: {}.</p>"#, parts.join(", "))
+    };
+    let groups: String = priority::by_machine(chores)
         .into_iter()
         .map(|(m, items)| {
             let cards: String = items
                 .iter()
-                .map(|i| {
-                    let a = &i.action;
-                    let agent = agent_names
-                        .get(&i.agent_row)
-                        .map(String::as_str)
-                        .unwrap_or(&i.agent_row);
-                    let posted_by = a
+                .map(|c| {
+                    let posted_by = c
                         .posted_by
                         .as_deref()
-                        .filter(|p| *p != agent)
+                        .filter(|p| *p != c.from)
                         .map(|p| format!(r#" · says it is “{}”"#, esc(p)))
                         .unwrap_or_default();
-                    let marks: String = i
+                    let marks: String = c
                         .red
                         .iter()
                         .map(|r| format!(r#" <span class="mark red">{r}</span>"#))
                         .collect();
-                    let link = a
+                    let link = c
                         .url
                         .as_deref()
                         .map(|u| {
@@ -265,39 +348,70 @@ pub fn view(f: &Folded, agent_names: &BTreeMap<String, String>, csrf: &str) -> S
                             )
                         })
                         .unwrap_or_default();
+                    let unblocks = match &c.unblocks {
+                        Some(u) => esc(u),
+                        None => r#"<span class="mark">not said</span>"#.into(),
+                    };
+                    let command = c
+                        .command
+                        .as_deref()
+                        .map(|cmd| {
+                            format!(
+                                r#"<pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{marks}</p>"#,
+                                esc(cmd)
+                            )
+                        })
+                        .unwrap_or_default();
+                    let done = match &c.id {
+                        Some(_) => r#"<p><button type="button" class="btn-small" data-done>Done</button></p>"#,
+                        None => r#"<p class="dim">warte closes it when the condition clears.</p>"#,
+                    };
                     format!(
-                        r#"<li class="owner-action{}" data-id="{}"><p><b>{}</b> {} — {}{}{}</p><p class="dim">from {}{} · {} · done when {}</p><pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{} <button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li>"#,
-                        if i.stale { " stale" } else { "" },
-                        esc(&i.id),
-                        a.action.as_str(),
-                        esc(&a.repo),
-                        esc(&a.why),
-                        if i.stale { r#" <span class="mark">stale</span>"# } else { "" },
+                        r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · {}{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
+                        c.prio.rank,
+                        if c.stale { " stale" } else { "" },
+                        esc(c.id.as_deref().unwrap_or("")),
+                        esc(&c.prio.reason),
+                        esc(&c.title),
+                        esc(&c.why),
+                        if c.stale { r#" <span class="mark">stale</span>"# } else { "" },
                         link,
-                        esc(agent),
+                        unblocks,
+                        if c.reversible { "yes" } else { "no" },
+                        esc(&c.from),
                         posted_by,
-                        esc(&i.received_at),
-                        esc(&a.done_when),
-                        esc(&a.command),
-                        marks,
+                        esc(&c.at),
+                        c.done_when
+                            .as_deref()
+                            .map(|d| format!(" · done when {}", esc(d)))
+                            .unwrap_or_default(),
                     )
                 })
                 .collect();
-            format!(r#"<h3>{}</h3><ul class="owner-actions">{cards}</ul>"#, esc(&m))
+            format!(r#"<h4>{}</h4><ul class="owner-actions">{cards}</ul>"#, esc(&m))
         })
         .collect();
+    let chores_html = if chores.is_empty() {
+        r#"<h3>Chores</h3><p class="empty">Nothing waits for you.</p>"#.to_string()
+    } else {
+        format!(
+            r#"<h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p>{summary}{groups}"#
+        )
+    };
     format!(
-        r#"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><p>What the agents need you to do, by machine. A command is shown, never run; read it before you paste it.</p>{groups}{refused}<script>
+        r#"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2>{decisions}{chores_html}{refused}<script>
 (function () {{
   var root = document.getElementById("owner-actions");
   if (!root) return;
   root.querySelectorAll("li.owner-action").forEach(function (li) {{
     var s = li.querySelector(".status");
-    li.querySelector("button[data-copy]").addEventListener("click", function () {{
+    var copy = li.querySelector("button[data-copy]");
+    if (copy) copy.addEventListener("click", function () {{
       var t = li.querySelector("pre.command code").textContent;
       if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () {{ s.textContent = "Copied."; }}, function () {{ s.textContent = "Copy failed; select the text."; }});
     }});
-    li.querySelector("button[data-done]").addEventListener("click", function () {{
+    var done = li.querySelector("button[data-done]");
+    if (done) done.addEventListener("click", function () {{
       fetch("api/owner-actions/done", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify({{id: li.dataset.id}})}})
         .then(function (r) {{ return r.text().then(function (t) {{ s.textContent = r.ok ? "Done." : t; if (r.ok) li.querySelectorAll("button").forEach(function (x) {{ x.disabled = true; }}); }}); }})
         .catch(function () {{ s.textContent = "Could not reach warte."; }});
