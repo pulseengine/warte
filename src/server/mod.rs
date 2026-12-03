@@ -365,6 +365,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             anyhow::bail!("[routing] needs [github_app]: warte reads runs with the App");
         }
     }
+    crate::owneractions::check_config(&config).map_err(anyhow::Error::msg)?;
 
     let expiry = {
         let cfg = config.expiry.clone().unwrap_or_default();

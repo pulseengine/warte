@@ -78,9 +78,15 @@ An `agent_data` row on the posting agent; `warte agent action list` shows it.
 - **warte** resolves an item when its condition holds: the pull request is
   merged, the run completed with conclusion `success`, the branch's head is
   the sha. It checks at intake and then every 10 minutes, for repositories of
-  the `[routing]` account only, with `[github_app]` read tokens (`actions` and
-  `pull_requests` read; `contents` read for `branch-at`). Without `[routing]`
-  and `[github_app]` it does not check.
+  one account only, with `[github_app]` read tokens (`actions` and
+  `pull_requests` read; `contents` read for `branch-at`). The account is
+  `[owner_actions] account`, else `[routing] account` (since v1.6.71). Without
+  `[github_app]` and one of them it does not check.
+
+  ```toml
+  [owner_actions]
+  account = "example-org"   # needs [github_app]; no other key
+  ```
 - **The owner** marks an item done in My actions
   (`POST /api/owner-actions/done` with `{"id": …}`): a signed-in owner, from
   this origin, with the session's CSRF token, for an open item only.

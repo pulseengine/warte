@@ -4,6 +4,10 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.71 — 2026-12-03
+
+- **Owner actions resolve themselves without red-run routing** (REQ-OWNERACT-004, `warte docs owner-actions`). `[owner_actions] account = "…"` names the App installation whose pull requests, runs and branches warte reads to close owner actions itself; with `[github_app]` it is enough, and `[routing]`, which also routes red runs to agents, is no longer needed for it. `[owner_actions]` wins over `[routing]`'s account, and a warte with `[routing]` alone resolves as before. warte refuses to start with a blank account, an unknown key, or `[owner_actions]` without `[github_app]`.
+
 ## v1.6.70 — 2026-12-03
 
 - temper reports may carry nine hardening checks (TEST-TEMPER-007, as temper specified them). Per repository: `protection.code_owner_review`, `protection.last_push_approval`, `protection.check_source_pinned`, `protection.bypass_actors` (critical), `actions.pr_approval` and `secrets.environment_scoped`. Once per organisation, in `org_checks` only: `org.secrets_visibility` and `org.runner_groups` (both critical) and `org.actions_pr_approval`. Each accepts only the codes temper emits for it, and a report with an `org.*` check on a repository is refused. temper turns each on behind its own flag once the hub runs this version; expect `error_permission` on the org checks and `actions.pr_approval` until the temper App may read them.

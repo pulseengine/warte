@@ -155,6 +155,10 @@ pub struct Config {
     /// App installation warte reads runs with.
     #[serde(default)]
     pub routing: Option<crate::routing::RoutingConfig>,
+    /// Owner actions resolve themselves (REQ-OWNERACT-004): the App
+    /// installation warte reads pull requests, runs and branches with.
+    #[serde(default)]
+    pub owner_actions: Option<crate::owneractions::OwnerActionsConfig>,
     /// The issue triage queue (REQ-TRIAGE-001).
     #[serde(default)]
     pub triage: Option<crate::triage::TriageConfig>,
@@ -510,6 +514,7 @@ impl Default for Config {
             reviews: None,
             outside: None,
             routing: None,
+            owner_actions: None,
             canaries: None,
             expiry: None,
             notify: None,
