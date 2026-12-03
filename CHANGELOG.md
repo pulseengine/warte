@@ -4,6 +4,10 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.70 — 2026-12-03
+
+- temper reports may carry nine hardening checks (TEST-TEMPER-007, as temper specified them). Per repository: `protection.code_owner_review`, `protection.last_push_approval`, `protection.check_source_pinned`, `protection.bypass_actors` (critical), `actions.pr_approval` and `secrets.environment_scoped`. Once per organisation, in `org_checks` only: `org.secrets_visibility` and `org.runner_groups` (both critical) and `org.actions_pr_approval`. Each accepts only the codes temper emits for it, and a report with an `org.*` check on a repository is refused. temper turns each on behind its own flag once the hub runs this version; expect `error_permission` on the org checks and `actions.pr_approval` until the temper App may read them.
+
 ## v1.6.69 — 2026-12-03
 
 - **My actions: what only the owner can do, in one place** (REQ-OWNERACT-001..003, `warte docs owner-actions`, #254). A session asks for a push, merge, rerun, review, setting or confirmation with `warte agent action post`, naming the machine, the one-line command, an optional link, why, and when it is done (`pr-merged`, `run-success`, `branch-at` or `manual`). warte refuses a multi-line or over-long command, a link off github.com, the GHE host or warte, a machine label that is not 1 to 40 identifier characters, and anything it does not know, and stores nothing then. The poster is the token's agent. An agent may have at most 20 open items; the next is refused with 429. The signed-in My actions view lists the open items by machine, each command verbatim with a copy button, marked "runs as you", and red when it pipes into a shell, uses `eval` or chains more than 2 commands. warte never runs a command. An item resolves itself when its pull request is merged, its run succeeded or its branch reached the sha. warte checks at intake and then every 10 minutes, for the `[routing]` account's repositories, with read-only App tokens. Otherwise the owner presses Done. Either way the posting agent gets an `owner-action-done.v1` row, and `warte agent action list` shows it.

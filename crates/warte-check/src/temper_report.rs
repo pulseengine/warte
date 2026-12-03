@@ -144,6 +144,39 @@ pub enum CheckId {
     /// (temper#151, warte 1.6.68).
     #[serde(rename = "workflow.hostname_scan")]
     WorkflowHostnameScan,
+    /// CODEOWNERS review required on the default branch (temper, warte 1.6.70).
+    #[serde(rename = "protection.code_owner_review")]
+    ProtectionCodeOwnerReview,
+    /// Approval of the most recent push required (temper, warte 1.6.70).
+    #[serde(rename = "protection.last_push_approval")]
+    ProtectionLastPushApproval,
+    /// Required status checks bound to the app that must report them (temper,
+    /// warte 1.6.70).
+    #[serde(rename = "protection.check_source_pinned")]
+    ProtectionCheckSourcePinned,
+    /// Who can bypass the default branch's rules (temper, warte 1.6.70).
+    #[serde(rename = "protection.bypass_actors")]
+    ProtectionBypassActors,
+    /// Whether Actions may approve pull requests, per repository (temper,
+    /// warte 1.6.70).
+    #[serde(rename = "actions.pr_approval")]
+    ActionsPrApproval,
+    /// Publishing secrets live in a release environment limited to main and v*
+    /// tags (temper, warte 1.6.70).
+    #[serde(rename = "secrets.environment_scoped")]
+    SecretsEnvironmentScoped,
+    /// No organisation secret visible to every repository (temper, warte
+    /// 1.6.70). Organisation-wide: in `org_checks` only.
+    #[serde(rename = "org.secrets_visibility")]
+    OrgSecretsVisibility,
+    /// Self-hosted runner groups limited to selected repositories and
+    /// workflows (temper, warte 1.6.70). In `org_checks` only.
+    #[serde(rename = "org.runner_groups")]
+    OrgRunnerGroups,
+    /// Whether Actions may approve pull requests, for the organisation
+    /// (temper, warte 1.6.70). In `org_checks` only.
+    #[serde(rename = "org.actions_pr_approval")]
+    OrgActionsPrApproval,
 }
 
 impl CheckId {
@@ -153,6 +186,55 @@ impl CheckId {
             .ok()
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or_default()
+    }
+
+    /// The codes temper emits for this id, where warte holds the exact list
+    /// (the nine ids of warte 1.6.70, as temper specified them); None: any code.
+    pub fn codes(&self) -> Option<&'static [Code]> {
+        use Code::*;
+        Some(match self {
+            CheckId::ProtectionCodeOwnerReview => {
+                &[Ok, Missing, WeakerThanStandard, ErrorApi, ErrorPermission]
+            }
+            CheckId::ProtectionLastPushApproval => &[Ok, Missing, ErrorApi, ErrorPermission],
+            CheckId::ProtectionCheckSourcePinned => &[
+                Ok,
+                WeakerThanStandard,
+                Missing,
+                NotApplicable,
+                ErrorApi,
+                ErrorPermission,
+            ],
+            CheckId::ProtectionBypassActors
+            | CheckId::ActionsPrApproval
+            | CheckId::OrgActionsPrApproval => &[Ok, WeakerThanStandard, ErrorApi, ErrorPermission],
+            CheckId::SecretsEnvironmentScoped => &[
+                Ok,
+                Missing,
+                WeakerThanStandard,
+                NotApplicable,
+                ErrorApi,
+                ErrorPermission,
+            ],
+            CheckId::OrgSecretsVisibility | CheckId::OrgRunnerGroups => &[
+                Ok,
+                WeakerThanStandard,
+                NotApplicable,
+                ErrorApi,
+                ErrorPermission,
+            ],
+            _ => return None,
+        })
+    }
+
+    /// An organisation-wide check: carried in `org_checks`, never on a repository.
+    pub fn org_only(&self) -> bool {
+        matches!(
+            self,
+            CheckId::OrgSecretsVisibility
+                | CheckId::OrgRunnerGroups
+                | CheckId::OrgActionsPrApproval
+        )
     }
 }
 
@@ -319,6 +401,11 @@ impl Report {
         if !self.org_checks.iter().all(check) {
             return bad("org_checks (ok does not match code)");
         }
+        // the nine ids of 1.6.70 carry only the codes temper listed for them
+        let known = |c: &Check| c.id.codes().is_none_or(|cs| cs.contains(&c.code));
+        if !self.org_checks.iter().all(known) {
+            return bad("org_checks (a code its id does not use)");
+        }
         for (i, r) in self.repos.iter().enumerate() {
             if !ident(&r.name) || !ident(&r.default_branch) || time(&r.checked_at).is_none() {
                 return Err(format!("invalid repos[{i}]"));
@@ -329,6 +416,16 @@ impl Report {
             if !r.checks.iter().all(check) {
                 return Err(format!(
                     "invalid repos[{i}].checks (ok does not match code)"
+                ));
+            }
+            if !r.checks.iter().all(known) {
+                return Err(format!(
+                    "invalid repos[{i}].checks (a code its id does not use)"
+                ));
+            }
+            if r.checks.iter().any(|c| c.id.org_only()) {
+                return Err(format!(
+                    "invalid repos[{i}].checks (an organisation check on a repository)"
                 ));
             }
         }
@@ -530,6 +627,208 @@ pub mod tests {
         assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
         v["repos"][0]["checks"][0] = serde_json::json!({"id": "workflow.hostname-scan", "ok": true, "severity": "high", "code": "ok"});
         assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
+    }
+
+    // rivet: verifies REQ-TEMPER-002
+    #[test]
+    fn the_nine_hardening_checks_are_accepted_with_exactly_their_codes() {
+        // (id, severity, codes temper emits, org-wide); temper's spec for 1.6.70
+        let all = [
+            "ok",
+            "missing",
+            "weaker_than_standard",
+            "not_applicable",
+            "error_api",
+            "error_permission",
+            "stricter_than_standard",
+            "unknown",
+        ];
+        let nine: [(&str, &str, &[&str], bool); 9] = [
+            (
+                "protection.code_owner_review",
+                "high",
+                &[
+                    "ok",
+                    "missing",
+                    "weaker_than_standard",
+                    "error_api",
+                    "error_permission",
+                ],
+                false,
+            ),
+            (
+                "protection.last_push_approval",
+                "high",
+                &["ok", "missing", "error_api", "error_permission"],
+                false,
+            ),
+            (
+                "protection.check_source_pinned",
+                "high",
+                &[
+                    "ok",
+                    "weaker_than_standard",
+                    "missing",
+                    "not_applicable",
+                    "error_api",
+                    "error_permission",
+                ],
+                false,
+            ),
+            (
+                "protection.bypass_actors",
+                "critical",
+                &[
+                    "ok",
+                    "weaker_than_standard",
+                    "error_api",
+                    "error_permission",
+                ],
+                false,
+            ),
+            (
+                "actions.pr_approval",
+                "high",
+                &[
+                    "ok",
+                    "weaker_than_standard",
+                    "error_api",
+                    "error_permission",
+                ],
+                false,
+            ),
+            (
+                "secrets.environment_scoped",
+                "high",
+                &[
+                    "ok",
+                    "missing",
+                    "weaker_than_standard",
+                    "not_applicable",
+                    "error_api",
+                    "error_permission",
+                ],
+                false,
+            ),
+            (
+                "org.secrets_visibility",
+                "critical",
+                &[
+                    "ok",
+                    "weaker_than_standard",
+                    "not_applicable",
+                    "error_api",
+                    "error_permission",
+                ],
+                true,
+            ),
+            (
+                "org.runner_groups",
+                "critical",
+                &[
+                    "ok",
+                    "weaker_than_standard",
+                    "not_applicable",
+                    "error_api",
+                    "error_permission",
+                ],
+                true,
+            ),
+            (
+                "org.actions_pr_approval",
+                "high",
+                &[
+                    "ok",
+                    "weaker_than_standard",
+                    "error_api",
+                    "error_permission",
+                ],
+                true,
+            ),
+        ];
+        let ok_of = |code: &str| match code {
+            "ok" | "not_applicable" => serde_json::json!(true),
+            "error_api" | "error_permission" | "unknown" => serde_json::Value::Null,
+            _ => serde_json::json!(false),
+        };
+        let place = |v: &mut serde_json::Value, org: bool, c: serde_json::Value| {
+            if org {
+                v["org_checks"][0] = c;
+            } else {
+                v["repos"][0]["checks"][0] = c;
+            }
+        };
+        for (id, sev, codes, org) in nine {
+            for code in all {
+                let mut v = sample();
+                place(
+                    &mut v,
+                    org,
+                    serde_json::json!({"id": id, "ok": ok_of(code), "severity": sev, "code": code}),
+                );
+                let r = parse(&serde_json::to_vec(&v).unwrap());
+                if codes.contains(&code) {
+                    let r = r.unwrap_or_else(|e| panic!("{id} {code}: {e}"));
+                    let c = if org {
+                        &r.org_checks[0]
+                    } else {
+                        &r.repos[0].checks[0]
+                    };
+                    assert_eq!(
+                        (c.id.as_str(), c.code.as_str()),
+                        (id.to_string(), code.to_string())
+                    );
+                } else {
+                    // planted: a code temper does not emit for this id
+                    assert!(r.is_err(), "{id} accepted {code}");
+                }
+            }
+            // planted: ok disagrees with the code, an extra field
+            let mut v = sample();
+            place(
+                &mut v,
+                org,
+                serde_json::json!({"id": id, "ok": null, "severity": sev, "code": codes[1]}),
+            );
+            assert!(
+                parse(&serde_json::to_vec(&v).unwrap()).is_err(),
+                "{id} null verdict"
+            );
+            let mut v = sample();
+            place(
+                &mut v,
+                org,
+                serde_json::json!({"id": id, "ok": false, "severity": sev, "code": "error_permission"}),
+            );
+            assert!(
+                parse(&serde_json::to_vec(&v).unwrap()).is_err(),
+                "{id} decided error"
+            );
+            let mut v = sample();
+            place(
+                &mut v,
+                org,
+                serde_json::json!({"id": id, "ok": false, "severity": sev, "code": codes[1], "names": ["X"]}),
+            );
+            assert!(
+                parse(&serde_json::to_vec(&v).unwrap()).is_err(),
+                "{id} extra field"
+            );
+        }
+        // planted: an organisation check on a repository; a repo check in org_checks stays allowed
+        let mut v = sample();
+        v["repos"][0]["checks"][0] = serde_json::json!({"id": "org.runner_groups", "ok": true, "severity": "critical", "code": "ok"});
+        let e = parse(&serde_json::to_vec(&v).unwrap()).unwrap_err();
+        assert!(e.contains("organisation check on a repository"), "{e}");
+        let mut v = sample();
+        v["org_checks"][0] = serde_json::json!({"id": "protection.bypass_actors", "ok": true, "severity": "critical", "code": "ok"});
+        assert!(parse(&serde_json::to_vec(&v).unwrap()).is_ok());
+        // planted: a misspelt id
+        let mut v = sample();
+        v["org_checks"][0] = serde_json::json!({"id": "org.runner-groups", "ok": true, "severity": "critical", "code": "ok"});
+        assert!(parse(&serde_json::to_vec(&v).unwrap()).is_err());
+        // the existing ids keep any code
+        assert!(CheckId::StandardsDrift.codes().is_none());
     }
 
     // rivet: verifies REQ-TEMPER-002

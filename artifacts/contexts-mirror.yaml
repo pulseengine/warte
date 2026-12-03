@@ -54,3 +54,17 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-03T00:30:00Z
+
+  - id: TEST-TEMPER-007
+    type: verification
+    title: temper-report.v1 accepts the nine hardening checks with exactly their codes, and org checks only at org level
+    status: verified
+    release: v1.6.70
+    description: "crates/warte-check/src/temper_report.rs the_nine_hardening_checks_are_accepted_with_exactly_their_codes: protection.code_owner_review, protection.last_push_approval, protection.check_source_pinned, protection.bypass_actors (critical), actions.pr_approval and secrets.environment_scoped in repos[].checks, and org.secrets_visibility (critical), org.runner_groups (critical) and org.actions_pr_approval in org_checks, each parse with every code temper listed for it (ok and not_applicable ok true; missing and weaker_than_standard ok false; error_api and error_permission ok null) and refuse every other code of ok, missing, weaker_than_standard, not_applicable, error_api, error_permission, stricter_than_standard and unknown. CheckId::codes holds the nine lists; the older ids keep any code. A null verdict on a finding, a verdict on an error, an extra field, a misspelt id, and an org.* check on a repository reject the whole report; a repository check in org_checks stays allowed. Specified by temper 2026-12-03; each id ships behind its own temper flag until the hub runs this version. Negative controls: without the per-id code lists code_owner_review accepted not_applicable; without the org-only rule org.runner_groups on a repository was accepted."
+    links:
+      - type: verifies
+        target: REQ-TEMPER-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T14:00:00Z
