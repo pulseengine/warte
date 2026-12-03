@@ -121,3 +121,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-03T15:00:00Z
+
+  - id: REQ-OWNERACT-005
+    type: requirement
+    title: "My actions ranks everything on the owner, with the reason, and collects what waits without a post"
+    status: verified
+    release: v1.6.73
+    description: "Owner request 2026-12-03 (spec approved with defaults). My actions SHALL show Decisions first, then Chores grouped by machine, each with a rank P1 to P4 computed by warte and one line naming the rule: P1 a red default-branch run warte sees, a critical security finding, an always-open decision; P2 a step that cannot be undone (merge; setting or confirm not marked reversible) and every decision; P3 an item other open items wait on, by how many; P4 the rest; oldest first within a rank. A poster SHALL NOT raise its own rank. owner-action.v2 SHALL add unblocks (required, one line, at most 160 characters), reversible (default from the action) and waits_on (at most 10 ids of open items, else 422); v1 SHALL stay accepted and show unblocks as not said. Each decision SHALL show the text after Against: and Wrong if: in recommended_why, or a red no case against given mark. warte SHALL collect red default-branch workflows, critical findings, and from the review scan green pull requests in [owner_actions] merge_repos without the auto-merge label (P2) and review requests (P4); a posted and a collected item for the same pull request or run SHALL be shown once with the better rank. Every string SHALL be escaped."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T23:00:00Z
+
+  - id: TEST-OWNERACT-003
+    type: verification
+    title: The ranks, the v2 intake, the collection and the case against are pinned
+    status: verified
+    release: v1.6.73
+    description: "tests/owner_actions.rs v2_adds_unblocks_reversible_and_waits_on_and_v1_keeps_working: v1 accepted; v2 fields on v1, v2 without unblocks, 161 characters, a newline, 11 waits_on ids, a bad id and version 3 refused; reversible defaults per action and as posted. warte_ranks_every_chore_and_a_poster_cannot_raise_its_own: a rerun on a red run P1, a merge P2, a push two items wait on P3, the rest P4 oldest first; an item waiting on itself or a closed id raises nothing; without the red run the rerun is P4; green without the label in a merge repo is a P2 merge, with the label, red, or in another repo not collected, a review request P4; a posted merge and a collected review of the same PR are one chore; the view puts Decisions first, shows reasons, not said, undo yes and no, the count by rank, and escapes titles. a_decision_shows_its_case_against_or_a_red_mark: Against and Wrong if split, lower case, inside a word and an empty clause not taken, escaped, the mark and P1 for an always-open decision."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T23:00:00Z

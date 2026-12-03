@@ -142,6 +142,35 @@ pub fn answer(
     Ok((agent_row.clone(), a))
 }
 
+/// The case against a recommendation, from `recommended_why` (plugin 0.71.7):
+/// the text after a clause starting `Against:` and after one starting
+/// `Wrong if:`, matched case-sensitively at the start or after whitespace.
+pub fn case_against(why: &str) -> (Option<String>, Option<String>) {
+    fn at_clause(s: &str, label: &str) -> Option<usize> {
+        s.match_indices(label)
+            .map(|(i, _)| i)
+            .find(|&i| i == 0 || s[..i].ends_with(char::is_whitespace))
+    }
+    let a = at_clause(why, "Against:");
+    let w = at_clause(why, "Wrong if:");
+    let part = |start: Option<usize>, label: &str, other: Option<usize>| {
+        let i = start? + label.len();
+        let end = other.filter(|&o| o > i).unwrap_or(why.len());
+        let t = why[i..end].trim().to_string();
+        (!t.is_empty()).then_some(t)
+    };
+    (part(a, "Against:", w), part(w, "Wrong if:", a))
+}
+
+/// A decision's rank (REQ-OWNERACT-005): P1 for an always-open kind, else P2.
+pub fn prio(d: &Decision) -> (u8, &'static str) {
+    if d.urgent {
+        (1, "P1: an always-open kind (security or red main)")
+    } else {
+        (2, "P2: needs your decision")
+    }
+}
+
 /// The Decisions view: one card per decision, its options as buttons.
 pub fn view(ds: &[Decision], csrf: &str) -> String {
     let esc = crate::dashboard::fleet::esc;
@@ -170,8 +199,21 @@ pub fn view(ds: &[Decision], csrf: &str) -> String {
                         .collect()
                 })
                 .unwrap_or_default();
+            let why = n["recommended_why"].as_str().unwrap_or("");
+            let (against, wrong_if) = case_against(why);
+            let case = match against {
+                Some(a) => format!(
+                    r#"<p><b>Against:</b> {}</p>{}"#,
+                    esc(&a),
+                    wrong_if
+                        .map(|w| format!(r#"<p><b>Wrong if:</b> {}</p>"#, esc(&w)))
+                        .unwrap_or_default()
+                ),
+                None => r#"<p><span class="mark red">no case against given</span></p>"#.into(),
+            };
+            let reason = esc(prio(d).1);
             format!(
-                r#"<div class="decision{}" data-notice="{}" data-revision="{}"><h3>{}</h3><p class="dim">{} · {} · {}revision {}</p><p>{}</p><ul>{opts}</ul><label>Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="decision-status" role="status"></p></div>"#,
+                r#"<div class="decision{}" data-notice="{}" data-revision="{}"><h3>{}</h3><p class="prio">{reason}</p><p class="dim">{} · {} · {}revision {}</p><p>{}</p>{case}<ul>{opts}</ul><label>Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="decision-status" role="status"></p></div>"#,
                 if d.urgent { " urgent" } else { "" },
                 esc(n["id"].as_str().unwrap_or("")),
                 n["revision"].as_u64().unwrap_or(0),

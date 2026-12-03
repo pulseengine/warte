@@ -1026,3 +1026,50 @@ fn a_manual_run_on_the_default_branch_counts_as_main_and_on_a_branch_does_not() 
         .collect();
     assert_eq!(got, vec![("main".into(), "Release".into())]);
 }
+
+// rivet: verifies REQ-BRIEF-008
+#[tokio::test]
+async fn a_thousands_separator_and_a_gap_count_are_facts_too() {
+    let (_m, base) = mock().await;
+    let mut f = facts(&base).await;
+    f.totals.ci_runs = 5169;
+    f.gaps.push(
+        "8669 push job(s) carry no branch (an older agent): a red main among them is not shown"
+            .into(),
+    );
+    let ok = |line: &str| {
+        briefing::check(
+            &text(
+                line,
+                [
+                    "Done: alpha.",
+                    "Caught: nothing.",
+                    "Waiting for you: nothing.",
+                ],
+            ),
+            &f,
+        )
+    };
+    // the cases from #224: "5,169" was read as 5 and 169, and a gap count
+    // handed to the writer was refused
+    ok("The helpers ran 5,169 CI runs.").unwrap();
+    ok("The helpers ran 5\u{202F}169 CI runs.").unwrap();
+    ok("The helpers ran 5169 CI runs.").unwrap();
+    ok("8,669 jobs carry no branch.").unwrap();
+    // planted: a wrong total, a group that is not 3 digits, a version kept a version
+    assert!(ok("The helpers ran 5,170 CI runs.")
+        .unwrap_err()
+        .contains("5170"));
+    let e = ok("The helpers ran 5,1690 CI runs.").unwrap_err();
+    assert!(
+        e.contains("the number"),
+        "not joined, so 5 or 1690 is refused: {e}"
+    );
+    assert_eq!(briefing::join_thousands("5,1690"), "5,1690");
+    assert_eq!(
+        briefing::join_thousands("1,234,567 and v1.100.0"),
+        "1234567 and v1.100.0"
+    );
+    assert_eq!(briefing::join_thousands("12345,678"), "12345,678");
+    assert_eq!(briefing::join_thousands("a, b, 5,169."), "a, b, 5169.");
+}

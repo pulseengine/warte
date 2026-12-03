@@ -7,9 +7,18 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// The schema version of both shapes; a change is a new version, announced on
-/// the seam first.
+/// The schema version of `owner-action-done.v1`, and the oldest version of an
+/// action warte reads; a change is a new version, announced on the seam first.
 pub const SCHEMA_VERSION: u32 = 1;
+/// The newest action version: v2 adds `unblocks`, `reversible` and
+/// `waits_on` (REQ-OWNERACT-005). v1 posts keep working.
+pub const ACTION_SCHEMA_MAX: u32 = 2;
+/// `unblocks`: one line, short enough for a phone (owner, 2026-12-03).
+pub const UNBLOCKS_MAX: usize = 160;
+/// At most this many other items one item waits on.
+pub const WAITS_ON_MAX: usize = 10;
+/// An owner-action id: what warte hands out (a UUID), at most this long.
+pub const ID_MAX: usize = 80;
 /// The agent_data type of a stored action.
 pub const KIND: &str = "owner-action.v1";
 /// The agent_data type of a resolution, on the posting agent.
@@ -240,13 +249,53 @@ pub struct OwnerAction {
     /// Data only: the poster is the agent whose token posted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted_by: Option<String>,
+    /// v2: what happens when it is done, and what stays stuck if not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unblocks: Option<String>,
+    /// v2: whether the step can be undone; the action's default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
+    /// v2: ids of other open owner actions this one needs first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_on: Vec<String>,
+}
+
+/// An id as warte hands it out: letters, digits and `-`.
+pub fn id_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= ID_MAX && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 impl OwnerAction {
     /// The intake rules; the parsed `done_when` when the action passes.
     pub fn check(&self, ghe_host: Option<&str>) -> Result<DoneWhen, String> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err(format!("schema_version: this warte reads {SCHEMA_VERSION}"));
+        match self.schema_version {
+            1 => {
+                if self.unblocks.is_some() || self.reversible.is_some() || !self.waits_on.is_empty()
+                {
+                    return Err(
+                        "schema_version: unblocks, reversible and waits_on need schema_version 2"
+                            .into(),
+                    );
+                }
+            }
+            2 => {
+                one_line(
+                    "unblocks",
+                    self.unblocks.as_deref().unwrap_or(""),
+                    UNBLOCKS_MAX,
+                )?;
+                if self.waits_on.len() > WAITS_ON_MAX {
+                    return Err(format!("waits_on: at most {WAITS_ON_MAX} ids"));
+                }
+                if !self.waits_on.iter().all(|i| id_ok(i)) {
+                    return Err("waits_on: not owner-action ids".into());
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "schema_version: this warte reads {SCHEMA_VERSION} to {ACTION_SCHEMA_MAX}"
+                ))
+            }
         }
         check_repo(&self.repo)?;
         if self.machine.is_empty()
@@ -271,6 +320,15 @@ impl OwnerAction {
             one_line("posted_by", p, POSTED_BY_MAX)?;
         }
         DoneWhen::parse(&self.done_when)
+    }
+
+    /// Whether the step can be undone: as posted, else by the action (rerun,
+    /// review and push can; merge, setting and confirm cannot).
+    pub fn is_reversible(&self) -> bool {
+        self.reversible.unwrap_or(matches!(
+            self.action,
+            Action::Rerun | Action::Review | Action::Push
+        ))
     }
 
     /// Two actions with the same key are one item.

@@ -1730,6 +1730,23 @@ artifacts:
       model: claude-opus-5-5
       timestamp: 2026-11-19T07:30:00Z
 
+  - id: REQ-BRIEF-008
+    type: requirement
+    title: The briefing's number check takes "5,169" as one number and allows the counts the facts hand out in gaps
+    status: verified
+    release: v1.6.73
+    description: "Before checking numbers, the check SHALL join a group of 1 to 3 digits followed by groups of exactly 3 digits separated by a comma, a thin space or a narrow no-break space into one number (5,169 is 5169), never inside a longer number, and SHALL leave dots alone so a version stays a version. Every number in the facts' gaps SHALL count as a fact, since /api/briefing/facts hands the gaps to the writer (#224). A wrong total SHALL still be refused."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-BRIEF-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T23:30:00Z
+
   - id: REQ-BRIEF-006
     type: requirement
     title: A briefing after missed periods catches up, at most seven days, and replaces the plain ones it covers
