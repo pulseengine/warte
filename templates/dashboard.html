@@ -49,6 +49,7 @@
     </nav>
     <nav class="nav nav-views" data-group="agents" aria-label="Agents" hidden>
       <button hx-get="api/dashboard/agents-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">Agents</button>
+      <button hx-get="api/dashboard/owner-actions-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>My actions</button>
       <button hx-get="api/dashboard/decisions-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>Decisions</button>
       <button hx-get="api/dashboard/costs-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">Costs</button>
       <button hx-get="api/dashboard/skills-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">Skills</button>

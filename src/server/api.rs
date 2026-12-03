@@ -21,6 +21,11 @@ pub fn build_routes() -> Router<AppState> {
         .route("/agents/{id}/github-token", post(api_github_token))
         .route("/agents/{id}/inbox", post(api_agent_inbox))
         .route("/agents/{id}/inbox/ack", post(api_agent_inbox_ack))
+        .route("/agents/{id}/owner-actions", post(api_agent_owner_action))
+        .route(
+            "/agents/{id}/owner-actions/list",
+            post(api_agent_owner_actions),
+        )
         .route("/agents/{id}/data", post(capture_data))
         .route("/access/grant", post(grant_access))
         .route("/access/revoke", post(revoke_access))
@@ -109,6 +114,11 @@ pub fn build_routes() -> Router<AppState> {
         .route("/outside", get(api_outside))
         .route("/ci-red", get(api_ci_red))
         .route("/ci-flaky", get(api_ci_flaky))
+        .route("/owner-actions", get(api_owner_actions))
+        .route(
+            "/owner-actions/done",
+            axum::routing::post(api_owner_action_done),
+        )
         .route(
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
@@ -204,6 +214,10 @@ pub fn build_routes() -> Router<AppState> {
         .route(
             "/api/dashboard/north-star-partial",
             get(crate::dashboard::north_star_partial),
+        )
+        .route(
+            "/api/dashboard/owner-actions-partial",
+            get(owner_actions_partial),
         )
         .route("/api/dashboard/decisions-partial", get(decisions_partial))
         .route("/api/dashboard/seams-partial", get(seams_partial))
@@ -2268,6 +2282,191 @@ async fn api_decisions_answer(
             plain(StatusCode::INTERNAL_SERVER_ERROR, "database error")
         }
     }
+}
+
+fn owner_ghe(state: &AppState) -> Option<String> {
+    crate::owneractions::ghe_host(state.config.github.as_ref().map(|g| g.api_url.as_str()))
+}
+
+/// The agents row names, for the view.
+async fn agent_names(state: &AppState) -> std::collections::BTreeMap<String, String> {
+    state
+        .agents
+        .list()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| (a.id, a.name))
+        .collect()
+}
+
+/// A session queues an action for the owner (REQ-OWNERACT-001): the poster is
+/// the token's agent, bound by the middleware, never the body. A refusal
+/// stores nothing; an action equal to an open one returns that one; an action
+/// whose condition already holds is stored resolved (REQ-OWNERACT-003).
+/// Logged with the agent, id and action, never the command.
+async fn api_agent_owner_action(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::owneractions as oa;
+    let Ok(a) = serde_json::from_slice::<oa::OwnerAction>(&body) else {
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not an owner action (schema_version 1, no unknown fields)",
+        );
+    };
+    let ghe = owner_ghe(&state);
+    let dw = match a.check(ghe.as_deref()) {
+        Ok(d) => d,
+        Err(e) => return plain(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
+    let (_, mine) = inbox_scope(&state, &name).await;
+    let Some(agent_row) = mine.iter().next().cloned() else {
+        return plain(StatusCode::CONFLICT, "register the agent first");
+    };
+    let (rows, dones) = oa::resolve::load(&state).await;
+    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    if let Some(d) = oa::duplicate_of(&f.open, &a, &dw) {
+        return Json(serde_json::json!({"id": d.id, "status": "duplicate"})).into_response();
+    }
+    let id = uuid::Uuid::now_v7().to_string();
+    let action = a.action.as_str();
+    let stored = oa::Stored {
+        id: id.clone(),
+        received_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        item: a,
+    };
+    let content = serde_json::to_value(&stored).unwrap_or(serde_json::Value::Null);
+    if !oa::resolve::put(&state, &agent_row, oa::KIND, &content).await {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+    }
+    let status = if oa::resolve::at_intake(&state, &agent_row, &id, &dw).await {
+        "resolved"
+    } else {
+        "open"
+    };
+    tracing::info!(agent = %name, id = %id, action, status, "owner action queued");
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({"id": id, "status": status})),
+    )
+        .into_response()
+}
+
+/// The token's agent's own owner actions, open and resolved
+/// (REQ-OWNERACT-003), for `warte agent action list`.
+async fn api_agent_owner_actions(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> axum::response::Response {
+    use crate::owneractions as oa;
+    let (_, mine) = inbox_scope(&state, &name).await;
+    let (rows, dones) = oa::resolve::load(&state).await;
+    let ghe = owner_ghe(&state);
+    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    let items: Vec<&oa::Item> = f
+        .open
+        .iter()
+        .chain(f.resolved.iter())
+        .filter(|i| mine.contains(&i.agent_row))
+        .collect();
+    Json(serde_json::json!({ "items": items })).into_response()
+}
+
+/// The open owner actions (REQ-OWNERACT-002), signed-in only: each with the
+/// posting agent's name, and the refused rows counted by reason.
+async fn api_owner_actions(State(state): State<AppState>) -> axum::response::Response {
+    use crate::owneractions as oa;
+    let (rows, dones) = oa::resolve::load(&state).await;
+    let ghe = owner_ghe(&state);
+    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    let names = agent_names(&state).await;
+    let open: Vec<serde_json::Value> = f
+        .open
+        .iter()
+        .map(|i| {
+            let mut v = serde_json::to_value(i).unwrap_or(serde_json::Value::Null);
+            v["agent"] = names.get(&i.agent_row).cloned().unwrap_or_default().into();
+            v
+        })
+        .collect();
+    Json(serde_json::json!({"open": open, "refused": f.refused})).into_response()
+}
+
+/// HTMX partial: My actions (REQ-OWNERACT-002), signed-in only.
+pub async fn owner_actions_partial(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use crate::owneractions as oa;
+    let Some((session, _)) = state
+        .login
+        .as_ref()
+        .and_then(|l| l.identity_of(&headers, crate::hub::now()))
+    else {
+        return axum::response::Html(r#"<div class="overview"><h2>My actions</h2><p class="empty">Your actions need a login: configure <code>[auth]</code> and sign in.</p></div>"#.to_string()).into_response();
+    };
+    let (rows, dones) = oa::resolve::load(&state).await;
+    let ghe = owner_ghe(&state);
+    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    axum::response::Html(oa::view(
+        &f,
+        &agent_names(&state).await,
+        &state.tokens.csrf_token(&session),
+    ))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerActionDoneRequest {
+    id: String,
+}
+
+/// The owner marks an action done (REQ-OWNERACT-002): the owner role only,
+/// from this origin with the session's CSRF token, and only an open item.
+/// Stores owner-action-done.v1 on the posting agent (REQ-OWNERACT-003).
+async fn api_owner_action_done(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::owneractions as oa;
+    let Some(login) = state.login.as_ref() else {
+        return plain(StatusCode::UNAUTHORIZED, "marking done needs [auth]");
+    };
+    let Some((session, who)) = login.identity_of(&headers, crate::hub::now()) else {
+        return plain(StatusCode::UNAUTHORIZED, "sign in first");
+    };
+    let csrf = headers.get("x-warte-csrf").and_then(|v| v.to_str().ok());
+    if !same_origin(&headers) || csrf != Some(state.tokens.csrf_token(&session).as_str()) {
+        return plain(StatusCode::FORBIDDEN, "not from this page");
+    }
+    if who.role != crate::login::Role::Owner {
+        return plain(
+            StatusCode::FORBIDDEN,
+            "only the owner marks owner actions done",
+        );
+    }
+    let Ok(req) = serde_json::from_slice::<OwnerActionDoneRequest>(&body) else {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a done request");
+    };
+    let (rows, dones) = oa::resolve::load(&state).await;
+    let ghe = owner_ghe(&state);
+    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (agent_row, done) = match oa::mark_done(&f.open, &req.id, &now) {
+        Ok(x) => x,
+        Err(e) => return plain(StatusCode::CONFLICT, &e),
+    };
+    let content = serde_json::to_value(&done).unwrap_or(serde_json::Value::Null);
+    if !oa::resolve::put(&state, &agent_row, oa::DONE_KIND, &content).await {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+    }
+    tracing::info!(user = %who.name, id = %req.id, "owner action done");
+    (StatusCode::CREATED, Json(content)).into_response()
 }
 
 /// A producer posts its report (REQ-REPORTS-001): the token's right is

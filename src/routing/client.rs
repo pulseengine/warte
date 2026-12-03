@@ -9,7 +9,7 @@ use serde_json::Value;
 /// Exit status when warte cannot be reached.
 pub const UNREACHABLE: i32 = 2;
 
-fn http(conn: &AgentConn) -> Result<reqwest::Client, String> {
+pub(crate) fn http(conn: &AgentConn) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20));
     if let Some(p) = &conn.ca_cert {
         let pem = std::fs::read(p).map_err(|e| format!("{}: {}", p.display(), e.kind()))?;
@@ -23,16 +23,23 @@ fn http(conn: &AgentConn) -> Result<reqwest::Client, String> {
 }
 
 /// POST `body` to `/api/agents/<agent>/<path>`; Err((exit, why)).
-async fn post(conn: AgentConn, path: &str, body: Value) -> Result<Value, (i32, String)> {
+pub(crate) async fn post(
+    mut conn: AgentConn,
+    path: &str,
+    body: Value,
+) -> Result<Value, (i32, String)> {
+    conn.fill(|k| std::env::var(k).ok());
+    let base = conn
+        .base()
+        .map_err(|e| (1, e))?
+        .trim_end_matches('/')
+        .to_string();
     let token = crate::ghtoken::read_warte_token(conn.token.clone(), conn.token_file.as_deref())
         .map_err(|e| (1, e))?;
     let agent = crate::ghtoken::token_agent(&token)
         .ok_or((1, "the warte token is not a warte1 token".to_string()))?;
     let http = http(&conn).map_err(|e| (1, e))?;
-    let url = format!(
-        "{}/api/agents/{agent}/{path}",
-        conn.url.trim_end_matches('/')
-    );
+    let url = format!("{base}/api/agents/{agent}/{path}");
     let r = http
         .post(&url)
         .bearer_auth(&token)

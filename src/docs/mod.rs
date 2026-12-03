@@ -92,6 +92,11 @@ const TOPICS: &[Topic] = &[
         content: include_str!("../../docs/topics/ci-red.md"),
     },
     Topic {
+        name: "owner-actions",
+        title: "Contract: owner-action v1, what only the owner can do",
+        content: include_str!("../../docs/topics/owner-actions.md"),
+    },
+    Topic {
         name: "lifecycle",
         title: "Contract: lifecycle v1, starting and keeping agent sessions",
         content: include_str!("../../docs/topics/lifecycle.md"),

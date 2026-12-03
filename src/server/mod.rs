@@ -116,6 +116,7 @@ pub async fn serve(config: Config, db: Database) -> anyhow::Result<()> {
     if let Some(r) = state.routing.clone() {
         crate::routing::run::spawn(state.clone(), r); // REQ-ROUTE-001
     }
+    crate::owneractions::resolve::spawn(state.clone()); // REQ-OWNERACT-003
     let history = state.machines.as_ref().and_then(|m| m.history().cloned());
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;

@@ -1334,6 +1334,9 @@ pub mod cli {
                 kinds,
                 format,
             } => return crate::routing::client::inbox(conn, kinds, &format).await,
+            AgentClientCommands::Action { action } => {
+                return crate::owneractions::client::run(action).await
+            }
             AgentClientCommands::Ack {
                 id,
                 action,
@@ -1356,6 +1359,15 @@ pub mod cli {
                 (conn, Vec::new(), "git")
             }
         };
+        let mut conn = conn;
+        conn.fill(|k| std::env::var(k).ok());
+        let base = match conn.base() {
+            Ok(b) => b.to_string(),
+            Err(e) => {
+                eprintln!("warte agent: {e}");
+                return 1;
+            }
+        };
         let token = match read_warte_token(conn.token, conn.token_file.as_deref()) {
             Ok(t) => t,
             Err(e) => {
@@ -1363,7 +1375,7 @@ pub mod cli {
                 return 1;
             }
         };
-        match fetch(&conn.url, conn.ca_cert.as_deref(), &token, &repos).await {
+        match fetch(&base, conn.ca_cert.as_deref(), &token, &repos).await {
             Ok(t) => {
                 match mode {
                     "json" => println!("{}", serde_json::to_string(&t).unwrap_or_default()),

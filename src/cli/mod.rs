@@ -414,6 +414,12 @@ pub enum AgentClientCommands {
         #[arg(long, default_value = "text", value_parser = ["text", "json"])]
         format: String,
     },
+    /// Owner actions (REQ-OWNERACT-001): ask the owner for something only the
+    /// owner can do, and see what became of it
+    Action {
+        #[command(subcommand)]
+        action: OwnerActionCommands,
+    },
     /// Answer an inbox item: claimed, fix-pr <n>, not-ours <reason>; a flake report: filed <issue>
     Ack {
         /// The item id the inbox printed (ci-red-<run id>)
@@ -428,21 +434,95 @@ pub enum AgentClientCommands {
     },
 }
 
+/// `warte agent action`.
+#[derive(Subcommand)]
+pub enum OwnerActionCommands {
+    /// Queue an action for the owner: exit 0 with its id, 1 when warte refuses
+    /// it (the reason on stderr), 2 when warte cannot be reached
+    Post {
+        /// push, merge, rerun, review, setting or confirm
+        #[arg(long, value_parser = ["push", "merge", "rerun", "review", "setting", "confirm"])]
+        action: String,
+        /// The repository, owner/name
+        #[arg(long)]
+        repo: String,
+        /// The machine it runs on: a lowercase role label, or `any`
+        #[arg(long)]
+        machine: String,
+        /// The one-line command the owner runs (shown, never run by warte)
+        #[arg(long)]
+        command: String,
+        /// A link: https on github.com or the GHE host, or a warte path
+        #[arg(long = "url", value_name = "URL")]
+        link: Option<String>,
+        /// Why it is needed, one line
+        #[arg(long)]
+        why: String,
+        /// pr-merged:<owner/name>#<n>, run-success:<owner/name>:<run-id>,
+        /// branch-at:<owner/name>:<branch>:<sha> or manual
+        #[arg(long)]
+        done_when: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// This agent's owner actions, open and resolved: exit 0, 2 when warte
+    /// cannot be reached
+    List {
+        /// text or json
+        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+        format: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+}
+
 /// How the client reaches warte and proves which agent it is.
 #[derive(clap::Args)]
 pub struct AgentConn {
-    /// warte's base URL, e.g. https://host/warte
+    /// warte's base URL, e.g. https://host/warte (else PULSEENGINE_WARTE_URL)
     #[arg(long, env = "WARTE_URL")]
-    pub url: String,
-    /// PEM CA certificate to trust for --url, in addition to the built-in roots
+    pub url: Option<String>,
+    /// PEM CA certificate to trust for --url, in addition to the built-in
+    /// roots (else PULSEENGINE_WARTE_CACERT)
     #[arg(long, env = "WARTE_CA_CERT")]
     pub ca_cert: Option<std::path::PathBuf>,
-    /// The agent's warte token
+    /// The agent's warte token (else PULSEENGINE_WARTE_TOKEN)
     #[arg(long, env = "WARTE_TOKEN", hide_env_values = true)]
     pub token: Option<String>,
-    /// A file whose first line is the agent's warte token
+    /// A file whose first line is the agent's warte token (else
+    /// PULSEENGINE_WARTE_TOKEN_FILE)
     #[arg(long, env = "WARTE_TOKEN_FILE")]
     pub token_file: Option<std::path::PathBuf>,
+}
+
+impl AgentConn {
+    /// Fill what neither a flag nor a WARTE_* name set from the
+    /// PULSEENGINE_WARTE_* names the sessions already carry for their notices
+    /// (REQ-OWNERACT-001). A token from either WARTE_* name wins over both
+    /// fallbacks.
+    pub fn fill(&mut self, env: impl Fn(&str) -> Option<String>) {
+        let get = |k: &str| env(k).filter(|v| !v.is_empty());
+        if self.url.is_none() {
+            self.url = get("PULSEENGINE_WARTE_URL");
+        }
+        if self.ca_cert.is_none() {
+            self.ca_cert = get("PULSEENGINE_WARTE_CACERT").map(Into::into);
+        }
+        if self.token.is_none() && self.token_file.is_none() {
+            self.token = get("PULSEENGINE_WARTE_TOKEN");
+            if self.token.is_none() {
+                self.token_file = get("PULSEENGINE_WARTE_TOKEN_FILE").map(Into::into);
+            }
+        }
+    }
+
+    /// The base URL, or why there is none.
+    pub fn base(&self) -> Result<&str, String> {
+        self.url
+            .as_deref()
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| "give --url (or WARTE_URL / PULSEENGINE_WARTE_URL)".to_string())
+    }
 }
 
 #[derive(Subcommand)]
