@@ -497,3 +497,71 @@ fn the_client_falls_back_to_the_pulseengine_names_only_when_warte_s_are_unset() 
     c.fill(|_| Some(String::new()));
     assert!(c.base().is_err() && c.token.is_none());
 }
+
+fn app() -> warte::ghtoken::GithubAppConfig {
+    toml::from_str(
+        "app_id = 4242\nkey_path = \"/nonexistent/app.pem\"\napi_base = \"https://api.github.com\"\n[[installation]]\naccount = \"example-org\"\ninstallation_id = 77\n",
+    )
+    .unwrap()
+}
+
+fn routing(account: &str) -> warte::routing::RoutingConfig {
+    toml::from_str(&format!(
+        "coordinator = \"example-coordinator\"\naccount = {account:?}\n"
+    ))
+    .unwrap()
+}
+
+// rivet: verifies REQ-OWNERACT-004
+#[test]
+fn the_resolver_reads_the_owner_actions_account_without_routing() {
+    use warte::owneractions::{check_config, resolver_account, OwnerActionsConfig};
+    let oa = |a: &str| OwnerActionsConfig { account: a.into() };
+    // [owner_actions] alone resolves, without [routing]
+    let c = warte::Config {
+        github_app: Some(app()),
+        owner_actions: Some(oa("example-org")),
+        ..Default::default()
+    };
+    assert_eq!(resolver_account(&c).as_deref(), Some("example-org"));
+    assert!(check_config(&c).is_ok());
+    // it wins over [routing]; [routing] alone still resolves
+    let c = warte::Config {
+        routing: Some(routing("other-org")),
+        ..c
+    };
+    assert_eq!(resolver_account(&c).as_deref(), Some("example-org"));
+    let c = warte::Config {
+        owner_actions: None,
+        ..c
+    };
+    assert_eq!(resolver_account(&c).as_deref(), Some("other-org"));
+    // planted: no [github_app], an empty account, neither section
+    let c = warte::Config {
+        github_app: None,
+        owner_actions: Some(oa("example-org")),
+        ..Default::default()
+    };
+    assert_eq!(resolver_account(&c), None);
+    let e = check_config(&c).unwrap_err();
+    assert!(e.contains("needs [github_app]"), "{e}");
+    let c = warte::Config {
+        github_app: Some(app()),
+        owner_actions: Some(oa("  ")),
+        ..Default::default()
+    };
+    assert!(check_config(&c)
+        .unwrap_err()
+        .starts_with("[owner_actions] account"));
+    assert_eq!(resolver_account(&c), None);
+    let c = warte::Config {
+        github_app: Some(app()),
+        ..Default::default()
+    };
+    assert_eq!(resolver_account(&c), None);
+    assert!(check_config(&c).is_ok());
+    // the section is strict
+    assert!(
+        toml::from_str::<OwnerActionsConfig>("account = \"a\"\ncoordinator = \"b\"\n").is_err()
+    );
+}

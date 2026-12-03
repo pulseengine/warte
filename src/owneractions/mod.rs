@@ -10,6 +10,53 @@ pub mod resolve;
 
 pub use warte_check::owner_action::*;
 
+/// `[owner_actions]`: the App installation (account) whose repositories warte
+/// reads to resolve owner actions itself (REQ-OWNERACT-004). Without it warte
+/// falls back to `[routing]`'s account; without either, the owner's Done
+/// button is the only resolution.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerActionsConfig {
+    pub account: String,
+}
+
+impl OwnerActionsConfig {
+    /// An error names the field, never its value.
+    pub fn check(&self) -> Result<(), String> {
+        if self.account.trim().is_empty() {
+            return Err(
+                "[owner_actions] account: the App installation's account is required".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The startup check of `[owner_actions]`: a non-empty account, and
+/// `[github_app]` to read with.
+pub fn check_config(config: &crate::Config) -> Result<(), String> {
+    let Some(o) = &config.owner_actions else {
+        return Ok(());
+    };
+    o.check()?;
+    if config.github_app.is_none() {
+        return Err("[owner_actions] needs [github_app]: warte reads with the App".into());
+    }
+    Ok(())
+}
+
+/// The account the resolver reads, `[owner_actions]` first, then `[routing]`;
+/// None when neither is set or `[github_app]` is missing.
+pub fn resolver_account(config: &crate::Config) -> Option<String> {
+    config.github_app.as_ref()?;
+    config
+        .owner_actions
+        .as_ref()
+        .map(|o| o.account.clone())
+        .or_else(|| config.routing.as_ref().map(|r| r.account.clone()))
+        .filter(|a| !a.trim().is_empty())
+}
+
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

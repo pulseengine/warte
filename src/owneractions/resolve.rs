@@ -1,6 +1,7 @@
 //! warte resolves an owner action itself when its `done_when` holds
 //! (REQ-OWNERACT-003): at intake, and every 10 minutes for open items whose
-//! repository is in the routing account. GET only, with read-only App tokens
+//! repository is in the `[owner_actions]` account, else the `[routing]` one
+//! (REQ-OWNERACT-004). GET only, with read-only App tokens
 //! that are never handed out.
 
 use super::{fold, Done, DoneWhen, ResolvedBy, DONE_KIND, KIND, SCHEMA_VERSION};
@@ -103,7 +104,7 @@ struct Reader {
 
 impl Reader {
     fn new(state: &AppState) -> Option<Reader> {
-        let account = state.config.routing.as_ref()?.account.clone();
+        let account = super::resolver_account(&state.config)?;
         let app = state.config.github_app.clone()?;
         let http = reqwest::Client::builder()
             .user_agent("warte")
@@ -198,10 +199,11 @@ async fn pass(state: &AppState) {
     }
 }
 
-/// Start the pass. Without `[routing]` and `[github_app]` it does not run, and
-/// the owner's button is the only resolution.
+/// Start the pass. Without `[github_app]` and an account from `[owner_actions]`
+/// or `[routing]` it does not run, and the owner's button is the only
+/// resolution.
 pub fn spawn(state: AppState) {
-    if state.config.routing.is_none() || state.config.github_app.is_none() {
+    if super::resolver_account(&state.config).is_none() {
         return;
     }
     tokio::spawn(async move {
