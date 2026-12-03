@@ -64,7 +64,8 @@ refused. warte refuses, and stores nothing, when:
 An optional `posted_by` is shown as quoted data next to the posting agent,
 never in its place. An action equal to an open one on (action, repo,
 done_when), or on (action, repo, command) when done_when is `manual`, returns
-the open one.
+the open one. An agent with 20 open items is refused a new one with 429 and
+the reason, until one is done; a duplicate still answers.
 
 ## Resolution: `owner-action-done.v1`
 

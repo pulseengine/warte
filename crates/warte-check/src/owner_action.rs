@@ -19,6 +19,9 @@ pub const WHY_MAX: usize = 500;
 pub const MACHINE_MAX: usize = 40;
 pub const URL_MAX: usize = 2000;
 pub const POSTED_BY_MAX: usize = 80;
+/// Open items one agent may have at a time: more is refused, so one
+/// misbehaving session cannot flood the owner's queue.
+pub const MAX_OPEN_PER_AGENT: usize = 20;
 /// Days after which an open item is marked stale.
 pub const STALE_DAYS: i64 = 7;
 

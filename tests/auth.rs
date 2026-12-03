@@ -2010,3 +2010,55 @@ async fn a_session_queues_an_owner_action_and_only_the_owner_marks_it_done() {
     let (code, v) = post_owner_action(&s, "a1", &s.reader, &action).await;
     assert_eq!((code, v["status"].as_str()), (201, Some("open")));
 }
+
+// rivet: verifies REQ-OWNERACT-001
+#[tokio::test]
+async fn one_agent_may_have_at_most_twenty_open_owner_actions() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    register(&s, "a2", &s.reader2).await;
+    let item = |n: u32| {
+        json!({"schema_version": 1, "action": "rerun", "repo": "example-org/tool",
+            "machine": "any", "command": format!("gh run rerun {n}"), "why": "red",
+            "done_when": "manual"})
+    };
+    let mut first = String::new();
+    for n in 1..=20 {
+        let (code, v) = post_owner_action(&s, "a1", &s.reader, &item(n)).await;
+        assert_eq!(code, 201, "{n}: {v}");
+        if n == 1 {
+            first = v["id"].as_str().unwrap().to_string();
+        }
+    }
+    // planted: the 21st open item
+    let (code, v) = post_owner_action(&s, "a1", &s.reader, &item(21)).await;
+    assert_eq!(code, 429, "{v}");
+    assert!(v.as_str().unwrap().contains("20 open owner actions"), "{v}");
+    assert_eq!(list_owner_actions(&s, "a1", &s.reader).await.len(), 20);
+    // a duplicate still answers, and another agent has its own cap
+    let (code, v) = post_owner_action(&s, "a1", &s.reader, &item(1)).await;
+    assert_eq!((code, v["status"].as_str()), (200, Some("duplicate")));
+    assert_eq!(
+        post_owner_action(&s, "a2", &s.reader2, &item(30)).await.0,
+        201
+    );
+    // once one is done, the agent may post again
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let csrf = page_csrf(&owner_actions_page(&s, &owner).await);
+    assert_eq!(
+        post_owner_done(
+            &s,
+            &owner,
+            Some(&csrf),
+            Some("http://SELF"),
+            &json!({"id": first})
+        )
+        .await,
+        201
+    );
+    assert_eq!(
+        post_owner_action(&s, "a1", &s.reader, &item(21)).await.0,
+        201
+    );
+}

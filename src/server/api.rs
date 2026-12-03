@@ -2331,6 +2331,20 @@ async fn api_agent_owner_action(
     if let Some(d) = oa::duplicate_of(&f.open, &a, &dw) {
         return Json(serde_json::json!({"id": d.id, "status": "duplicate"})).into_response();
     }
+    // a capped queue per agent (MAX_OPEN_PER_AGENT); a duplicate above still answers
+    let open_mine = f
+        .open
+        .iter()
+        .filter(|i| mine.contains(&i.agent_row))
+        .count();
+    if open_mine >= oa::MAX_OPEN_PER_AGENT {
+        return plain(
+            StatusCode::TOO_MANY_REQUESTS,
+            &format!(
+                "this agent has {open_mine} open owner actions, the most it may have; wait until some are done"
+            ),
+        );
+    }
     let id = uuid::Uuid::now_v7().to_string();
     let action = a.action.as_str();
     let stored = oa::Stored {
