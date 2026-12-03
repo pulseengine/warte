@@ -419,6 +419,90 @@ pub fn ack_for(
     ))
 }
 
+/// The signed-in Flaky jobs table (REQ-FLAKE-005): every job that flipped in
+/// the window, flaky first, with flips over runs, the rate, the latest flip,
+/// links to its 3 newest flipped runs and the report's state when routing
+/// reported it; then the infra re-runs per repository. Strings are escaped.
+pub fn table(counts: &Counts, reported: &BTreeMap<String, Reported>, org: &str) -> String {
+    let esc = crate::dashboard::fleet::esc;
+    let when = |t: i64| {
+        chrono::DateTime::from_timestamp(t, 0)
+            .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default()
+    };
+    let head = format!(
+        r#"<h3>Flaky jobs, last {WINDOW_DAYS} days</h3><p class="dim">A flip is a job that failed and then passed in a later attempt of the same run. {FLAKY_MIN} or more flips make a job flaky; fewer is watch. Failures with an infrastructure signature are infra re-runs, not flips.</p>"#
+    );
+    let mut jobs: Vec<&JobCount> = counts.jobs.iter().collect();
+    jobs.sort_by(|a, b| {
+        (b.flips >= FLAKY_MIN)
+            .cmp(&(a.flips >= FLAKY_MIN))
+            .then(b.flips.cmp(&a.flips))
+            .then((&a.repo, &a.workflow, &a.job).cmp(&(&b.repo, &b.workflow, &b.job)))
+    });
+    let rows: String = jobs
+        .iter()
+        .map(|c| {
+            let links: Vec<String> = c
+                .flip_runs
+                .iter()
+                .take(3)
+                .map(|r| {
+                    format!(
+                        r#"<a href="https://github.com/{}/{}/actions/runs/{r}" rel="noopener noreferrer" target="_blank">{r}</a>"#,
+                        esc(org),
+                        esc(&c.repo)
+                    )
+                })
+                .collect();
+            let report = match reported.get(&jkey(c)) {
+                Some(Reported { issue: Some(n), .. }) => format!(
+                    r#"<a href="https://github.com/{}/{}/issues/{n}" rel="noopener noreferrer" target="_blank">#{n}</a>"#,
+                    esc(org),
+                    esc(&c.repo)
+                ),
+                Some(r) if r.escalated_at.is_some() => "reported, escalated".into(),
+                Some(_) => "reported".into(),
+                None => String::new(),
+            };
+            let mark = if c.class() == "flaky" {
+                r#"<span class="mark red">flaky</span>"#
+            } else {
+                r#"<span class="mark">watch</span>"#
+            };
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{mark}</td><td>{} / {}</td><td>{:.0}%</td><td>{}</td><td>{}</td><td>{report}</td></tr>",
+                esc(&c.repo),
+                esc(&c.workflow),
+                esc(&c.job),
+                c.flips,
+                c.runs,
+                c.rate() * 100.0,
+                when(c.last),
+                links.join(" "),
+            )
+        })
+        .collect();
+    let body = if jobs.is_empty() {
+        r#"<p class="empty">No job flipped in the last 14 days.</p>"#.to_string()
+    } else {
+        format!(
+            r#"<table class="flaky"><thead><tr><th>Repository</th><th>Workflow</th><th>Job</th><th>Class</th><th>Flips / runs</th><th>Rate</th><th>Latest flip</th><th>Flipped runs</th><th>Report</th></tr></thead><tbody>{rows}</tbody></table>"#
+        )
+    };
+    let infra = if counts.infra.is_empty() {
+        String::new()
+    } else {
+        let parts: Vec<String> = counts
+            .infra
+            .iter()
+            .map(|(r, n)| format!("{} {n}", esc(r)))
+            .collect();
+        format!(r#"<p class="dim">Infra re-runs: {}.</p>"#, parts.join(", "))
+    };
+    format!(r#"<section class="panel" id="flaky-jobs">{head}{body}{infra}</section>"#)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,5 +725,54 @@ mod tests {
             NOW + 120,
         );
         assert!(inbox(&st, &owners, &mine, NOW + 3600).is_empty());
+    }
+
+    // rivet: verifies REQ-FLAKE-005
+    #[test]
+    fn the_flaky_table_lists_flaky_first_links_three_runs_and_escapes() {
+        let mut recs = vec![];
+        // watch: one flip in a job whose name is planted markup
+        recs.extend(flip("loom", "<script>x</script>", 9, NOW - D));
+        // flaky: 4 flips, only the 3 newest are linked
+        for (i, run) in [11u64, 12, 13, 14].iter().enumerate() {
+            recs.extend(flip("kiln", "test", *run, NOW - D - i as i64 * 600));
+        }
+        // an infra re-run in kiln
+        let mut infra = rec("kiln", "build", 20, 1, "failure", NOW - D);
+        infra.sig = Some("dns:resolver".into());
+        recs.push(infra);
+        recs.push(rec("kiln", "build", 20, 2, "success", NOW - D + 600));
+        let counts = count(&recs, NOW);
+        let reported: BTreeMap<String, Reported> = [(
+            "kiln/CI/test".to_string(),
+            Reported {
+                at: NOW - D,
+                flips: 3,
+                issue: Some(42),
+                ..Default::default()
+            },
+        )]
+        .into();
+        let html = table(&counts, &reported, "example-org");
+        let kiln = html.find("<td>kiln</td>").unwrap();
+        let loom = html.find("<td>loom</td>").unwrap();
+        assert!(kiln < loom, "flaky before watch: {html}");
+        assert!(html.contains(r#"<span class="mark red">flaky</span>"#));
+        assert!(html.contains(r#"<span class="mark">watch</span>"#));
+        assert!(html.contains("<td>4 / 4</td>"), "{html}");
+        for run in [14, 13, 12] {
+            assert!(
+                html.contains(&format!("actions/runs/{run}\"")),
+                "{run}: {html}"
+            );
+        }
+        assert!(!html.contains("actions/runs/11\""), "only 3 links: {html}");
+        assert!(html.contains("example-org/kiln/issues/42"));
+        assert!(html.contains("Infra re-runs: kiln 1."), "{html}");
+        assert!(!html.contains("<script>"), "escaped: {html}");
+        assert!(html.contains("&lt;script&gt;"));
+        let empty = table(&Counts::default(), &BTreeMap::new(), "example-org");
+        assert!(empty.contains("No job flipped"), "{empty}");
+        assert!(!empty.contains("<table"));
     }
 }

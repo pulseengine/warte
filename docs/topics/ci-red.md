@@ -38,7 +38,12 @@ An `agent_data` row of type `ci-red.v1` on the owning agent, read with
 ```
 
 - `kind` is `main` or `schedule`. One notice per red spell: a later failed run
-  of the same workflow does not repeat it; a later passing run ends the spell.
+  of the same workflow does not repeat it. Since v1.6.72 a run is judged by its
+  latest attempt, and the spell ends when a later run of the same workflow on
+  the default branch passes, whatever its event (push, workflow_dispatch,
+  schedule, another), or when the failing run's own re-run attempt passes. A
+  pull request run, a run on another branch, a cancelled run and a green run
+  older than the failure do not end it.
 - `errors` holds at most 10 lines of at most 300 characters: the failing jobs'
   check-run annotations at level `failure` (not the generic exit-code line),
   or, for a job without any, the log lines whose text right after the
@@ -143,6 +148,12 @@ more flips. A report unanswered for 7 days, and one for a repository without
 an agent, goes to the coordinator (at most daily). Infra re-runs go to the
 coordinator only, as one `flake-report.v1` row with `"kind": "infra"`, at most
 daily. `GET /api/ci-flaky` is signed-in only.
+
+Since v1.6.72 a signed-in person sees the same count as a **Flaky jobs** table
+under CI history: flaky jobs first, flips over runs, rate, latest flip, the 3
+newest flipped runs, and the filed issue when there is one. The table and
+`/api/ci-flaky` count from the ledger when shown, so they work without
+`[routing]`; reports to sessions still need `[routing]`.
 
 ## Kill criteria
 

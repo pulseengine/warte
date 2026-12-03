@@ -262,7 +262,7 @@ pub async fn ci_history_partial(
         ),
     };
     Html(format!(
-        r#"<div class="overview"><h2>CI history</h2>{trends}{belt}<p class="note">Fleet status as Markdown, for terminals and agents: <a href="api/status.md" target="_blank" rel="noopener">api/status.md</a> (one PR: <code>api/status.md?repo=spar&amp;pr=511</code>).</p></div>"#
+        r#"<div class="overview"><h2>CI history</h2>{trends}{belt}<div hx-get="api/dashboard/flaky-partial" hx-trigger="load" hx-swap="outerHTML"></div><p class="note">Fleet status as Markdown, for terminals and agents: <a href="api/status.md" target="_blank" rel="noopener">api/status.md</a> (one PR: <code>api/status.md?repo=spar&amp;pr=511</code>).</p></div>"#
     ))
     .into_response()
 }

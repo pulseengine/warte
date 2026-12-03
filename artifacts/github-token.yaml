@@ -289,7 +289,7 @@ artifacts:
     title: "A write grant can be limited to some of an agent's repositories"
     status: verified
     release: v1.6.66
-    description: "`warte agents repos grant <name> actions:write --repo owner/name` (repeatable) SHALL limit the grant to those repositories, each of which SHALL already be assigned to the agent; without --repo the grant SHALL cover all of them as before. A token SHALL carry a limited write permission only when every repository it reaches is in the list, and an every-repository token never; a request for it over a wider set SHALL be refused. Granting again SHALL replace the list, and the next sweep SHALL revoke a live token that carries the permission outside it. read-only SHALL refuse --repo. `repos show` SHALL print a limited grant with its repositories."
+    description: "`warte agents repos grant <name> actions:write --repo owner/name` (repeatable) SHALL limit the grant to those repositories, each of which SHALL already be assigned to the agent; without --repo the grant SHALL cover all of them as before. Since v1.6.72 no token carries actions:write (REQ-GHTOKEN-009): the list SHALL limit the repositories warte re-runs in for the agent, and the next sweep SHALL revoke a live token that still carries the permission. Granting again SHALL replace the list. read-only SHALL refuse --repo. `repos show` SHALL print a limited grant with its repositories."
     fields:
       category: security
       priority: must
@@ -303,10 +303,10 @@ artifacts:
 
   - id: TEST-GHTOKEN-005
     type: verification
-    title: A one-repository actions grant joins only a token over that repository
+    title: A one-repository actions grant is checked and shown, and joins no token
     status: verified
     release: v1.6.66
-    description: "tests/github_token.rs a_write_grant_limited_to_one_repo_joins_only_a_token_inside_it: --repo for a repository the agent lacks and --repo on read-only are refused; with actions:write on pulseengine/relay of three repositories, repos show prints the limit, the default token has no actions write, asking for it over relay and warte is 403, a token over relay alone carries it; narrowed to rivet, the sweep revokes the relay token and keeps the default one; a grant without --repo covers all again. Negative controls run on 2026-12-02, each failing the test: the mint ignoring the list, the sweep ignoring it."
+    description: "tests/github_token.rs a_write_grant_limited_to_one_repo_is_checked_and_shown: --repo for a repository the agent lacks and --repo on read-only are refused; with actions:write on pulseengine/relay of three repositories, repos show prints the limit, the default token has no actions write, and asking for it over relay alone is 403 (since v1.6.72, REQ-GHTOKEN-009). The re-runs the list allows are pinned by TEST-GHTOKEN-006. Negative controls run on 2026-12-02, each failing the earlier form of the test: the mint ignoring the list, the sweep ignoring it."
     links:
       - type: verifies
         target: REQ-GHTOKEN-008
@@ -314,3 +314,36 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-02T00:30:00Z
+
+  - id: REQ-GHTOKEN-009
+    type: requirement
+    title: "An agent with actions:write re-runs its own failed or cancelled run through warte, at most twice per run, and never holds the token"
+    status: implemented
+    release: v1.6.72
+    description: "Owner decision 2026-12-03: sessions may re-run failed or cancelled jobs on their own repositories; starting or cancelling a workflow, above all a manually started publish workflow, stays the owner's. No token warte hands out SHALL carry actions:write, and the sweep SHALL revoke a live one that does. `warte agent rerun --repo owner/name --run N` SHALL post to POST /api/agents/{name}/rerun (right github:token, bound to the token's agent). warte SHALL refuse, re-running nothing, unless the repository is assigned to the agent and inside its actions:write grant, agents re-ran the run fewer than 2 times (whichever agent asked; 429 with the reason), and GitHub reports the run completed with conclusion failure, cancelled or timed_out and an event other than workflow_dispatch or repository_dispatch (409 with the reason). warte SHALL mint an installation token with actions:write for that one repository, use it for one GET of the run and one POST to rerun-failed-jobs, and revoke it; the token SHALL never leave warte or reach the audit log. Each re-run SHALL be stored as a rerun.v1 row on the asking agent, logged in the token audit as rerun, and listed in My actions for 7 days. Re-runs SHALL be serialised so the cap holds. Known residual: a re-run of a failed run started by another event (push, schedule, a tag) starts its failed jobs again, including a failed publish job of a tag-push release."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-005
+      - type: refines
+        target: REQ-GHTOKEN-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T21:00:00Z
+
+  - id: TEST-GHTOKEN-006
+    type: verification
+    title: Re-runs go through warte, only for the agent's own failed or cancelled run, at most twice, and no token carries actions:write
+    status: implemented
+    release: v1.6.72
+    description: "tests/github_token.rs an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice, against a mock of GitHub: without the grant 403; with actions:write on pulseengine/warte, a failed push run is re-run with a token minted for warte alone with actions write and revoked afterwards; a cancelled scheduled run is re-run; a run started by hand, a passed run, a running run and an unknown run are refused (409, 409, 409, 404); a repository outside the grant and one not assigned are 403; another agent's token on the path is 403, no token 401, an unknown field 422; the third re-run of one run is 429, also for another agent; 3 rerun.v1 rows on the asking agent, 3 rerun lines in the audit and no token in it. only_a_finished_failed_or_cancelled_run_not_started_by_hand_is_re_run: 3 allowed and 7 refused cases. actions_write_never_joins_a_token_even_with_the_grant: with the grant, asking for actions write is 403 and the default token carries actions read."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-03T21:00:00Z

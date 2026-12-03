@@ -257,58 +257,118 @@ pub fn ci_facts(
         .collect()
 }
 
-/// Repository, workflow and kind (`main` or `schedule`).
-type WorkflowKey = (String, String, &'static str);
+/// One run's latest attempt, from its jobs.
+#[derive(Default)]
+struct RunSeen {
+    /// The kind of red spell the run can start: `main` (push or
+    /// workflow_dispatch on the default branch) or `schedule`.
+    kind: Option<&'static str>,
+    att: u32,
+    failed: bool,
+    passed: bool,
+    other: bool,
+    at: i64,
+}
 
-/// Workflows red now (REQ-BRIEF-007): per repository, workflow and kind, the
-/// latest finished run (newest run id) decides; it is red when any of its
-/// jobs failed or timed out. `main` counts push runs on the repository's
-/// default branch, `schedule` runs triggered by `schedule`. Records without a
+impl RunSeen {
+    /// Red when a job of the latest attempt failed or timed out.
+    fn red(&self) -> bool {
+        self.failed
+    }
+    /// Green when every job of the latest attempt passed or was skipped, and
+    /// one passed. A cancelled run is neither.
+    fn green(&self) -> bool {
+        !self.failed && !self.other && self.passed
+    }
+}
+
+/// Workflows red now (REQ-BRIEF-007, REQ-ROUTE-006). Per repository and
+/// workflow, a spell starts with a red run of a kind: `main` (push or
+/// workflow_dispatch on the repository's default branch) or `schedule`; the
+/// latest red or green run of that kind (newest run id) decides. A run is
+/// judged by its latest attempt: red when a job failed or timed out, green
+/// when every job passed or was skipped. The spell ends when a later run of
+/// the same workflow on the default branch is green, whatever its event, or
+/// when the failing run's own re-run attempt is green. Pull request runs and
+/// runs on other branches never end it. Push and dispatch records without a
 /// branch cannot be placed: their count is returned, never guessed as red.
 pub fn red_runs(
     recs: &[crate::hub::model::JobRecord],
     public: &BTreeSet<String>,
     default_branches: &BTreeMap<String, String>,
 ) -> (Vec<RedRun>, u32) {
-    // (repo, workflow, kind) -> run -> (failed, last finish)
-    let mut runs: BTreeMap<WorkflowKey, BTreeMap<u64, (bool, i64)>> = BTreeMap::new();
+    // (repo, workflow) -> run -> its latest attempt
+    let mut runs: BTreeMap<(String, String), BTreeMap<u64, RunSeen>> = BTreeMap::new();
     let mut unplaced = 0u32;
     for r in recs.iter().filter(|r| public.contains(&r.repo)) {
-        let kind = if r.ev == "schedule" {
-            "schedule"
-        } else if r.ev == "push" || r.ev == "workflow_dispatch" {
-            match (&r.br, default_branches.get(&r.repo)) {
-                (Some(b), Some(d)) if b == d => "main",
-                (Some(_), _) => continue,
-                (None, _) => {
-                    unplaced += 1;
-                    continue;
-                }
-            }
-        } else {
+        if r.ev.starts_with("pull_request") {
             continue;
+        }
+        let on_default = match (&r.br, default_branches.get(&r.repo)) {
+            (Some(b), Some(d)) => b == d,
+            _ => false,
         };
-        let e = runs
-            .entry((r.repo.clone(), r.wf.clone(), kind))
+        let (kind, ends) = if r.ev == "schedule" {
+            (Some("schedule"), true)
+        } else if r.ev == "push" || r.ev == "workflow_dispatch" {
+            if r.br.is_none() {
+                unplaced += 1;
+                continue;
+            }
+            (on_default.then_some("main"), on_default)
+        } else {
+            (None, on_default)
+        };
+        if !ends {
+            continue;
+        }
+        let s = runs
+            .entry((r.repo.clone(), r.wf.clone()))
             .or_default()
             .entry(r.run)
-            .or_insert((false, 0));
-        e.0 |= r.r == "failure" || r.r == "timed_out";
-        e.1 = e.1.max(r.e.unwrap_or(r.c));
+            .or_default();
+        if r.att > s.att {
+            *s = RunSeen {
+                att: r.att,
+                ..Default::default()
+            };
+        } else if r.att < s.att {
+            continue;
+        }
+        s.kind = s.kind.or(kind);
+        match r.r.as_str() {
+            "failure" | "timed_out" => s.failed = true,
+            "success" => s.passed = true,
+            "skipped" | "neutral" => {}
+            _ => s.other = true,
+        }
+        s.at = s.at.max(r.e.unwrap_or(r.c));
     }
-    let mut red: Vec<RedRun> = runs
-        .into_iter()
-        .filter_map(|((repo, workflow, kind), by_run)| {
-            let (run, (failed, at)) = by_run.into_iter().next_back()?;
-            failed.then(|| RedRun {
-                repo,
-                workflow,
+    let mut red: Vec<RedRun> = vec![];
+    for ((repo, workflow), by_run) in runs {
+        for kind in ["main", "schedule"] {
+            let Some((&run, s)) = by_run
+                .iter()
+                .rev()
+                .find(|(_, s)| s.kind == Some(kind) && (s.red() || s.green()))
+            else {
+                continue;
+            };
+            if !s.red() {
+                continue;
+            }
+            if by_run.range(run + 1..).any(|(_, l)| l.green()) {
+                continue;
+            }
+            red.push(RedRun {
+                repo: repo.clone(),
+                workflow: workflow.clone(),
                 kind: kind.into(),
                 run,
-                at,
-            })
-        })
-        .collect();
+                at: s.at,
+            });
+        }
+    }
     red.sort_by(|a, b| {
         (a.kind.as_str(), &a.repo, &a.workflow).cmp(&(b.kind.as_str(), &b.repo, &b.workflow))
     });

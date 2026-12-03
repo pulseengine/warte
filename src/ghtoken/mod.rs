@@ -29,7 +29,8 @@ pub const SWEEP_EVERY_S: u64 = 60;
 
 /// The permissions a token may carry, and the most each may be. `actions`
 /// write and `workflows` are never in the configured set: the operator grants
-/// `actions:write` per agent (see [`Grant`]); `workflows` is never granted.
+/// `actions:write` per agent (see [`Grant`]), which lets the agent ask warte
+/// for a re-run and never joins a token; `workflows` is never granted.
 const CEILING: [(&str, &str); 5] = [
     ("contents", "write"),
     ("pull_requests", "write"),
@@ -280,7 +281,8 @@ pub fn token_agent(token: &str) -> Option<String> {
 /// Nothing else can be granted per agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grant {
-    /// `actions: write`, to re-run jobs.
+    /// `actions: write` on warte's side: the agent may ask warte to re-run
+    /// a failed or cancelled run (REQ-GHTOKEN-009); its tokens never carry it.
     ActionsWrite,
     /// `read-only`: the agent's tokens carry `contents: read` and nothing
     /// else, whatever the configured set says (REQ-GHTOKEN-007; owner
@@ -290,6 +292,44 @@ pub enum Grant {
 
 /// Why `workflows:write` is refused: withdrawn by the owner on 2026-12-02
 /// (REQ-GHTOKEN-005). Workflow files change through the owner's own push.
+/// At most this many agent re-runs of one run (REQ-GHTOKEN-009): a flaky or
+/// broken job cannot loop; a further re-run is the owner's.
+pub const MAX_RERUNS_PER_RUN: usize = 2;
+
+/// What a re-run through warte did.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RerunDone {
+    /// The run's conclusion before the re-run.
+    pub conclusion: String,
+    /// The event that started the run.
+    pub event: String,
+}
+
+/// Whether an agent may re-run a run, from GitHub's answer (REQ-GHTOKEN-009):
+/// completed with failure, cancelled or timed_out, and not started by hand
+/// (`workflow_dispatch`) or from outside (`repository_dispatch`). Starting a
+/// run, above all a manually started publish run, stays the owner's.
+pub fn rerun_allowed(status: &str, conclusion: Option<&str>, event: &str) -> Result<(), String> {
+    if status != "completed" {
+        return Err(format!("the run is {status}, not completed"));
+    }
+    match conclusion {
+        Some("failure" | "cancelled" | "timed_out") => {}
+        Some(c) => {
+            return Err(format!(
+                "the run concluded {c}; only a failed, cancelled or timed-out run is re-run"
+            ))
+        }
+        None => return Err("the run has no conclusion".into()),
+    }
+    if matches!(event, "workflow_dispatch" | "repository_dispatch") {
+        return Err(format!(
+            "the run was started by {event}; only the owner re-runs a run started by hand"
+        ));
+    }
+    Ok(())
+}
+
 pub const WORKFLOWS_WITHDRAWN: &str = "workflows:write is withdrawn (owner decision 2026-12-02): workflow files change through the owner's push, never with an agent token; grantable are actions:write and read-only";
 
 /// What a read-only agent's tokens carry: contents and metadata, read.
@@ -701,6 +741,9 @@ pub struct Broker {
     audit: PathBuf,
     live: Mutex<HashMap<String, Vec<Live>>>,
     issued: Mutex<VecDeque<(String, i64)>>,
+    /// One re-run at a time, so the per-run cap is counted and kept
+    /// together (REQ-GHTOKEN-009).
+    pub rerun_lock: tokio::sync::Mutex<()>,
 }
 
 /// GitHub's answer to an installation token request (the fields read).
@@ -731,6 +774,7 @@ impl Broker {
             audit: dir.join("github-tokens.jsonl"),
             live: Mutex::new(HashMap::new()),
             issued: Mutex::new(VecDeque::new()),
+            rerun_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -839,16 +883,15 @@ impl Broker {
         }
         repos.sort();
 
-        let mut base = if assigned.read_only {
+        let base = if assigned.read_only {
             read_only_permissions()
         } else {
             self.cfg.permissions.clone()
         };
-        // a write grant limited to some repositories joins only a token
-        // whose repositories are all inside it (REQ-GHTOKEN-008)
-        if assigned.actions_write && within(&assigned.actions_repos, &repos) {
-            base.insert("actions".into(), "write".into());
-        }
+        // actions:write never leaves warte (REQ-GHTOKEN-009, owner
+        // 2026-12-03): the grant lets the agent ask warte for a re-run
+        // (`warte agent rerun`), and a token in its hands could also start,
+        // cancel or delete runs for an hour
         let perms = match req.permissions {
             None => base.clone(),
             Some(want) => {
@@ -983,6 +1026,154 @@ impl Broker {
         })
     }
 
+    /// Re-run the failed and cancelled jobs of `run` in `repo` for `agent`
+    /// (REQ-GHTOKEN-009): the agent has the repository and actions:write on
+    /// it, agents re-ran the run fewer than [`MAX_RERUNS_PER_RUN`] times
+    /// (`prior`), and GitHub says the run may be re-run ([`rerun_allowed`]).
+    /// warte mints an actions:write token for the one repository, uses it for
+    /// one GET and one POST, and revokes it; the token is never handed out.
+    pub async fn rerun(
+        &self,
+        agent: &str,
+        repo: &str,
+        run: u64,
+        prior: usize,
+        now: i64,
+    ) -> Result<RerunDone, Refused> {
+        let fail = |r| Err(self.refused(agent, r));
+        if !valid_repo(repo) || run == 0 {
+            return fail(refuse(400, "repo is owner/name and run is a run id"));
+        }
+        let assigned = match self.store.get(agent).await {
+            Ok(Some(a)) => a,
+            Ok(None) => return fail(refuse(403, "no repositories are assigned to this agent")),
+            Err(e) => {
+                tracing::warn!("rerun: {e}");
+                return fail(refuse(500, "database error"));
+            }
+        };
+        let repos = vec![repo.to_string()];
+        if !assigned.covers(repo) {
+            return fail(refuse(403, format!("{repo} is not assigned to this agent")));
+        }
+        if !(assigned.actions_write && within(&assigned.actions_repos, &repos)) {
+            return fail(refuse(
+                403,
+                format!("this agent may not re-run jobs in {repo}: the operator grants actions:write on it"),
+            ));
+        }
+        if prior >= MAX_RERUNS_PER_RUN {
+            return fail(refuse(
+                429,
+                format!("agents re-ran run {run} {prior} times, the most they may; a further re-run is the owner's"),
+            ));
+        }
+        let Some((owner, name)) = repo.split_once('/') else {
+            return fail(refuse(400, "repo is owner/name"));
+        };
+        let Some(installation) = self.cfg.installation_for(owner) else {
+            return fail(refuse(
+                403,
+                format!("{repo} is not under an account the App is installed on"),
+            ));
+        };
+        let jwt = match app_jwt(&self.key, self.cfg.app_id, now) {
+            Ok(j) => j,
+            Err(e) => return fail(refuse(500, e)),
+        };
+        let api = self.cfg.api_base.trim_end_matches('/').to_string();
+        let perms: BTreeMap<String, String> = [("actions".to_string(), "write".to_string())].into();
+        let resp = self
+            .http
+            .post(format!(
+                "{api}/app/installations/{installation}/access_tokens"
+            ))
+            .bearer_auth(&jwt)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({"repositories": [name], "permissions": perms}))
+            .send()
+            .await;
+        let got: GhToken = match resp {
+            Ok(r) if r.status().as_u16() == 201 => match r.json().await {
+                Ok(g) => g,
+                Err(_) => return fail(refuse(502, "GitHub's answer did not parse")),
+            },
+            Ok(r) => {
+                return fail(refuse(
+                    502,
+                    format!("GitHub answered {}", r.status().as_u16()),
+                ))
+            }
+            Err(_) => return fail(refuse(502, "GitHub could not be reached")),
+        };
+        if grants_more(&perms, &got.permissions) {
+            self.revoke(&got.token).await;
+            return fail(refuse(
+                502,
+                "GitHub granted more than actions:write; revoked",
+            ));
+        }
+        let done = self.rerun_with(&api, &got.token, repo, run).await;
+        self.revoke(&got.token).await;
+        match done {
+            Ok(d) => {
+                let why = format!("run {run}, {} by {}", d.conclusion, d.event);
+                self.log(agent, "rerun", &repos, &perms, None, Some(&why));
+                Ok(d)
+            }
+            Err(r) => fail(r),
+        }
+    }
+
+    async fn rerun_with(
+        &self,
+        api: &str,
+        token: &str,
+        repo: &str,
+        run: u64,
+    ) -> Result<RerunDone, Refused> {
+        let url = format!("{api}/repos/{repo}/actions/runs/{run}");
+        let r = self
+            .http
+            .get(&url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|_| refuse(502, "GitHub could not be reached"))?;
+        match r.status().as_u16() {
+            200 => {}
+            404 => return Err(refuse(404, format!("no run {run} in {repo}"))),
+            s => return Err(refuse(502, format!("GitHub answered {s} for the run"))),
+        }
+        let v: serde_json::Value = r
+            .json()
+            .await
+            .map_err(|_| refuse(502, "GitHub's run did not parse"))?;
+        let status = v["status"].as_str().unwrap_or("");
+        let conclusion = v["conclusion"].as_str();
+        let event = v["event"].as_str().unwrap_or("");
+        rerun_allowed(status, conclusion, event).map_err(|e| refuse(409, e))?;
+        let r = self
+            .http
+            .post(format!("{url}/rerun-failed-jobs"))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|_| refuse(502, "GitHub could not be reached"))?;
+        match r.status().as_u16() {
+            201 => Ok(RerunDone {
+                conclusion: conclusion.unwrap_or_default().to_string(),
+                event: event.to_string(),
+            }),
+            s => Err(refuse(502, format!("GitHub answered {s} to the re-run"))),
+        }
+    }
+
     async fn revoke(&self, token: &str) -> bool {
         let url = format!(
             "{}/installation/token",
@@ -1042,9 +1233,7 @@ impl Broker {
                             || x.permissions
                                 .iter()
                                 .all(|(k, v)| v == "read" && (k == "contents" || k == "metadata")))
-                            && ((a.actions_write && within(&a.actions_repos, &x.repos))
-                                || x.permissions.get("actions").map(String::as_str)
-                                    != Some("write"))
+                            && x.permissions.get("actions").map(String::as_str) != Some("write")
                             && !x.permissions.contains_key("workflows")
                     });
                 if still {
@@ -1336,6 +1525,9 @@ pub mod cli {
             } => return crate::routing::client::inbox(conn, kinds, &format).await,
             AgentClientCommands::Action { action } => {
                 return crate::owneractions::client::run(action).await
+            }
+            AgentClientCommands::Rerun { repo, run, conn } => {
+                return crate::rerun::client(conn, repo, run).await
             }
             AgentClientCommands::Ack {
                 id,

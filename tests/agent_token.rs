@@ -246,7 +246,7 @@ const ALL_RIGHTS: [&str; 14] = [
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 17] = [
+const ROUTES: [(&str, &str); 18] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -262,6 +262,7 @@ const ROUTES: [(&str, &str); 17] = [
     ("/api/agents/{id}/inbox/ack", "agents:data"),
     ("/api/agents/{id}/owner-actions", "agents:data"),
     ("/api/agents/{id}/owner-actions/list", "agents:data"),
+    ("/api/agents/{id}/rerun", "github:token"),
     ("/api/reports/seam-check", "reports:write:seam-check"),
     ("/api/alerts/triage/verdict", "alerts:triage"),
 ];
@@ -286,6 +287,8 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
         serde_json::json!({"schema_version": 1, "action": "rerun", "repo": "example-org/tool",
                            "machine": "any", "command": "gh run rerun 9", "why": "red",
                            "done_when": "manual"})
+    } else if path.ends_with("/rerun") {
+        serde_json::json!({"repo": "example-org/tool", "run": 9})
     } else if path.ends_with("/data") {
         serde_json::json!({"data_type": "notice", "content": "x"})
     } else if path.ends_with("/grant") {
@@ -337,6 +340,7 @@ async fn every_route_accepts_a_token_with_its_right() {
         // triage among them): only "not refused".
         if !path.ends_with("/costs")
             && !path.ends_with("/github-token")
+            && !path.ends_with("/rerun")
             && !path.ends_with("/inbox/ack")
             && !path.ends_with("/skill-usage")
             && !path.ends_with("/briefing")
