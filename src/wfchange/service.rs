@@ -383,7 +383,7 @@ impl Service {
     }
 
     /// One pass: revoke tokens past their deadline, alarm on claims whose
-    /// revocation is unconfirmed after a restart, alarm on a push claim that
+    /// revocation cannot be confirmed, alarm on a push claim that
     /// never pushed, then reconcile the App's pushes against approvals, and
     /// advance pushed items toward the merge.
     pub async fn sweep(&self, now: i64) {
@@ -408,7 +408,7 @@ impl Service {
                 self.store
                     .alarm(
                         "workflow push token revocation unconfirmed",
-                        &format!("item {item} {step}, live until its hour ends"),
+                        &format!("item {item} {step}"),
                         now,
                     )
                     .await;

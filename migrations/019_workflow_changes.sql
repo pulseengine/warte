@@ -43,7 +43,7 @@ CREATE TABLE wf_credentials (
 );
 
 -- One row per token warte minted for the second App. The token is never
--- stored: after a restart warte cannot revoke it, only raise the alarm.
+-- stored; a revocation nobody confirmed raises a critical finding.
 CREATE TABLE wf_claims (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     item INTEGER NOT NULL,

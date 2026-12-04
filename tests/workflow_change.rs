@@ -1212,7 +1212,7 @@ mod flow {
 
     // rivet: verifies REQ-WFPUSH-001
     #[tokio::test]
-    async fn a_restart_cannot_revoke_a_token_it_no_longer_holds_so_it_raises_the_alarm() {
+    async fn a_revocation_that_cannot_be_confirmed_raises_a_critical_finding() {
         let t = start().await;
         let now = warte::hub::now();
         let id = t
@@ -1234,7 +1234,7 @@ mod flow {
             )
             .await
             .unwrap();
-        // A claim recorded before the restart; this process never held its token.
+        // A claim whose token this process does not hold.
         assert!(t.svc.store.claim(id, "push", now - 60).await);
         assert!(!t.svc.store.claim(id, "push", now).await, "single use");
         t.svc.sweep(now).await;

@@ -80,9 +80,7 @@ owner's GitHub review and every required check passed on that commit
 These are critical security findings, which reach the owner at any hour:
 - the App changed a repository in a way no approval accounts for;
 - a claimed change was not pushed within 20 minutes;
-- a token revocation stayed unconfirmed. After a restart warte no longer
-  holds the token and cannot revoke it, so the token lives until its hour
-  ends.
+- a token revocation that cannot be confirmed;
 - a helper log does not extend warte's anchor;
 - a stored bundle changed after approval.
 

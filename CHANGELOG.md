@@ -12,7 +12,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
   - **The owner approves at `/workflow-changes`.** My actions lists it at P2. The approval takes a WebAuthn touch on a credential in the configuration, bound to the commit and the bundle's digest. warte never enrols a credential itself.
   - **`warte push-helper` pushes it.** The helper runs under its own user with only `push:claim`. It claims each approved change once and gets a one-repository token of a second App. It checks the bundle, pushes exactly that commit to a new `agent-wf/<id>` branch and revokes the token. Its report's log must extend warte's hash anchor. warte revokes its own copy of the token after 10 minutes at the latest.
   - **warte merges it.** It opens the pull request and merges it, or queues it, pinned to the approved commit. It waits for the owner's GitHub review of that commit and for every required check to complete with success; a skipped job is not a pass. A moved head, a branch behind its base, a red check or requested changes send the change back to the agent.
-  - **Alarms are critical security findings.** They are raised when the App changes something no approval accounts for, a claim is not pushed within 20 minutes, a revocation stays unconfirmed (after a restart warte no longer holds the token), a log does not chain, or a stored bundle changed.
+  - **Alarms are critical security findings.** They are raised when the App changes something no approval accounts for, a claim is not pushed within 20 minutes, a revocation cannot be confirmed, a log does not chain, or a stored bundle changed.
   - Private repositories are refused. warte refuses to start with `[workflow_push]` on the broker App or its key.
 
 ## v1.6.73 — 2026-12-03
