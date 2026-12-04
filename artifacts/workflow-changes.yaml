@@ -1,0 +1,69 @@
+artifacts:
+
+  - id: REQ-WFPUSH-001
+    type: requirement
+    title: "An agent's workflow change reaches GitHub only as the exact commit the owner approved in warte, pushed by a separate helper, and no agent ever holds a token that can write workflow files"
+    status: draft
+    release: v1.6.74
+    description: "Owner decision 2026-12-03 (design b, approve in warte). An agent SHALL submit a signed commit that changes workflow files as a git bundle; warte SHALL compute the diff and the trust delta itself, show them to the owner, and accept an approval bound to that commit's SHA and the bundle's digest. A separate helper SHALL claim each approved commit once, receive a one-repository token of a second GitHub App (contents, workflows and pull requests write), push exactly that commit to a new branch, and revoke the token; warte SHALL revoke it too, 10 minutes after minting at the latest. warte SHALL then open the pull request and merge it only under REQ-WFPUSH-004. No token warte hands to an agent SHALL carry workflows write. Private repositories SHALL be refused."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: REQ-WFPUSH-002
+    type: requirement
+    title: "warte computes the trust delta of a workflow change from the files, red flags first"
+    status: draft
+    release: v1.6.74
+    description: "From the old and new content of every changed file, warte SHALL flag, red first: added privileged triggers (pull_request_target, workflow_run), removed triggers and changed path, branch or type filters, write permissions added or a permissions block dropped, self-hosted runners, actions not pinned to a commit SHA, new secrets read, event data expanded into the file, fetched scripts run, and jobs whose condition, name or continue-on-error changed or that were removed (each of which can turn a required check green without the work passing). Files outside .github SHALL be flagged amber. Nothing the agent wrote about its change SHALL be used."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WFPUSH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: REQ-WFPUSH-003
+    type: requirement
+    title: "The owner approves with a WebAuthn credential warte did not enrol, bound to a challenge warte issued"
+    status: draft
+    release: v1.6.74
+    description: "warte SHALL accept an approval only as a WebAuthn assertion (ES256) from a credential listed in its configuration, over a single-use challenge bound to the item's SHA and bundle digest, with the configured origin and relying party, user presence and user verification set, and a counter that moved forward when the authenticator keeps one. warte SHALL NOT add credentials through its API: the enrol page only shows the public key to add to the configuration. The configuration is meant to list the owner's phone passkey or a security key, not the platform authenticator of a machine that runs agent sessions."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WFPUSH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: REQ-WFPUSH-004
+    type: requirement
+    title: "warte merges an approved workflow change only on the approved head, with every required check run to success and the owner's GitHub review"
+    status: draft
+    release: v1.6.74
+    description: "warte SHALL merge (or add to the merge queue where the repository has one), pinned to the approved SHA, only when the pull request is open, its head is the approved SHA, it is not behind its base, the default branch requires at least one check, every required check has reported from its expected App and completed with conclusion success (a job skipped by its condition is not a pass), no check on the head failed, none is running, and the owner's newest GitHub review is an approval of that SHA. A moved head, a branch behind its base, a red check or requested changes SHALL return the item to the agent with the reason. The second App SHALL have no bypass on the default branch."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WFPUSH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
