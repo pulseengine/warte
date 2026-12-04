@@ -30,13 +30,19 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
 /// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 6] = [
+pub const LOGIN_WRITES: [(&str, &str); 10] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
     ("POST", "/api/security/accept"),
     ("POST", "/api/requeue/clear"),
     ("POST", "/api/alerts/owner-verdict"),
     ("POST", "/api/owner-actions/done"),
+    // the owner's approval of a workflow change (REQ-WFPUSH-003); approve
+    // also needs a WebAuthn assertion from a configured credential
+    ("POST", "/api/workflow-changes/challenge"),
+    ("POST", "/api/workflow-changes/approve"),
+    ("POST", "/api/workflow-changes/refuse"),
+    ("POST", "/api/workflow-changes/enrol"),
 ];
 
 pub const PROBE_OPEN_PATHS: [&str; 5] = [
@@ -318,7 +324,7 @@ pub struct RouteRule {
 /// valid token, so a route added without a row is closed, not open; the
 /// test `every_mutating_route_in_the_router_has_a_right` also fails.
 /// The probe routes (`PROBE_OPEN_PATHS`) authenticate themselves and are not here.
-pub const MUTATING_ROUTES: [RouteRule; 18] = [
+pub const MUTATING_ROUTES: [RouteRule; 23] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/register",
@@ -418,6 +424,39 @@ pub const MUTATING_ROUTES: [RouteRule; 18] = [
         right: RIGHT_GITHUB_TOKEN,
         binding: Binding::TokenAgent,
     },
+    // a session submits a workflow change and reads its own (REQ-WFPUSH-001)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/workflow-changes",
+        right: RIGHT_GITHUB_TOKEN,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/workflow-changes/list",
+        right: RIGHT_GITHUB_TOKEN,
+        binding: Binding::TokenAgent,
+    },
+    // the push helper claims an approved change, fetches it and reports
+    // (REQ-WFPUSH-001); the handler also requires the configured helper agent
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/workflow-push/claim",
+        right: RIGHT_PUSH_CLAIM,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/workflow-push/bundle",
+        right: RIGHT_PUSH_CLAIM,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/workflow-push/report",
+        right: RIGHT_PUSH_CLAIM,
+        binding: Binding::TokenAgent,
+    },
     // a producer posting its report (REQ-REPORTS-001, seam pulseengine-warte/reports)
     RouteRule {
         method: "POST",
@@ -438,6 +477,11 @@ pub const MUTATING_ROUTES: [RouteRule; 18] = [
 /// scoped to the agent's operator-assigned repositories (REQ-GHTOKEN-001).
 /// Never a default right.
 pub const RIGHT_GITHUB_TOKEN: &str = "github:token";
+
+/// The push helper's right to claim approved workflow changes
+/// (REQ-WFPUSH-001). Never a default right; only `[workflow_push]
+/// helper_agent` may use it.
+pub const RIGHT_PUSH_CLAIM: &str = "push:claim";
 
 /// Is `right` one a token can carry: a route's right or `agents:any`?
 pub fn is_known_right(right: &str) -> bool {

@@ -24,6 +24,42 @@ pub fn build_routes() -> Router<AppState> {
         .route("/agents/{id}/owner-actions", post(api_agent_owner_action))
         .route("/agents/{id}/rerun", post(api_agent_rerun))
         .route(
+            "/agents/{id}/workflow-changes",
+            post(crate::wfchange::routes::submit),
+        )
+        .route(
+            "/agents/{id}/workflow-changes/list",
+            post(crate::wfchange::routes::list),
+        )
+        .route(
+            "/agents/{id}/workflow-push/claim",
+            post(crate::wfchange::routes::claim),
+        )
+        .route(
+            "/agents/{id}/workflow-push/bundle",
+            post(crate::wfchange::routes::bundle),
+        )
+        .route(
+            "/agents/{id}/workflow-push/report",
+            post(crate::wfchange::routes::report),
+        )
+        .route(
+            "/workflow-changes/challenge",
+            post(crate::wfchange::routes::challenge),
+        )
+        .route(
+            "/workflow-changes/approve",
+            post(crate::wfchange::routes::approve),
+        )
+        .route(
+            "/workflow-changes/refuse",
+            post(crate::wfchange::routes::refuse),
+        )
+        .route(
+            "/workflow-changes/enrol",
+            post(crate::wfchange::routes::enrol),
+        )
+        .route(
             "/agents/{id}/owner-actions/list",
             post(api_agent_owner_actions),
         )
@@ -1838,7 +1874,7 @@ async fn api_attention_get(
 }
 
 /// Is the request's Origin this server (same scheme-less authority as Host)?
-fn same_origin(h: &axum::http::HeaderMap) -> bool {
+pub(crate) fn same_origin(h: &axum::http::HeaderMap) -> bool {
     let get = |k: axum::http::header::HeaderName| h.get(k).and_then(|v| v.to_str().ok());
     let (Some(origin), Some(host)) = (
         get(axum::http::header::ORIGIN),

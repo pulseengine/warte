@@ -26,6 +26,8 @@ pub struct AppState {
     pub outside: Option<crate::outside::Shared>,
     /// Red-run routing state (REQ-ROUTE-001), when `[routing]` is configured.
     pub routing: Option<crate::routing::Shared>,
+    /// Workflow changes approved in warte (REQ-WFPUSH-001).
+    pub workflow_push: Option<Arc<crate::wfchange::service::Service>>,
     pub realtime: Arc<crate::realtime::EventBroadcaster>,
     pub status: Arc<crate::status::StatusClient>,
     /// The ground station, when `[hub]` is configured.
@@ -91,6 +93,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me", axum::routing::get(crate::login::me_route))
         // the night glance, one phone-sized page (REQ-GLANCE-001)
         .route("/glance", axum::routing::get(api::glance_page))
+        // workflow changes approved in warte (REQ-WFPUSH-001)
+        .route(
+            "/workflow-changes",
+            axum::routing::get(crate::wfchange::routes::page),
+        )
+        .route(
+            "/workflow-changes/enrol",
+            axum::routing::get(crate::wfchange::routes::enrol_page),
+        )
         .route("/ci", axum::routing::any(ci_gone))
         .route("/ci/", axum::routing::any(ci_gone))
         .route("/ci/{*rest}", axum::routing::any(ci_gone))
@@ -295,6 +306,25 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         None => None,
     };
 
+    let workflow_push = match &config.workflow_push {
+        Some(w) => {
+            let dir = config
+                .db_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."))
+                .join("workflow-push-scratch");
+            let s = Arc::new(crate::wfchange::service::Service::new(
+                w.clone(),
+                crate::wfchange::store::Store::new(db.pool().clone()),
+                dir,
+            ));
+            crate::wfchange::service::spawn(s.clone());
+            Some(s)
+        }
+        None => None,
+    };
+
     let github_tokens = match &config.github_app {
         Some(g) => {
             let dir = config
@@ -366,6 +396,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         }
     }
     crate::owneractions::check_config(&config).map_err(anyhow::Error::msg)?;
+    crate::wfchange::config::check_config(&config).map_err(anyhow::Error::msg)?;
 
     let expiry = {
         let cfg = config.expiry.clone().unwrap_or_default();
@@ -457,6 +488,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             _ => None,
         },
         github_tokens,
+        workflow_push,
         canaries,
         expiry,
         ci_health: Default::default(),

@@ -228,7 +228,7 @@ fn cli_prints_only_the_token_on_stdout() {
 // ── REQ-API-004: rights and agent binding on the mutating routes ─────────
 
 /// Every right a route can require, plus the agent-binding override.
-const ALL_RIGHTS: [&str; 14] = [
+const ALL_RIGHTS: [&str; 15] = [
     "agents:register",
     "agents:heartbeat",
     "agents:data",
@@ -242,11 +242,12 @@ const ALL_RIGHTS: [&str; 14] = [
     "github:token",
     "reports:write:seam-check",
     "alerts:triage",
+    "push:claim",
     "agents:any",
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 18] = [
+const ROUTES: [(&str, &str); 23] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -263,6 +264,11 @@ const ROUTES: [(&str, &str); 18] = [
     ("/api/agents/{id}/owner-actions", "agents:data"),
     ("/api/agents/{id}/owner-actions/list", "agents:data"),
     ("/api/agents/{id}/rerun", "github:token"),
+    ("/api/agents/{id}/workflow-changes", "github:token"),
+    ("/api/agents/{id}/workflow-changes/list", "github:token"),
+    ("/api/agents/{id}/workflow-push/claim", "push:claim"),
+    ("/api/agents/{id}/workflow-push/bundle", "push:claim"),
+    ("/api/agents/{id}/workflow-push/report", "push:claim"),
     ("/api/reports/seam-check", "reports:write:seam-check"),
     ("/api/alerts/triage/verdict", "alerts:triage"),
 ];
@@ -341,6 +347,7 @@ async fn every_route_accepts_a_token_with_its_right() {
         if !path.ends_with("/costs")
             && !path.ends_with("/github-token")
             && !path.ends_with("/rerun")
+            && !path.contains("/workflow-")
             && !path.ends_with("/inbox/ack")
             && !path.ends_with("/skill-usage")
             && !path.ends_with("/briefing")

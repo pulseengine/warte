@@ -543,3 +543,663 @@ mod merging {
         assert!(returned(verdict(SHA, OWNER, &p), "CHANGES_REQUESTED"));
     }
 }
+
+mod bundles {
+    use std::path::Path;
+    use std::process::Command;
+    use warte::wfchange::git::{delta_of, Base, Scratch};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", dir)
+            .env("GIT_AUTHOR_NAME", "example-agent")
+            .env("GIT_AUTHOR_EMAIL", "agent@example.org")
+            .env("GIT_COMMITTER_NAME", "example-agent")
+            .env("GIT_COMMITTER_EMAIL", "agent@example.org")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn keygen(dir: &Path, name: &str) -> (String, String) {
+        let k = dir.join(name);
+        let o = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+            .arg(&k)
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        let public = std::fs::read_to_string(k.with_extension("pub")).unwrap();
+        (k.display().to_string(), public.trim().to_string())
+    }
+
+    const CI: &str = "on: [push]\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n";
+
+    // rivet: verifies REQ-WFPUSH-001
+    #[test]
+    fn warte_reads_a_bundle_only_as_one_signed_commit_on_the_base_and_computes_the_delta_itself() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        std::fs::create_dir_all(src.join(".github/workflows")).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join(".github/workflows/ci.yml"), CI).unwrap();
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "base"]);
+        let base = git(&src, &["rev-parse", "HEAD"]);
+        let (key, public) = keygen(t.path(), "agent");
+        let (other, _) = keygen(t.path(), "other");
+        let signers = t.path().join("allowed_signers");
+        std::fs::write(&signers, format!("agent@example.org {public}\n")).unwrap();
+
+        let commit = |msg: &str, sign_with: Option<&str>, body: &str| -> Vec<u8> {
+            git(&src, &["checkout", "-q", "-B", "wf", &base]);
+            std::fs::write(src.join(".github/workflows/ci.yml"), body).unwrap();
+            git(&src, &["add", "-A"]);
+            match sign_with {
+                Some(k) => {
+                    let sk = format!("user.signingkey={k}");
+                    git(
+                        &src,
+                        &[
+                            "-c",
+                            "gpg.format=ssh",
+                            "-c",
+                            &sk,
+                            "commit",
+                            "-q",
+                            "-S",
+                            "-m",
+                            msg,
+                        ],
+                    );
+                }
+                None => {
+                    git(&src, &["commit", "-q", "-m", msg]);
+                }
+            }
+            let b = t.path().join(format!("{msg}.bundle"));
+            git(
+                &src,
+                &[
+                    "bundle",
+                    "create",
+                    "-q",
+                    b.to_str().unwrap(),
+                    &format!("{base}..wf"),
+                ],
+            );
+            std::fs::read(b).unwrap()
+        };
+        let scratch = |n: &str| Scratch::new(&t.path().join(format!("scratch-{n}"))).unwrap();
+        let widened = CI.replace("on: [push]", "on: [push]\npermissions: write-all");
+
+        // A signed commit: analysed, with warte's own delta.
+        let ok = commit("ok", Some(&key), &widened);
+        let a = scratch("ok")
+            .analyse(Base::LocalForTests(&src), &base, &ok, &signers)
+            .unwrap();
+        assert_eq!(a.head_sha, git(&src, &["rev-parse", "wf"]));
+        assert_eq!(a.files.len(), 1);
+        assert!(a.workflow_lines >= 1);
+        assert!(a.diff.contains("write-all"));
+        assert!(delta_of(&a)
+            .iter()
+            .any(|f| f.what.contains("grants all write")));
+
+        // Unsigned, or signed by a key not in the list.
+        let unsigned = commit("unsigned", None, &widened);
+        let e = scratch("u")
+            .analyse(Base::LocalForTests(&src), &base, &unsigned, &signers)
+            .unwrap_err();
+        assert!(e.contains("not signed by an allowed signer"), "{e}");
+        let stranger = commit("stranger", Some(&other), &widened);
+        let e = scratch("s")
+            .analyse(Base::LocalForTests(&src), &base, &stranger, &signers)
+            .unwrap_err();
+        assert!(e.contains("not signed by an allowed signer"), "{e}");
+
+        // Two commits, or a bundle on another base.
+        git(&src, &["checkout", "-q", "-B", "wf", &base]);
+        std::fs::write(src.join("a"), "1").unwrap();
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "one"]);
+        std::fs::write(src.join("a"), "2").unwrap();
+        git(&src, &["add", "-A"]);
+        let sk = format!("user.signingkey={key}");
+        git(
+            &src,
+            &[
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                &sk,
+                "commit",
+                "-q",
+                "-S",
+                "-m",
+                "two",
+            ],
+        );
+        let b = t.path().join("two.bundle");
+        git(
+            &src,
+            &[
+                "bundle",
+                "create",
+                "-q",
+                b.to_str().unwrap(),
+                &format!("{base}..wf"),
+            ],
+        );
+        let e = scratch("2")
+            .analyse(
+                Base::LocalForTests(&src),
+                &base,
+                &std::fs::read(&b).unwrap(),
+                &signers,
+            )
+            .unwrap_err();
+        assert!(e.contains("one commit on top of the base"), "{e}");
+        let first = git(&src, &["rev-parse", "wf~1"]);
+        let e = scratch("b")
+            .analyse(Base::LocalForTests(&src), &first, &ok, &signers)
+            .unwrap_err();
+        assert!(
+            e.contains("does not apply") || e.contains("one commit"),
+            "{e}"
+        );
+
+        // Not a bundle, a short base, an http base.
+        assert!(scratch("x")
+            .analyse(Base::LocalForTests(&src), &base, b"junk", &signers)
+            .is_err());
+        assert!(scratch("y")
+            .analyse(Base::LocalForTests(&src), "abc", &ok, &signers)
+            .is_err());
+        assert!(scratch("z")
+            .analyse(
+                Base::Https("http://example.org/r.git"),
+                &base,
+                &ok,
+                &signers
+            )
+            .is_err());
+    }
+}
+
+mod flow {
+    use axum::{
+        extract::{Path, State},
+        http::{HeaderMap, StatusCode},
+        response::{IntoResponse, Response},
+        routing::{delete, get, post},
+        Json, Router,
+    };
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use ciborium::value::Value as Cbor;
+    use ring::rand::SystemRandom;
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::sync::{Arc, Mutex};
+    use warte::wfchange::routes::{approve_inner, Approve};
+    use warte::wfchange::store::{self, chain, NewItem};
+    use warte::wfchange::webauthn::b64;
+
+    const PK8: &[u8] = include_bytes!("fixtures/oidc-test-rsa.pk8");
+    const BASE: &str = "1111111111111111111111111111111111111111";
+    const HEAD: &str = "2222222222222222222222222222222222222222";
+    const RP: &str = "warte.example";
+    const ORIGIN: &str = "https://warte.example";
+
+    #[derive(Default)]
+    struct Gh {
+        asked: Vec<Value>,
+        revoked: Vec<String>,
+        minted: u32,
+    }
+
+    #[derive(Clone)]
+    struct Mock(Arc<Mutex<Gh>>);
+
+    async fn access_tokens(State(m): State<Mock>, Json(body): Json<Value>) -> Response {
+        let mut g = m.0.lock().unwrap();
+        g.minted += 1;
+        g.asked.push(body.clone());
+        (
+            StatusCode::CREATED,
+            Json(
+                json!({"token": format!("ghs_wf{}", g.minted), "permissions": body["permissions"]}),
+            ),
+        )
+            .into_response()
+    }
+
+    async fn revoke(State(m): State<Mock>, h: HeaderMap) -> Response {
+        let t = h["authorization"]
+            .to_str()
+            .unwrap()
+            .trim_start_matches("Bearer ")
+            .to_string();
+        m.0.lock().unwrap().revoked.push(t);
+        StatusCode::NO_CONTENT.into_response()
+    }
+
+    async fn repo(Path((_o, n)): Path<(String, String)>) -> Response {
+        Json(json!({"private": n == "secret", "default_branch": "main"})).into_response()
+    }
+
+    async fn head_ref() -> Response {
+        Json(json!({"object": {"sha": BASE}})).into_response()
+    }
+
+    struct T {
+        base: String,
+        dir: tempfile::TempDir,
+        config: warte::Config,
+        gh: Arc<Mutex<Gh>>,
+        svc: Arc<warte::wfchange::service::Service>,
+        key: EcdsaKeyPair,
+        cred: String,
+    }
+
+    fn approver() -> (EcdsaKeyPair, String, String) {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let p = kp.public_key().as_ref().to_vec();
+        let cose = Cbor::Map(vec![
+            (Cbor::Integer(1.into()), Cbor::Integer(2.into())),
+            (Cbor::Integer(3.into()), Cbor::Integer((-7).into())),
+            (Cbor::Integer((-1).into()), Cbor::Integer(1.into())),
+            (Cbor::Integer((-2).into()), Cbor::Bytes(p[1..33].to_vec())),
+            (Cbor::Integer((-3).into()), Cbor::Bytes(p[33..65].to_vec())),
+        ]);
+        let mut out = Vec::new();
+        ciborium::into_writer(&cose, &mut out).unwrap();
+        (kp, b64(b"phone-1"), b64(&out))
+    }
+
+    async fn start() -> T {
+        let gh = Arc::new(Mutex::new(Gh::default()));
+        let mock = Router::new()
+            .route(
+                "/app/installations/{inst}/access_tokens",
+                post(access_tokens),
+            )
+            .route("/installation/token", delete(revoke))
+            .route("/repos/{o}/{n}", get(repo))
+            .route("/repos/{o}/{n}/git/ref/heads/main", get(head_ref))
+            .route("/repos/{o}/{n}/events", get(|| async { Json(json!([])) }))
+            .with_state(Mock(gh.clone()));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("push-app.pem");
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            STANDARD.encode(PK8)
+        );
+        std::fs::write(&key, pem).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let signers = dir.path().join("allowed_signers");
+        std::fs::write(&signers, "").unwrap();
+        let (kp, cred, public) = approver();
+        let w: warte::wfchange::config::WorkflowPushConfig = toml::from_str(&format!(
+            "app_id = 99\napp_slug = \"example-push\"\nkey_path = {key:?}\napi_base = {api:?}\nowner_login = \"example-user\"\nhelper_agent = \"push-helper\"\nrp_id = \"{RP}\"\norigin = \"{ORIGIN}\"\nallowed_signers = {signers:?}\n[[workflow_push.installation]]\naccount = \"example-org\"\ninstallation_id = 5\n[[workflow_push.approver]]\nid = \"{cred}\"\npublic_key = \"{public}\"\nlabel = \"phone passkey\"\n",
+            key = key.display().to_string(),
+            signers = signers.display().to_string(),
+        )
+        .replace("[[workflow_push.", "[["))
+        .unwrap();
+        w.check().unwrap();
+        let config = warte::Config {
+            db_path: dir.path().join("state.db"),
+            ca_cert_path: dir.path().join("ca.pem"),
+            ca_key_path: dir.path().join("ca-key.pem"),
+            workflow_push: Some(w),
+            ..Default::default()
+        };
+        let db = warte::db::Database::connect(&config.db_path).await.unwrap();
+        for id in ["agent-1", "push-helper"] {
+            sqlx::query(
+                "INSERT OR IGNORE INTO agents (id, name, identity_type, public_key, access_rights, \
+                 health_status, instance_id, created_at, updated_at) \
+                 VALUES (?, ?, 'token', x'6b', '[]', 'unknown', 'test', 'now', 'now')",
+            )
+            .bind(format!("row-{id}"))
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        warte::ghtoken::Store::new(db.pool().clone())
+            .set_repos(
+                "agent-1",
+                &["example-org/tool".into(), "example-org/secret".into()],
+                &["example-org".into()],
+            )
+            .await
+            .unwrap();
+        let state = warte::server::build_state(config.clone(), db).unwrap();
+        let svc = state.workflow_push.clone().expect("service built");
+        let app = warte::server::build_router(state);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        T {
+            base,
+            dir,
+            config,
+            gh,
+            svc,
+            key: kp,
+            cred,
+        }
+    }
+
+    fn tok(t: &T, agent: &str, rights: &[&str]) -> String {
+        let extra: Vec<String> = rights.iter().map(|s| s.to_string()).collect();
+        warte::auth::mint_agent_token_with(&t.config, agent, 1, &extra).unwrap()
+    }
+
+    async fn send(t: &T, path: &str, bearer: &str, body: reqwest::Body) -> reqwest::Response {
+        reqwest::Client::new()
+            .post(format!("{}{path}", t.base))
+            .bearer_auth(bearer)
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    fn assertion(t: &T, challenge: &[u8], count: u32) -> (String, String, String) {
+        let cd = json!({"type": "webauthn.get", "challenge": b64(challenge), "origin": ORIGIN})
+            .to_string();
+        let mut ad = Sha256::digest(RP.as_bytes()).to_vec();
+        ad.push(0x05);
+        ad.extend(count.to_be_bytes());
+        let mut m = ad.clone();
+        m.extend(Sha256::digest(cd.as_bytes()));
+        let sig = t.key.sign(&SystemRandom::new(), &m).unwrap();
+        (b64(cd.as_bytes()), b64(&ad), b64(sig.as_ref()))
+    }
+
+    // rivet: verifies REQ-WFPUSH-001
+    // rivet: verifies REQ-WFPUSH-003
+    #[tokio::test]
+    async fn a_change_moves_only_by_owner_approval_one_helper_claim_and_a_report_that_extends_the_log(
+    ) {
+        let t = start().await;
+        let agent = tok(&t, "agent-1", &["github:token"]);
+
+        // Submit: refused before any git work for these.
+        let sub = |repo: &str, base: &str| {
+            format!("/api/agents/agent-1/workflow-changes?repo={repo}&base={base}")
+        };
+        let r = send(&t, &sub("example-org/other", BASE), &agent, "x".into()).await;
+        assert_eq!(r.status().as_u16(), 403, "an unassigned repository");
+        let r = send(&t, &sub("example-org/secret", BASE), &agent, "x".into()).await;
+        assert_eq!(r.status().as_u16(), 403, "a private repository");
+        assert!(r.text().await.unwrap().contains("private"));
+        let r = send(&t, &sub("example-org/tool", HEAD), &agent, "x".into()).await;
+        assert_eq!(r.status().as_u16(), 409, "a stale base");
+        let r = send(
+            &t,
+            &sub("example-org/tool", BASE),
+            &agent,
+            vec![0u8; 3 * 1024 * 1024].into(),
+        )
+        .await;
+        assert!(
+            [413, 400].contains(&r.status().as_u16()),
+            "over the size limit"
+        );
+
+        // An analysed change, as submit stores it.
+        let bundle = b"the bundle bytes".to_vec();
+        let id = t
+            .svc
+            .store
+            .insert(
+                &NewItem {
+                    agent: "agent-1",
+                    repo: "example-org/tool",
+                    base_branch: "main",
+                    base_sha: BASE,
+                    head_sha: HEAD,
+                    bundle: &bundle,
+                    paths: "[\".github/workflows/ci.yml\"]",
+                    delta: "[]",
+                    diff: "diff",
+                },
+                warte::hub::now(),
+            )
+            .await
+            .unwrap();
+
+        // Nothing to claim before approval; only the helper may claim.
+        let helper = tok(&t, "push-helper", &["push:claim"]);
+        let other = tok(&t, "agent-1", &["push:claim"]);
+        let claim = "/api/agents/push-helper/workflow-push/claim";
+        assert_eq!(
+            send(&t, claim, &helper, "".into()).await.status().as_u16(),
+            204
+        );
+        let r = send(
+            &t,
+            "/api/agents/agent-1/workflow-push/claim",
+            &other,
+            "".into(),
+        )
+        .await;
+        assert_eq!(r.status().as_u16(), 403, "an agent that is not the helper");
+        assert_eq!(
+            send(&t, claim, &agent, "".into()).await.status().as_u16(),
+            403,
+            "no push:claim right"
+        );
+
+        // Approval: bound to the challenge, the head and a configured credential.
+        let now = warte::hub::now();
+        let it = t.svc.store.get(id).await.unwrap();
+        let ch = t.svc.store.challenge(&it, now).await.unwrap();
+        let (cd, ad, sig) = assertion(&t, &ch, 1);
+        let mk = |head: &str, cred: &str| Approve {
+            item: id,
+            head: head.into(),
+            credential_id: cred.into(),
+            client_data_json: cd.clone(),
+            authenticator_data: ad.clone(),
+            signature: sig.clone(),
+        };
+        let e = approve_inner(&t.svc, &mk(&HEAD[..12], &b64(b"other")), now)
+            .await
+            .unwrap_err();
+        assert!(
+            e.1.contains("not a configured approval credential"),
+            "{e:?}"
+        );
+        let e = approve_inner(&t.svc, &mk("3333333333333", &t.cred), now)
+            .await
+            .unwrap_err();
+        assert!(e.1.contains("other content"), "{e:?}");
+        // that attempt used the challenge up
+        let e = approve_inner(&t.svc, &mk(&HEAD[..12], &t.cred), now)
+            .await
+            .unwrap_err();
+        assert!(e.1.contains("unknown, used or expired"), "{e:?}");
+        let ch = t.svc.store.challenge(&it, now).await.unwrap();
+        let (cd, ad, sig) = assertion(&t, &ch, 2);
+        let good = Approve {
+            item: id,
+            head: HEAD[..12].into(),
+            credential_id: t.cred.clone(),
+            client_data_json: cd,
+            authenticator_data: ad,
+            signature: sig,
+        };
+        assert_eq!(
+            approve_inner(&t.svc, &good, now).await.unwrap(),
+            "phone passkey"
+        );
+        assert_eq!(t.svc.store.get(id).await.unwrap().state, store::APPROVED);
+
+        // The helper claims once and gets a one-repository token of exactly
+        // contents, workflows and pull requests write.
+        let r = send(&t, claim, &helper, "".into()).await;
+        assert_eq!(r.status().as_u16(), 200);
+        let c: Value = r.json().await.unwrap();
+        assert_eq!(c["sha"], HEAD);
+        assert_eq!(c["branch"], format!("agent-wf/{id}"));
+        let token = c["token"].as_str().unwrap().to_string();
+        let asked = t.gh.lock().unwrap().asked.last().cloned().unwrap();
+        assert_eq!(asked["repositories"], json!(["tool"]));
+        assert_eq!(
+            asked["permissions"],
+            json!({"contents": "write", "pull_requests": "write", "workflows": "write"})
+        );
+        assert_eq!(
+            send(&t, claim, &helper, "".into()).await.status().as_u16(),
+            204,
+            "claimed once"
+        );
+
+        // The bundle, only while the claim is live.
+        let r = send(
+            &t,
+            "/api/agents/push-helper/workflow-push/bundle",
+            &helper,
+            json!({"item": id}).to_string().into(),
+        )
+        .await;
+        assert_eq!(r.bytes().await.unwrap().to_vec(), bundle);
+
+        // A report whose log does not extend the anchor is refused and alarms.
+        let anchor = c["log_anchor"].as_str().unwrap().to_string();
+        let report = |log: Value, sha: &str| {
+            json!({"item": id, "ok": true, "pushed_sha": sha, "revoked": true, "log": log})
+                .to_string()
+        };
+        let bad = json!([{"record": "pushed", "hash": chain("f".repeat(64).as_str(), "pushed")}]);
+        let r = send(
+            &t,
+            "/api/agents/push-helper/workflow-push/report",
+            &helper,
+            report(bad, HEAD).into(),
+        )
+        .await;
+        assert_eq!(r.status().as_u16(), 409);
+        let alarms: Vec<(String,)> =
+            sqlx::query_as("SELECT rule FROM security_findings WHERE host = 'warte'")
+                .fetch_all(
+                    &sqlx::SqlitePool::connect(&format!(
+                        "sqlite://{}",
+                        t.dir.path().join("state.db").display()
+                    ))
+                    .await
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+        assert!(
+            alarms.iter().any(|(r,)| r.contains("does not extend")),
+            "{alarms:?}"
+        );
+        // warte revoked its own copy of the token when the report came in.
+        assert!(t.gh.lock().unwrap().revoked.contains(&token));
+        assert_eq!(t.svc.live_count(), 0);
+        assert_eq!(
+            t.svc.store.get(id).await.unwrap().state,
+            store::APPROVED,
+            "not pushed on a bad log"
+        );
+        // A report that extends the anchor moves the change to pushed.
+        let h1 = chain(&anchor, "claimed");
+        let good = json!([
+            {"record": "claimed", "hash": h1},
+            {"record": "pushed", "hash": chain(&h1, "pushed")}
+        ]);
+        let r = send(
+            &t,
+            "/api/agents/push-helper/workflow-push/report",
+            &helper,
+            report(good, HEAD).into(),
+        )
+        .await;
+        assert_eq!(r.status().as_u16(), 204);
+        assert_eq!(t.svc.store.get(id).await.unwrap().state, store::PUSHED);
+        assert_eq!(t.svc.store.log_head().await, chain(&h1, "pushed"));
+    }
+
+    // rivet: verifies REQ-WFPUSH-001
+    #[tokio::test]
+    async fn a_restart_cannot_revoke_a_token_it_no_longer_holds_so_it_raises_the_alarm() {
+        let t = start().await;
+        let now = warte::hub::now();
+        let id = t
+            .svc
+            .store
+            .insert(
+                &NewItem {
+                    agent: "agent-1",
+                    repo: "example-org/tool",
+                    base_branch: "main",
+                    base_sha: BASE,
+                    head_sha: HEAD,
+                    bundle: b"b",
+                    paths: "[]",
+                    delta: "[]",
+                    diff: "",
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        // A claim recorded before the restart; this process never held its token.
+        assert!(t.svc.store.claim(id, "push", now - 60).await);
+        assert!(!t.svc.store.claim(id, "push", now).await, "single use");
+        t.svc.sweep(now).await;
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT rule, severity FROM security_findings WHERE host = 'warte'")
+                .fetch_all(
+                    &sqlx::SqlitePool::connect(&format!(
+                        "sqlite://{}",
+                        t.dir.path().join("state.db").display()
+                    ))
+                    .await
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+        assert!(
+            rows.iter()
+                .any(|(r, s)| r.contains("revocation unconfirmed") && s == "critical"),
+            "{rows:?}"
+        );
+        // A token warte holds is revoked by warte after 10 minutes.
+        let tok = t
+            .svc
+            .mint("example-org/tool", id, "merge@1", now)
+            .await
+            .unwrap();
+        t.svc.sweep(now + 601).await;
+        assert!(t.gh.lock().unwrap().revoked.contains(&tok));
+        assert_eq!(t.svc.live_count(), 0);
+    }
+}

@@ -3,6 +3,12 @@
 //! the exact commit, and a separate helper pushes it. See
 //! `warte docs workflow-changes`.
 
+pub mod config;
 pub mod delta;
+pub mod git;
 pub mod merge;
+pub mod routes;
+pub mod service;
+pub mod store;
+pub mod view;
 pub mod webauthn;

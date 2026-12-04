@@ -159,6 +159,10 @@ pub struct Config {
     /// installation warte reads pull requests, runs and branches with.
     #[serde(default)]
     pub owner_actions: Option<crate::owneractions::OwnerActionsConfig>,
+    /// Workflow changes approved in warte (REQ-WFPUSH-001): the second App,
+    /// the helper agent and the owner's approval credentials.
+    #[serde(default)]
+    pub workflow_push: Option<crate::wfchange::config::WorkflowPushConfig>,
     /// The issue triage queue (REQ-TRIAGE-001).
     #[serde(default)]
     pub triage: Option<crate::triage::TriageConfig>,
@@ -515,6 +519,7 @@ impl Default for Config {
             outside: None,
             routing: None,
             owner_actions: None,
+            workflow_push: None,
             canaries: None,
             expiry: None,
             notify: None,
