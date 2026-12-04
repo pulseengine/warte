@@ -108,9 +108,12 @@ public_key = "<COSE key from the enrol page>"
 label = "phone passkey"
 ```
 
-The second App needs contents, workflows and pull requests write. It must be
-a bypass actor only on `agent-wf/*` branches, never on the default branch, so
-GitHub's own rules still gate the merge. Private repositories are refused.
+The second App needs contents, workflows and pull requests write. It is a
+separate App because GitHub grants bypass and permissions per App: a separate
+App keeps push authority apart from the broker App that mints agents' tokens.
+It must be a bypass actor only on `agent-wf/*` branches, never on the default
+branch, so GitHub's own rules still gate the merge. Private repositories are
+refused.
 
 Mint the helper's warte token with only `push:claim`
 (`warte token mint push-helper --right push:claim`), and run the helper
