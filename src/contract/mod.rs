@@ -116,6 +116,22 @@ pub fn current_contract() -> AgentContract {
                 required_right: right_for("/api/agents/{id}/github-token"),
             },
             ContractOperation {
+                name: "workflow_change_submit".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "GitBundle".to_string(),
+                response_type: "WorkflowChangeSubmitted".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/workflow-changes"),
+            },
+            ContractOperation {
+                name: "workflow_push_claim".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "()".to_string(),
+                response_type: "WorkflowPushClaim".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/workflow-push/claim"),
+            },
+            ContractOperation {
                 name: "capture_data".to_string(),
                 direction: OperationDirection::AgentToTower,
                 request_type: "CaptureDataRequest".to_string(),
@@ -256,7 +272,7 @@ mod tests {
     fn test_agent_contract() {
         let contract = current_contract();
         assert_eq!(contract.version, "0.1.0");
-        assert_eq!(contract.operations.len(), 14);
+        assert_eq!(contract.operations.len(), 16);
         assert_eq!(contract.data_types.len(), 3);
 
         // Every operation requires auth; every mutating route's right is listed.

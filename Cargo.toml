@@ -1,6 +1,6 @@
 [package]
 name = "warte"
-version = "1.6.73"
+version = "1.6.74"
 edition = "2021"
 description = "Warte — the PulseEngine control tower. A CI dashboard with an ask feature and an API."
 license = "Apache-2.0"
@@ -52,6 +52,7 @@ rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
 
 # Integrity / signing
 sha2 = "0.10"
+ciborium = "0.2"
 hex = "0.4"
 quick-xml = "0.42"
 

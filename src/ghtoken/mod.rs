@@ -1526,6 +1526,19 @@ pub mod cli {
             AgentClientCommands::Action { action } => {
                 return crate::owneractions::client::run(action).await
             }
+            AgentClientCommands::WorkflowChange { action } => {
+                return match action {
+                    crate::cli::WorkflowChangeCommands::Submit {
+                        repo,
+                        base,
+                        bundle,
+                        conn,
+                    } => crate::wfchange::client::submit(conn, repo, base, bundle).await,
+                    crate::cli::WorkflowChangeCommands::Status { conn } => {
+                        crate::wfchange::client::status(conn).await
+                    }
+                };
+            }
             AgentClientCommands::Rerun { repo, run, conn } => {
                 return crate::rerun::client(conn, repo, run).await
             }

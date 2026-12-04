@@ -391,6 +391,19 @@ On the host, `warte agents repos list|show|set|clear|grant|revoke` sets which
 repositories each agent's tokens reach (REQ-GHTOKEN-002). See
 `warte docs github-tokens`.
 
+`warte agent workflow-change submit --repo owner/name --base <sha> --bundle F`
+submits one signed commit that changes workflow files for the owner's
+approval; `warte agent workflow-change status` lists the agent's own
+(REQ-WFPUSH-001). See `warte docs workflow-changes`.
+
+## warte push-helper
+
+The separate helper that pushes approved workflow changes (REQ-WFPUSH-001),
+run under its own user with a warte token holding only `push:claim`:
+`--allowed-signers`, `--scratch` and `--log` are its own files; `--once` runs
+one pass (exit 0 pushed, 3 nothing to do, 1 refused, 2 warte unreachable),
+otherwise it passes every `--every` seconds. See `warte docs workflow-changes`.
+
 ## warte news
 
 What changed in the tools a deployment uses, from the public feeds in

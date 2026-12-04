@@ -633,6 +633,8 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/dashboard/ask-live",
     "/api/dashboard/friction-partial",
     "/api/dashboard/health-partial",
+    "/workflow-changes",
+    "/workflow-changes/enrol",
 ];
 
 /// Read routes a scheduled job reads with its write right.

@@ -613,6 +613,26 @@ operator assigned with `warte agents repos`. The body may only narrow. The
 answer carries `Cache-Control: no-store`; 404 without `[github_app]`. See
 `warte docs github-tokens`.
 
+## Workflow changes (REQ-WFPUSH-001)
+
+No agent token can write workflow files. An agent submits a signed commit
+that changes them as a git bundle, the owner approves that exact commit in
+warte, and a separate push helper pushes it. Answers 404 without
+`[workflow_push]`. See `warte docs workflow-changes`.
+
+```
+POST /api/agents/{name}/workflow-changes?repo=owner/name&base=<sha>   # right github:token; body: the bundle
+POST /api/agents/{name}/workflow-changes/list                         # right github:token; its own changes
+POST /api/agents/{name}/workflow-push/claim                           # right push:claim; the helper only
+POST /api/agents/{name}/workflow-push/bundle    {"item": N}           # right push:claim
+POST /api/agents/{name}/workflow-push/report    {"item": N, ...}      # right push:claim
+```
+
+The owner's writes need a login, this origin and the session's CSRF token:
+`POST /api/workflow-changes/challenge`, `/approve` (a WebAuthn assertion),
+`/refuse` and `/enrol` (shows configuration lines, stores nothing). The pages
+are `/workflow-changes` and `/workflow-changes/enrol`.
+
 ## Machine history (REQ-MHIST-002)
 
 Every machine's numbers over time, kept by warte itself (`history.redb` next to

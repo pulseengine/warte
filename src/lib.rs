@@ -64,5 +64,6 @@ pub mod status;
 pub mod temper;
 pub mod triage;
 pub mod watch;
+pub mod wfchange;
 
 pub use config::Config;
