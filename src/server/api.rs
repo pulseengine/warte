@@ -2601,6 +2601,16 @@ async fn ranked_chores(
             .unwrap_or_default();
         collected.extend(oa::priority::pull_requests(&prs, &rule, now));
     }
+    if let Some(w) = &state.workflow_push {
+        let items = w
+            .store
+            .in_states(&[
+                crate::wfchange::store::SUBMITTED,
+                crate::wfchange::store::PUSHED,
+            ])
+            .await;
+        collected.extend(crate::wfchange::view::chores(&items, now));
+    }
     let chores = oa::chores(&f, &names, &ctx, collected);
     (f, chores, names)
 }

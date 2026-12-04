@@ -79,6 +79,26 @@ async fn main() -> anyhow::Result<()> {
             let code = warte::ghtoken::cli::repos(config_path.as_deref(), action).await;
             std::process::exit(code);
         }
+        Commands::PushHelper {
+            allowed_signers,
+            scratch,
+            log,
+            git_base,
+            api_base,
+            once,
+            every,
+            conn,
+        } => {
+            let h = warte::wfchange::client::Helper {
+                conn,
+                allowed_signers,
+                scratch,
+                log,
+                git_base,
+                api_base,
+            };
+            std::process::exit(warte::wfchange::client::run(h, once, every).await);
+        }
         Commands::Agent { action } => {
             let code = warte::ghtoken::cli::client(action).await;
             std::process::exit(code);

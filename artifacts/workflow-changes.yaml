@@ -3,7 +3,7 @@ artifacts:
   - id: REQ-WFPUSH-001
     type: requirement
     title: "An agent's workflow change reaches GitHub only as the exact commit the owner approved in warte, pushed by a separate helper, and no agent ever holds a token that can write workflow files"
-    status: draft
+    status: verified
     release: v1.6.74
     description: "Owner decision 2026-12-03 (design b, approve in warte). An agent SHALL submit a signed commit that changes workflow files as a git bundle; warte SHALL compute the diff and the trust delta itself, show them to the owner, and accept an approval bound to that commit's SHA and the bundle's digest. A separate helper SHALL claim each approved commit once, receive a one-repository token of a second GitHub App (contents, workflows and pull requests write), push exactly that commit to a new branch, and revoke the token; warte SHALL revoke it too, 10 minutes after minting at the latest. warte SHALL then open the pull request and merge it only under REQ-WFPUSH-004. No token warte hands to an agent SHALL carry workflows write. Private repositories SHALL be refused."
     fields:
@@ -20,7 +20,7 @@ artifacts:
   - id: REQ-WFPUSH-002
     type: requirement
     title: "warte computes the trust delta of a workflow change from the files, red flags first"
-    status: draft
+    status: verified
     release: v1.6.74
     description: "From the old and new content of every changed file, warte SHALL flag, red first: added privileged triggers (pull_request_target, workflow_run), removed triggers and changed path, branch or type filters, write permissions added or a permissions block dropped, self-hosted runners, actions not pinned to a commit SHA, new secrets read, event data expanded into the file, fetched scripts run, and jobs whose condition, name or continue-on-error changed or that were removed (each of which can turn a required check green without the work passing). Files outside .github SHALL be flagged amber. Nothing the agent wrote about its change SHALL be used."
     fields:
@@ -37,7 +37,7 @@ artifacts:
   - id: REQ-WFPUSH-003
     type: requirement
     title: "The owner approves with a WebAuthn credential warte did not enrol, bound to a challenge warte issued"
-    status: draft
+    status: verified
     release: v1.6.74
     description: "warte SHALL accept an approval only as a WebAuthn assertion (ES256) from a credential listed in its configuration, over a single-use challenge bound to the item's SHA and bundle digest, with the configured origin and relying party, user presence and user verification set, and a counter that moved forward when the authenticator keeps one. warte SHALL NOT add credentials through its API: the enrol page only shows the public key to add to the configuration. The configuration is meant to list the owner's phone passkey or a security key, not the platform authenticator of a machine that runs agent sessions."
     fields:
@@ -54,7 +54,7 @@ artifacts:
   - id: REQ-WFPUSH-004
     type: requirement
     title: "warte merges an approved workflow change only on the approved head, with every required check run to success and the owner's GitHub review"
-    status: draft
+    status: verified
     release: v1.6.74
     description: "warte SHALL merge (or add to the merge queue where the repository has one), pinned to the approved SHA, only when the pull request is open, its head is the approved SHA, it is not behind its base, the default branch requires at least one check, every required check has reported from its expected App and completed with conclusion success (a job skipped by its condition is not a pass), no check on the head failed, none is running, and the owner's newest GitHub review is an approval of that SHA. A moved head, a branch behind its base, a red check or requested changes SHALL return the item to the agent with the reason. The second App SHALL have no bypass on the default branch."
     fields:
@@ -63,6 +63,95 @@ artifacts:
     links:
       - type: refines
         target: REQ-WFPUSH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: REQ-WFPUSH-005
+    type: requirement
+    title: "My actions lists each workflow change waiting on the owner at P2: the approval, then the GitHub review"
+    status: verified
+    release: v1.6.74
+    description: "warte SHALL collect, without a post, a P2 chore for every submitted workflow change (approve or refuse, with the red flag count warte computed and a link to the change) and for every pushed change with a pull request (review it on GitHub, which the merge waits for). Both SHALL be marked as not undoable. Other states SHALL show nothing."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WFPUSH-001
+      - type: refines
+        target: REQ-OWNERACT-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: TEST-WFPUSH-001
+    type: verification
+    title: A change moves only by the owner's approval, one helper claim and a report that extends the log; a restart raises the alarm
+    status: verified
+    release: v1.6.74
+    description: "tests/workflow_change.rs: warte_reads_a_bundle_only_as_one_signed_commit_on_the_base_and_computes_the_delta_itself (unsigned, a stranger's key, two commits, another base, junk, a short or http base refused); a_change_moves_only_by_owner_approval_one_helper_claim_and_a_report_that_extends_the_log (submit refused for an unassigned or private repository, a stale base, an oversized bundle; nothing to claim before approval; only the helper claims, once; the token asks exactly one repository with contents, workflows and pull requests write; the bundle only under a live claim; a log that does not extend the anchor is refused with an alarm and the change stays approved; warte revokes its copy at the report; a good report moves it to pushed); the_helper_refuses_what_it_cannot_check_revokes_and_reports_with_its_log; a_restart_cannot_revoke_a_token_it_no_longer_holds_so_it_raises_the_alarm (single use, critical finding, revoked after 10 minutes); the_section_is_refused_when_it_could_reach_an_agent_or_accept_a_stranger; the_push_app_must_not_be_the_broker_app. tests/agent_token.rs covers the five agent routes and push:claim. Negative control 2026-12-04: the log chain not checked fails the flow test."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: TEST-WFPUSH-002
+    type: verification
+    title: The trust delta flags what widens rights or lets a required check stop failing
+    status: verified
+    release: v1.6.74
+    description: "tests/workflow_change.rs the_trust_delta_flags_what_widens_rights_or_lets_a_required_check_stop_failing: privileged and removed triggers, path filters, write permissions at workflow and job level, write-all, a dropped permissions block, job conditions, renames, removals, continue-on-error, self-hosted runners, unpinned and pinned actions, new secrets, event data, fetch-and-run, added, removed and unparsable workflows, files outside .github, red first. Negative control 2026-12-04: ignoring job conditions fails it."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: TEST-WFPUSH-003
+    type: verification
+    title: An approval verifies only for the issued challenge, origin, relying party, configured key and a verified user
+    status: verified
+    release: v1.6.74
+    description: "tests/workflow_change.rs an_approval_verifies_only_for_the_issued_challenge_origin_key_and_a_verified_user (another challenge, origin or relying party, a replayed counter, a registration, another key, presence without verification, changed data, a non-ES256 key; registration parsing) and, in the flow test, an unconfigured credential, a head other than the shown one, and a used challenge. Negative controls 2026-12-04: user verification not required, the shown head not bound; each fails its test."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: TEST-WFPUSH-004
+    type: verification
+    title: warte merges only the approved head with every required check green and the owner's review
+    status: verified
+    release: v1.6.74
+    description: "tests/workflow_change.rs warte_merges_only_the_approved_head_with_every_required_check_green_and_the_owners_review: merge and enqueue; a skipped required check, any failed check or status, a missing, running or other-App check, no required checks, a moved head, a branch behind, a closed PR, a missing review, a review of another commit or by someone else, and changes requested. Negative control 2026-12-04: counting skipped as a pass fails it."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-04T09:00:00Z
+
+  - id: TEST-WFPUSH-005
+    type: verification
+    title: My actions shows an approval and a GitHub review at P2
+    status: verified
+    release: v1.6.74
+    description: "tests/workflow_change.rs my_actions_shows_an_approval_and_a_github_review_at_p2: a submitted change and a pushed one with a PR become two P2 chores marked not undoable with their links; a pushed change without a PR, an approved and a merged one show nothing."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-005
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5

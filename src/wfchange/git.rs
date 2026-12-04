@@ -102,6 +102,20 @@ impl Scratch {
         bundle: &[u8],
         allowed_signers: &Path,
     ) -> Result<Analysis, String> {
+        let head = self.verified_head(base, base_sha, bundle, allowed_signers)?;
+        self.analysis(base_sha, head)
+    }
+
+    /// The checks shared by warte and the push helper: the base fetched over
+    /// https, the bundle applying on it, exactly one head, one commit on the
+    /// base, signed by an allowed signer. The head SHA.
+    pub fn verified_head(
+        &mut self,
+        base: Base<'_>,
+        base_sha: &str,
+        bundle: &[u8],
+        allowed_signers: &Path,
+    ) -> Result<String, String> {
         if !is_sha(base_sha) {
             return Err("the base is not a full commit SHA".into());
         }
@@ -151,6 +165,60 @@ impl Scratch {
         if !v.status.success() {
             return Err("the commit is not signed by an allowed signer".into());
         }
+        Ok(head)
+    }
+
+    /// Pushes exactly `sha` to a new branch `refs/heads/<branch>` at
+    /// `remote` over https, never forced, with `token` in a header passed
+    /// through the environment (never on the command line).
+    pub fn push(&self, remote: &str, sha: &str, branch: &str, token: &str) -> Result<(), String> {
+        if !remote.starts_with("https://") || !is_sha(sha) || !branch.starts_with("agent-wf/") {
+            return Err("refused: only a SHA to an agent-wf/ branch over https".into());
+        }
+        use base64::Engine as _;
+        let basic =
+            base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
+        let mut c = std::process::Command::new("git");
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/local/bin")
+            .env("HOME", &self.dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_DIR", &self.dir)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                format!("Authorization: Basic {basic}"),
+            )
+            .current_dir(&self.dir)
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.https.allow=always",
+                "push",
+                "--porcelain",
+                remote,
+                &format!("{sha}:refs/heads/{branch}"),
+            ]);
+        let o = c
+            .output()
+            .map_err(|_| "git could not be started".to_string())?;
+        if !o.status.success() {
+            return Err("GitHub refused the push".into());
+        }
+        Ok(())
+    }
+
+    fn analysis(self, base_sha: &str, head: String) -> Result<Analysis, String> {
         let names = self.git(&["diff", "--name-only", "-z", base_sha, &head])?;
         let mut files = Vec::new();
         for path in names.split('\0').filter(|s| !s.is_empty()) {

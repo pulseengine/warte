@@ -57,6 +57,35 @@ pub enum Commands {
         action: AgentClientCommands,
     },
 
+    /// Push approved workflow changes (REQ-WFPUSH-001): the separate helper,
+    /// run under its own user with a token holding only push:claim. Claims
+    /// one approved change, checks it, pushes exactly that commit to a new
+    /// agent-wf/ branch, revokes the token and reports. Exit 0 pushed, 3
+    /// nothing to do, 1 refused, 2 warte unreachable (with --once)
+    PushHelper {
+        /// ssh allowed_signers the commit must verify against
+        #[arg(long)]
+        allowed_signers: std::path::PathBuf,
+        /// The helper's own scratch directory
+        #[arg(long)]
+        scratch: std::path::PathBuf,
+        /// The helper's own hash-chained log (JSON lines)
+        #[arg(long)]
+        log: std::path::PathBuf,
+        #[arg(long, default_value = "https://github.com")]
+        git_base: String,
+        #[arg(long, default_value = "https://api.github.com")]
+        api_base: String,
+        /// One pass, then exit
+        #[arg(long)]
+        once: bool,
+        /// Seconds between passes (at least 30)
+        #[arg(long, default_value_t = 60)]
+        every: u64,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+
     /// Show the weekly cron schedule
     Schedule,
 
@@ -383,6 +412,31 @@ pub enum ReposCommands {
 }
 
 #[derive(Subcommand)]
+pub enum WorkflowChangeCommands {
+    /// Submit one signed commit on the default branch's head, as a bundle
+    /// (`git bundle create F <base>..HEAD`). Exit 0 accepted, 1 refused, 2
+    /// warte unreachable
+    Submit {
+        /// The repository (owner/name), public, assigned to this agent
+        #[arg(long)]
+        repo: String,
+        /// The full SHA of the default branch's head the commit sits on
+        #[arg(long)]
+        base: String,
+        /// The bundle file
+        #[arg(long)]
+        bundle: std::path::PathBuf,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// This agent's workflow changes and their state
+    Status {
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum AgentClientCommands {
     /// Print a GitHub token for this agent on stdout (for GH_TOKEN=$(...))
     GithubToken {
@@ -425,6 +479,12 @@ pub enum AgentClientCommands {
     /// repository the agent has actions:write on, not started by hand, at
     /// most twice per run. Exit 0 when re-run, 1 when refused, 2 when warte
     /// cannot be reached
+    /// Submit or list workflow changes (REQ-WFPUSH-001): a signed commit
+    /// that changes workflow files goes to the owner for approval in warte
+    WorkflowChange {
+        #[command(subcommand)]
+        action: WorkflowChangeCommands,
+    },
     Rerun {
         /// The repository (owner/name)
         #[arg(long)]

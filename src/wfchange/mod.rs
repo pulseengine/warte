@@ -3,6 +3,7 @@
 //! the exact commit, and a separate helper pushes it. See
 //! `warte docs workflow-changes`.
 
+pub mod client;
 pub mod config;
 pub mod delta;
 pub mod git;

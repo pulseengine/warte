@@ -125,3 +125,70 @@ pub fn enrol(rp: &str, user: &str, csrf: &str) -> String {
         csrf = esc(csrf)
     )
 }
+
+/// The owner's chores for workflow changes: approving a submitted change
+/// (P2, it cannot be undone once pushed) and the GitHub review of a pushed
+/// one that warte waits for before it merges (P2).
+pub fn chores(items: &[Item], now: i64) -> Vec<crate::owneractions::priority::Chore> {
+    use crate::owneractions::priority::{Chore, Prio};
+    let at = |t: i64| {
+        chrono::DateTime::from_timestamp(t, 0)
+            .unwrap_or_default()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let mut out = Vec::new();
+    for it in items {
+        let short = &it.head_sha[..12.min(it.head_sha.len())];
+        let red = serde_json::from_str::<Vec<serde_json::Value>>(&it.delta)
+            .unwrap_or_default()
+            .iter()
+            .filter(|f| f["level"] == "red")
+            .count();
+        let (title, why, unblocks, url) = match it.state.as_str() {
+            super::store::SUBMITTED => (
+                format!("approve or refuse workflow change {} for {}", it.id, it.repo),
+                format!("commit {short} from {}, {red} red flags warte computed", it.agent),
+                "the agent's workflow change can be pushed",
+                format!("workflow-changes?id={}", it.id),
+            ),
+            super::store::PUSHED if it.pr.is_some() => (
+                format!("review pull request #{} in {} on GitHub", it.pr.unwrap_or(0), it.repo),
+                format!("workflow change {} at {short}; warte merges after your review and green checks", it.id),
+                "the approved workflow change merges",
+                format!("https://github.com/{}/pull/{}", it.repo, it.pr.unwrap_or(0)),
+            ),
+            _ => continue,
+        };
+        let since = if it.state == super::store::SUBMITTED {
+            it.created_at
+        } else {
+            it.pushed_at.unwrap_or(it.created_at)
+        };
+        out.push(Chore {
+            id: None,
+            machine: "any".into(),
+            title,
+            why,
+            unblocks: Some(unblocks.into()),
+            reversible: false,
+            command: None,
+            url: Some(url),
+            from: "warte".into(),
+            posted_by: None,
+            prio: Prio {
+                rank: 2,
+                reason: format!(
+                    "P2: a workflow change cannot be undone once pushed, waiting {} min",
+                    (now - since).max(0) / 60
+                ),
+                waiting: 0,
+            },
+            at: at(since),
+            red: vec![],
+            stale: false,
+            done_when: None,
+            key: Some(format!("wf:{}", it.id)),
+        });
+    }
+    out
+}

@@ -1149,6 +1149,69 @@ mod flow {
 
     // rivet: verifies REQ-WFPUSH-001
     #[tokio::test]
+    async fn the_helper_refuses_what_it_cannot_check_revokes_and_reports_with_its_log() {
+        let t = start().await;
+        let now = warte::hub::now();
+        let id = t
+            .svc
+            .store
+            .insert(
+                &NewItem {
+                    agent: "agent-1",
+                    repo: "example-org/tool",
+                    base_branch: "main",
+                    base_sha: BASE,
+                    head_sha: HEAD,
+                    bundle: b"bundle",
+                    paths: "[]",
+                    delta: "[]",
+                    diff: "",
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        assert!(t.svc.store.approve(id, "phone passkey", now).await);
+        let api = t.svc.cfg.api_base.clone();
+        let h = warte::wfchange::client::Helper {
+            conn: warte::cli::AgentConn {
+                url: Some(t.base.clone()),
+                ca_cert: None,
+                token: Some(tok(&t, "push-helper", &["push:claim"])),
+                token_file: None,
+            },
+            allowed_signers: t.dir.path().join("allowed_signers"),
+            scratch: t.dir.path().join("helper-scratch"),
+            log: t.dir.path().join("helper.log"),
+            // nothing listens here: the base cannot be fetched, so nothing is pushed
+            git_base: "https://127.0.0.1:9".into(),
+            api_base: api,
+        };
+        assert_eq!(warte::wfchange::client::once(&h).await, 1);
+        let it = t.svc.store.get(id).await.unwrap();
+        assert_eq!(it.state, store::RETURNED);
+        assert!(it.reason.unwrap().contains("could not be fetched"));
+        // the helper revoked its token, and its log extends warte's anchor
+        assert!(t
+            .gh
+            .lock()
+            .unwrap()
+            .revoked
+            .iter()
+            .any(|x| x.starts_with("ghs_wf")));
+        let local = std::fs::read_to_string(t.dir.path().join("helper.log")).unwrap();
+        assert_eq!(local.lines().count(), 3);
+        let last: Value = serde_json::from_str(local.lines().last().unwrap()).unwrap();
+        assert_eq!(t.svc.store.log_head().await, last["hash"].as_str().unwrap());
+        assert_eq!(
+            warte::wfchange::client::once(&h).await,
+            3,
+            "nothing left to do"
+        );
+    }
+
+    // rivet: verifies REQ-WFPUSH-001
+    #[tokio::test]
     async fn a_restart_cannot_revoke_a_token_it_no_longer_holds_so_it_raises_the_alarm() {
         let t = start().await;
         let now = warte::hub::now();
@@ -1201,5 +1264,193 @@ mod flow {
         t.svc.sweep(now + 601).await;
         assert!(t.gh.lock().unwrap().revoked.contains(&tok));
         assert_eq!(t.svc.live_count(), 0);
+    }
+}
+
+mod settings {
+    use ciborium::value::Value as Cbor;
+    use ring::rand::SystemRandom;
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use warte::wfchange::config::{check_config, WorkflowPushConfig};
+    use warte::wfchange::store::Item;
+    use warte::wfchange::webauthn::b64;
+
+    fn cose() -> String {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let p = kp.public_key().as_ref().to_vec();
+        let v = Cbor::Map(vec![
+            (Cbor::Integer(1.into()), Cbor::Integer(2.into())),
+            (Cbor::Integer(3.into()), Cbor::Integer((-7).into())),
+            (Cbor::Integer((-1).into()), Cbor::Integer(1.into())),
+            (Cbor::Integer((-2).into()), Cbor::Bytes(p[1..33].to_vec())),
+            (Cbor::Integer((-3).into()), Cbor::Bytes(p[33..65].to_vec())),
+        ]);
+        let mut out = Vec::new();
+        ciborium::into_writer(&v, &mut out).unwrap();
+        b64(&out)
+    }
+
+    fn base() -> String {
+        format!(
+            "app_id = 99\napp_slug = \"example-push\"\nkey_path = \"/nonexistent/push.pem\"\nowner_login = \"example-user\"\nhelper_agent = \"push-helper\"\nrp_id = \"warte.example\"\norigin = \"https://warte.example\"\nallowed_signers = \"/nonexistent/signers\"\n[[installation]]\naccount = \"example-org\"\ninstallation_id = 5\n[[approver]]\nid = \"cGhvbmU\"\npublic_key = \"{}\"\nlabel = \"phone passkey\"\n",
+            cose()
+        )
+    }
+
+    fn parse(s: &str) -> Result<WorkflowPushConfig, String> {
+        toml::from_str::<WorkflowPushConfig>(s).map_err(|e| e.to_string())
+    }
+
+    fn top(line: &str) -> String {
+        base().replacen("[[installation]]", &format!("{line}\n[[installation]]"), 1)
+    }
+
+    // rivet: verifies REQ-WFPUSH-001
+    #[test]
+    fn the_section_is_refused_when_it_could_reach_an_agent_or_accept_a_stranger() {
+        parse(&base()).unwrap().check().unwrap();
+        let cases: [(&str, &str, &str); 6] = [
+            (
+                "app_slug = \"example-push\"",
+                "app_slug = \"bad slug!\"",
+                "app_slug",
+            ),
+            (
+                "origin = \"https://warte.example\"",
+                "origin = \"http://warte.example\"",
+                "origin",
+            ),
+            (
+                "rp_id = \"warte.example\"",
+                "rp_id = \"other.example\"",
+                "rp_id",
+            ),
+            (
+                "owner_login = \"example-user\"",
+                "owner_login = \"\"",
+                "owner_login",
+            ),
+            (
+                "helper_agent = \"push-helper\"",
+                "helper_agent = \"\"",
+                "helper_agent",
+            ),
+            ("id = \"cGhvbmU\"", "id = \"not base64!\"", "approver id"),
+        ];
+        for (from, to, part) in cases {
+            let e = parse(&base().replace(from, to))
+                .unwrap()
+                .check()
+                .unwrap_err();
+            assert!(e.contains(part), "{to}: {e}");
+        }
+        let e = parse(&top("git_base = \"http://example.org\""))
+            .unwrap()
+            .check()
+            .unwrap_err();
+        assert!(e.contains("git_base"), "{e}");
+        let e = parse(&top("max_open = 0")).unwrap().check().unwrap_err();
+        assert!(e.contains("limits"), "{e}");
+        let b = base();
+        let rsa = b.replace(
+            &b[b.find("public_key = \"").unwrap()..b.find("label").unwrap()],
+            &format!("public_key = \"{}\"\n", {
+                let v = Cbor::Map(vec![
+                    (Cbor::Integer(1.into()), Cbor::Integer(3.into())),
+                    (Cbor::Integer(3.into()), Cbor::Integer((-257).into())),
+                ]);
+                let mut o = Vec::new();
+                ciborium::into_writer(&v, &mut o).unwrap();
+                b64(&o)
+            }),
+        );
+        let e = parse(&rsa).unwrap().check().unwrap_err();
+        assert!(e.contains("ES256"), "{e}");
+        let no_approver = &b[..b.find("[[approver]]").unwrap()];
+        assert!(parse(no_approver).is_err() || parse(no_approver).unwrap().check().is_err());
+        assert!(
+            parse(&top("surprise = 1")).is_err(),
+            "unknown keys are refused"
+        );
+    }
+
+    // rivet: verifies REQ-WFPUSH-001
+    #[test]
+    fn the_push_app_must_not_be_the_broker_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("k.pem");
+        std::fs::write(&key, "x").unwrap();
+        let mut w = parse(&base()).unwrap();
+        w.key_path = dir.path().join("push.pem");
+        let broker: warte::ghtoken::GithubAppConfig = toml::from_str(&format!(
+            "app_id = 99\ninstallation_id = 1\naccount = \"example-org\"\nkey_path = {:?}\n",
+            key.display().to_string()
+        ))
+        .unwrap();
+        let mut c = warte::Config {
+            github_app: Some(broker),
+            workflow_push: Some(w),
+            ..Default::default()
+        };
+        assert!(check_config(&c)
+            .unwrap_err()
+            .contains("not be the [github_app] broker App"));
+        c.github_app.as_mut().unwrap().app_id = 98;
+        check_config(&c).unwrap();
+        c.workflow_push.as_mut().unwrap().key_path = key.clone();
+        assert!(check_config(&c).unwrap_err().contains("broker App's key"));
+    }
+
+    fn item(state: &str, pr: Option<i64>) -> Item {
+        Item {
+            id: 7,
+            agent: "agent-1".into(),
+            repo: "example-org/tool".into(),
+            base_branch: "main".into(),
+            base_sha: "1".repeat(40),
+            head_sha: "2".repeat(40),
+            bundle_digest: "d".into(),
+            paths: "[]".into(),
+            delta:
+                r#"[{"level":"red","file":"f","what":"w"},{"level":"amber","file":"f","what":"x"}]"#
+                    .into(),
+            diff: String::new(),
+            state: state.into(),
+            reason: None,
+            created_at: 1000,
+            approved_at: None,
+            approved_with: None,
+            pushed_at: Some(2000),
+            pr,
+            merged_at: None,
+        }
+    }
+
+    // rivet: verifies REQ-WFPUSH-005
+    #[test]
+    fn my_actions_shows_an_approval_and_a_github_review_at_p2() {
+        let c = warte::wfchange::view::chores(
+            &[
+                item("submitted", None),
+                item("pushed", Some(12)),
+                item("pushed", None),
+                item("approved", None),
+                item("merged", Some(12)),
+            ],
+            4000,
+        );
+        assert_eq!(c.len(), 2);
+        assert!(c.iter().all(|x| x.prio.rank == 2 && !x.reversible));
+        assert!(c[0].title.contains("approve or refuse workflow change 7"));
+        assert!(c[0].why.contains("1 red flags"));
+        assert_eq!(c[0].url.as_deref(), Some("workflow-changes?id=7"));
+        assert!(c[1].title.contains("review pull request #12"));
+        assert_eq!(
+            c[1].url.as_deref(),
+            Some("https://github.com/example-org/tool/pull/12")
+        );
     }
 }
