@@ -323,7 +323,7 @@ async fn the_dashboard_renders_the_file_and_nothing_without_it() {
             "/",
             "/warte/",
             "/photos/",
-            "https://login.example.internal/"
+            "https://login.internal.example/"
         ]
     );
     assert_eq!(
@@ -522,7 +522,7 @@ fn the_menu_is_byte_for_byte_the_contract_markup() {
         r#"<nav class="apps" aria-label="House apps"><a class="home" href="/"><span class="mark" aria-hidden="true">←</span><b>tower</b><span>Home</span></a>"#,
         r#"<a href="/warte/" aria-current="page"><span class="mark" aria-hidden="true">見</span><b>warte</b><span>control tower</span></a>"#,
         r#"<a href="/photos/"><span class="mark" aria-hidden="true">光</span><b>Photos</b></a>"#,
-        r#"<a href="https://login.example.internal/"><span class="mark" aria-hidden="true">L</span><b>Login</b></a>"#,
+        r#"<a href="https://login.internal.example/"><span class="mark" aria-hidden="true">L</span><b>Login</b></a>"#,
         "</nav></details>"
     );
     assert_eq!(html(&f, "warte"), want);

@@ -368,8 +368,8 @@ section adds endpoints, files and dates it cannot see for itself.
 # red_days = 7
 [[expiry.tls]]
 label = "dashboard"
-address = "warte.example.internal:443"
-# server_name = "warte.example.internal"   # default: the host of address
+address = "warte.internal.example:443"
+# server_name = "warte.internal.example"   # default: the host of address
 [[expiry.pem]]
 label = "proxy root"
 path = "/var/lib/caddy/root.crt"
@@ -496,7 +496,7 @@ feeds)
 and probes cannot answer a password prompt.
 
 ```caddyfile
-warte.example.internal {
+warte.internal.example {
 	@guarded not {
 		method POST
 		path /api/probe/enroll /api/probe/report /api/probe/renew /api/probe/feed/temper /api/probe/feed/security

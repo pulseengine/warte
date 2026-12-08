@@ -4,6 +4,21 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.75 — 2026-12-05
+
+- **Decisions say what to decide** (REQ-DECIDE-002, owner feedback 2026-12-05). Each card leads with the question and the agent's context, says when it was asked ("asked 3 h ago" with the UTC time), and lists every option's pros and cons with the recommended one marked. The red "no case against given" mark now shows only when no option lists a con either. Below the open cards, the decisions answered in the last 14 days stay listed with your answer, when and how.
+- **My queue: sort, new tabs, refresh, Done** (REQ-PRREVIEW-004, owner feedback 2026-12-05).
+  - Click any column heading to sort; every link opens in a new tab; the page says how long ago it was scanned.
+  - **Refresh now** scans at once, at most once a minute.
+  - **Done** hides a row until it changes: a new commit, comment or review request brings it back. Nothing is written to GitHub. Migration 020 adds `queue_done`.
+  - Both buttons need the owner's session from this page (`POST /api/reviews/done`, `POST /api/reviews/refresh`).
+- **The push helper sets up in one pass** (REQ-WFPUSH-006, from the operator's rehearsal of v1.6.74).
+  - `[workflow_push]` starts with no approver, so the first credential can be enrolled at `/workflow-changes/enrol`; every approval is refused until one is listed.
+  - `warte token mint --only --right push:claim` mints a token with exactly that right; without `--only` a token still carries the default agent rights. The docs said "only push:claim" before this existed.
+  - `warte push-helper` reads the `PULSEENGINE_WARTE_*` names like every agent command.
+- `warte agent rerun --help` shows its description again; it had been attached to `agent workflow-change`.
+- Example host names in the operator templates, docs and tests use `*.internal.example` (RFC 2606) instead of `*.example.internal`.
+
 ## v1.6.74 — 2026-12-04
 
 - **Workflow changes approved in warte** (REQ-WFPUSH-001..005, `warte docs workflow-changes`; owner decision 2026-12-03). No token warte hands to an agent can write workflow files. A change to them now reaches GitHub only as the exact commit the owner approved.

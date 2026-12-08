@@ -474,6 +474,7 @@ fn item(account: &str, n: u64, why: &str) -> Item {
         why: why.into(),
         created_at: "t".into(),
         waiting_since: "t".into(),
+        updated_at: format!("u{n}"),
     }
 }
 
@@ -521,4 +522,61 @@ fn the_view_has_a_section_per_bucket_and_filters_by_account() {
         app_account: None,
         login: None,
     };
+}
+
+// rivet: verifies REQ-PRREVIEW-004
+#[test]
+fn done_items_hide_until_they_change_and_only_the_owner_gets_the_buttons() {
+    use warte::reviews::{hidden, view_with, DoneMarks, Queue};
+    let q = Queue {
+        accounts: vec![snap(
+            "me@host",
+            vec![
+                item("me@host", 7, "assigned"),
+                item("me@host", 8, "mentioned"),
+            ],
+        )],
+    };
+    let url = "https://example.test";
+    // the mark holds while updatedAt is the one marked
+    let mut done = DoneMarks::new();
+    done.insert(url.into(), "u7".into());
+    assert!(hidden(&done, url, "u7"));
+    assert!(!hidden(&done, url, "u7-moved"), "a change brings it back");
+    assert!(!hidden(&done, "https://other.test", "u7"));
+    assert!(!hidden(
+        &DoneMarks::from([(url.into(), String::new())]),
+        url,
+        ""
+    ));
+    let now = 1 + 5 * 60;
+    let html = view_with(&q, None, &done, Some("tok"), now);
+    // item 7 is hidden (same url, its updatedAt), item 8 has another updatedAt
+    assert!(!html.contains("#7<"), "{html}");
+    assert!(html.contains("#8<"), "{html}");
+    assert!(
+        html.contains("1 marked done, back when they change"),
+        "{html}"
+    );
+    assert!(html.contains("scanned 5 min ago"), "{html}");
+    assert!(html.contains(r#"data-done-url="https://example.test" data-updated="u8""#));
+    assert!(html.contains(r#"id="queue-refresh""#));
+    assert!(html.contains(r#"target="_blank" rel="noopener""#));
+    assert!(html.contains(r#"class="data-table sortable""#));
+    // without the owner's session: no buttons, nothing hidden
+    let anon = view_with(&q, None, &done, None, now);
+    assert!(!anon.contains("data-done-url") && !anon.contains("queue-refresh"));
+    let plain = warte::reviews::view(&q, None);
+    assert!(plain.contains("#7<") && plain.contains("#8<"));
+}
+
+// rivet: verifies REQ-PRREVIEW-004
+#[test]
+fn a_refresh_is_asked_at_most_once_a_minute() {
+    use warte::reviews::{request_refresh, REFRESH_EVERY_S};
+    let t = 10_000_000;
+    assert!(request_refresh(t).is_ok());
+    let wait = request_refresh(t + 10).unwrap_err();
+    assert_eq!(wait, REFRESH_EVERY_S - 10);
+    assert!(request_refresh(t + REFRESH_EVERY_S).is_ok());
 }

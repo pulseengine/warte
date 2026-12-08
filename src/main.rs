@@ -277,19 +277,19 @@ async fn main() -> anyhow::Result<()> {
                 valid_hours,
                 any_agent,
                 mut rights,
+                only,
                 owner,
             } => {
                 let config = Config::load_at(config_path.as_deref())?;
                 if any_agent {
                     rights.push(warte::auth::RIGHT_ANY_AGENT.to_string());
                 }
-                let t = warte::auth::mint_agent_token_owned(
-                    &config,
-                    &agent_id,
-                    valid_hours,
-                    &rights,
-                    owner.as_deref(),
-                )?;
+                let mint = if only {
+                    warte::auth::mint_agent_token_only
+                } else {
+                    warte::auth::mint_agent_token_owned
+                };
+                let t = mint(&config, &agent_id, valid_hours, &rights, owner.as_deref())?;
                 println!("{t}");
             }
         },

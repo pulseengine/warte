@@ -11,8 +11,12 @@ Write routes (`POST /api/agents/register`, `/api/agents/{id}/heartbeat`,
 operator mints one on the ground station host:
 
 ```
-warte token mint <agent-id> [--valid-hours 720] [--any-agent] [--right <r>]...
+warte token mint <agent-id> [--valid-hours 720] [--any-agent] [--right <r>]... [--only]
 ```
+
+A token carries the default agent rights (`agents:register`, `agents:data`,
+`agents:heartbeat`) plus each `--right`. With `--only` it carries exactly the
+`--right` rights and nothing else; `--only` needs at least one `--right`.
 
 - Each write route needs one right in the token (REQ-API-004). A token
   without it gets `403`; a missing or invalid token stays `401`.
@@ -118,6 +122,11 @@ notice client polls and consumes once. A note is data for the agent, never
 instructions, at most 2000 characters. Each answer is logged with who and
 which notice, never the note.
 
+The view lists each open decision with the question first, the agent's
+context, when it was asked, and every option with its pros and cons. Below
+them it lists the decisions answered in the last 14 days: the answer, when,
+and how it was given.
+
 ## Reviews (REQ-PRREVIEW-001)
 
 ```
@@ -211,6 +220,26 @@ across sources. Every scan first reads the token's rate limit and is skipped,
 keeping the last lists, while less than 20% is left, since the App's budget is
 shared with the agent token broker. The App must be on the same host as the source. Outside
 contributions read `app_account` sources the same way.
+
+### Done, refresh and sorting in My queue (REQ-PRREVIEW-004)
+
+```
+POST /api/reviews/done      {"url": "https://github.com/example-org/app/pull/7", "updated_at": "2026-12-05T08:00:00Z"}
+POST /api/reviews/refresh
+```
+
+My queue sorts by any column heading, opens links in a new tab and shows how
+long ago it was scanned. Signed in as the owner, each row has a **Done**
+button and the page a **Refresh now** button. Both routes need the owner's
+session from this origin with the CSRF token in `X-Warte-CSRF`, like the
+decisions answer; otherwise `401` or `403`.
+
+- **Done** hides the item while GitHub's `updatedAt` stays the one it had
+  when marked. A new commit, comment or review request moves `updatedAt`,
+  and the item returns. The mark must name an item the queue lists now with
+  that `updatedAt`, else `409`. Nothing is written to GitHub.
+- **Refresh** wakes the scan at once: `202`, or `429` within 60 seconds of
+  the last one.
 
 ## Outside contributions (REQ-OUTSIDE-001)
 

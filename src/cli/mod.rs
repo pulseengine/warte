@@ -474,17 +474,17 @@ pub enum AgentClientCommands {
         #[command(subcommand)]
         action: OwnerActionCommands,
     },
-    /// Ask warte to re-run the failed and cancelled jobs of a run
-    /// (REQ-GHTOKEN-009): a failed, cancelled or timed-out run of a
-    /// repository the agent has actions:write on, not started by hand, at
-    /// most twice per run. Exit 0 when re-run, 1 when refused, 2 when warte
-    /// cannot be reached
     /// Submit or list workflow changes (REQ-WFPUSH-001): a signed commit
     /// that changes workflow files goes to the owner for approval in warte
     WorkflowChange {
         #[command(subcommand)]
         action: WorkflowChangeCommands,
     },
+    /// Ask warte to re-run the failed and cancelled jobs of a run
+    /// (REQ-GHTOKEN-009): a failed, cancelled or timed-out run of a
+    /// repository the agent has actions:write on, not started by hand, at
+    /// most twice per run. Exit 0 when re-run, 1 when refused, 2 when warte
+    /// cannot be reached
     Rerun {
         /// The repository (owner/name)
         #[arg(long)]
@@ -632,6 +632,11 @@ pub enum TokenCommands {
         /// (repeatable; an unknown right is an error)
         #[arg(long = "right", value_name = "RIGHT")]
         rights: Vec<String>,
+        /// Give the token exactly the --right rights, without the default
+        /// agent rights (agents:register, agents:data, agents:heartbeat);
+        /// needs at least one --right
+        #[arg(long)]
+        only: bool,
         /// The person the agent works for, by their login subject (shown in the
         /// app under My hours); the token then reads that person's attention
         /// schedule

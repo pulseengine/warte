@@ -1358,12 +1358,113 @@ async fn only_the_owner_answers_a_decision_from_this_page_and_it_reaches_the_age
         text.contains(r#"\"via\":\"warte\""#) && text.contains(r#"\"option_id\":\"quic\""#),
         "{text}"
     );
+    // the answered decision leaves the open cards and is listed as answered
+    let after = decisions_page(&s, &owner).await;
     assert!(
-        !decisions_page(&s, &owner)
-            .await
-            .contains("Pick the transport"),
-        "answered decisions disappear"
+        !after.contains(r#"data-notice="n1""#),
+        "answered decisions leave the open cards"
     );
+    let answered = after
+        .split("Answered in the last 14 days")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Answered list: {after}"));
+    assert!(
+        answered.contains("Pick the transport") && answered.contains("QUIC"),
+        "{answered}"
+    );
+}
+
+async fn post_queue(
+    s: &Server,
+    path: &str,
+    cookie: &str,
+    csrf: Option<&str>,
+    origin: Option<&str>,
+    body: &Value,
+) -> u16 {
+    let host = s.base.trim_start_matches("http://").to_string();
+    let mut r = client()
+        .post(format!("{}{path}", s.base))
+        .header("Cookie", cookie)
+        .json(body);
+    if let Some(t) = csrf {
+        r = r.header("X-Warte-CSRF", t);
+    }
+    if let Some(o) = origin {
+        r = r.header("Origin", o.replace("SELF", &host));
+    }
+    r.send().await.unwrap().status().as_u16()
+}
+
+// rivet: verifies REQ-PRREVIEW-004
+#[tokio::test]
+async fn only_the_owner_marks_queue_items_done_or_refreshes_from_this_page() {
+    let mark = json!({"url": "https://github.com/example-org/app/pull/7", "updated_at": "t1"});
+    for path in ["/api/reviews/done", "/api/reviews/refresh"] {
+        let open_s = serve(None).await;
+        assert_eq!(
+            post_queue(&open_s, path, "x=y", None, None, &mark).await,
+            401,
+            "{path} without [auth]"
+        );
+    }
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let csrf = decisions_page(&s, &owner)
+        .await
+        .split(r#"data-csrf=""#)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    *i.role.lock().unwrap() = "member".into();
+    let member = sign_in(&s, &i, "u2", "d2").await;
+    *i.role.lock().unwrap() = String::new();
+    let mcsrf = decisions_page(&s, &member)
+        .await
+        .split(r#"data-csrf=""#)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    for path in ["/api/reviews/done", "/api/reviews/refresh"] {
+        // planted: no session, no CSRF, a foreign origin, a member
+        assert_eq!(
+            post_queue(&s, path, "x=y", None, Some("http://SELF"), &mark).await,
+            401
+        );
+        assert_eq!(
+            post_queue(&s, path, &owner, None, Some("http://SELF"), &mark).await,
+            403
+        );
+        assert_eq!(
+            post_queue(
+                &s,
+                path,
+                &owner,
+                Some(&csrf),
+                Some("https://evil.example"),
+                &mark
+            )
+            .await,
+            403
+        );
+        assert_eq!(
+            post_queue(&s, path, &member, Some(&mcsrf), Some("http://SELF"), &mark).await,
+            403
+        );
+        // the owner from this page passes the gate; this server has no [reviews]
+        assert_eq!(
+            post_queue(&s, path, &owner, Some(&csrf), Some("http://SELF"), &mark).await,
+            404,
+            "{path}"
+        );
+    }
 }
 
 // rivet: verifies REQ-REPORTS-001

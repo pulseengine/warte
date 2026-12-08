@@ -482,6 +482,9 @@ pub async fn challenge(
     let Ok(r) = serde_json::from_slice::<ItemRef>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not an item reference");
     };
+    if let Err(why) = s.cfg.approval_ready() {
+        return plain(StatusCode::CONFLICT, why);
+    }
     let Some(it) = s
         .store
         .get(r.item)

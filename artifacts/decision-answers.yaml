@@ -48,3 +48,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-22T18:00:00Z
+
+  - id: REQ-DECIDE-002
+    type: requirement
+    title: A decision card says what to decide, why and since when, with each option's pros and cons, and answered decisions stay listed
+    status: verified
+    release: v1.6.75
+    description: "Owner feedback 2026-12-05. Each open decision SHALL show the question first, the agent's context, when it was asked (relative and absolute), and every option with its description, pros and cons, the recommended one marked. The red 'no case against given' mark SHALL show only when neither recommended_why carries an Against clause nor any option lists a con. Below the open cards the view SHALL list the decisions answered in the last 14 days with the chosen option, when and how it was answered, newest first."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-DECIDE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-05T09:00:00Z
+
+  - id: TEST-DECIDE-002
+    type: verification
+    title: The card's question, context, age, pros and cons, the red mark rule, and the answered list
+    status: verified
+    release: v1.6.75
+    description: "tests/decisions.rs a_decision_card_says_what_to_decide_when_it_was_asked_and_lists_the_answered: question, escaped context, 'asked 3 h ago' with the UTC time, pros and cons, the recommended option, no red mark when an option has cons and the mark when none has; the answered list keeps 14 days, leaves out unknown notices and shows the chosen label. tests/auth.rs only_the_owner_answers_a_decision_from_this_page_and_it_reaches_the_agent_once: the answered decision leaves the open cards and appears under Answered."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-05T09:00:00Z

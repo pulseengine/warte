@@ -115,9 +115,18 @@ It must be a bypass actor only on `agent-wf/*` branches, never on the default
 branch, so GitHub's own rules still gate the merge. Private repositories are
 refused.
 
-Mint the helper's warte token with only `push:claim`
-(`warte token mint push-helper --right push:claim`), and run the helper
-under its own user:
+The section starts without an approver, so the first credential can be
+enrolled: open `/workflow-changes/enrol` on the phone or security key, add
+the printed lines and restart. Until one is listed every approval is refused.
+Changing `rp_id` or `origin` means enrolling again under the new name: a
+credential is bound to the relying party it was created for.
+
+Mint the helper's warte token with exactly `push:claim` and nothing else
+(`warte token mint push-helper --only --right push:claim --valid-hours 2160`
+for 90 days), and run the helper under its own user. It reads the warte URL,
+CA and token from `--url`, `--ca-cert` and `--token-file`, or from
+`WARTE_URL`, `WARTE_CA_CERT` and `WARTE_TOKEN_FILE`, or from the
+`PULSEENGINE_WARTE_*` names agent sessions carry:
 
 ```
 warte push-helper --allowed-signers /path/agent-signers \

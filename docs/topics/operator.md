@@ -11,7 +11,7 @@ page lists every one, and `deploy/operator/` holds a template for each. The
 Health view's **Operator duties** panel and `GET /api/operator` (signed in)
 show which duties are met, late or not set up, judged from warte's own data.
 
-Templates use `warte.example.internal`, a `warte` system user and
+Templates use `warte.internal.example`, a `warte` system user and
 `org.example`: replace them with your own. Real hosts, addresses and tokens
 belong in your private infrastructure repository, never in a public one.
 
@@ -72,7 +72,7 @@ minute:
 
 ```bash
 warte probe token --host <this-host>          # on the ground station: one-time, 15 minutes
-warte probe enroll <token> --ground https://warte.example.internal/warte
+warte probe enroll <token> --ground https://warte.internal.example/warte
 ```
 
 Then `warte-probe.timer` (Linux) or `warte-probe.plist` (macOS) runs

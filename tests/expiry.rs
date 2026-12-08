@@ -52,9 +52,9 @@ fn ends(i: &Item) -> i64 {
 // rivet: verifies REQ-PREDICT-004
 #[test]
 fn certificates_are_named_by_their_place_in_the_chain() {
-    let (root, rk) = cert("root.example.internal", 400, true, None);
-    let (inter, ik) = cert("inter.example.internal", 200, true, Some((&root, &rk)));
-    let (leaf, _) = cert("leaf.example.internal", 20, false, Some((&inter, &ik)));
+    let (root, rk) = cert("root.internal.example", 400, true, None);
+    let (inter, ik) = cert("inter.internal.example", 200, true, Some((&root, &rk)));
+    let (leaf, _) = cert("leaf.internal.example", 20, false, Some((&inter, &ik)));
     let items = certificates(
         Kind::Tls,
         "proxy",
@@ -115,12 +115,12 @@ async fn an_endpoint_s_chain_is_read_without_trusting_it() {
     // an internal CA nobody trusts, as a proxy's own would be
     let (root, rk) = cert("Local Root", 3650, true, None);
     let (inter, ik) = cert("Local Intermediate", 5, true, Some((&root, &rk)));
-    let (leaf, lk) = cert("warte.example.internal", 60, false, Some((&inter, &ik)));
+    let (leaf, lk) = cert("warte.internal.example", 60, false, Some((&inter, &ik)));
     let addr = tls_server(vec![leaf.der().to_vec(), inter.der().to_vec()], &lk).await;
     let t = TlsTarget {
         label: "dashboard".into(),
         address: addr.to_string(),
-        server_name: Some("warte.example.internal".into()),
+        server_name: Some("warte.internal.example".into()),
     };
     let ders = fetch(&t, Duration::from_secs(5)).await.unwrap();
     assert_eq!(ders.len(), 2);
@@ -163,7 +163,7 @@ async fn an_endpoint_s_chain_is_read_without_trusting_it() {
     let shown = serde_json::to_string(&r).unwrap() + &panel(&r, now()) + &f[0].text;
     assert!(!shown.contains("127.0.0.1"), "{shown}");
     assert!(!shown.contains(&addr.port().to_string()), "{shown}");
-    assert!(!shown.contains("example.internal"), "{shown}");
+    assert!(!shown.contains("internal.example"), "{shown}");
 }
 
 // rivet: verifies REQ-PREDICT-004
@@ -319,7 +319,7 @@ fn the_documented_section_is_a_working_one() {
     c.check().unwrap();
     assert!(!c.tls.is_empty() && !c.pem.is_empty() && !c.date.is_empty());
     for t in &c.tls {
-        assert!(t.address.contains("example.internal"), "{}", t.address);
+        assert!(t.address.contains("internal.example"), "{}", t.address);
     }
 }
 

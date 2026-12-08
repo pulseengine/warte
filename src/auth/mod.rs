@@ -30,7 +30,7 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
 /// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 10] = [
+pub const LOGIN_WRITES: [(&str, &str); 12] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
     ("POST", "/api/security/accept"),
@@ -43,6 +43,9 @@ pub const LOGIN_WRITES: [(&str, &str); 10] = [
     ("POST", "/api/workflow-changes/approve"),
     ("POST", "/api/workflow-changes/refuse"),
     ("POST", "/api/workflow-changes/enrol"),
+    // My queue: hide an item until it changes, and scan now (REQ-PRREVIEW-004)
+    ("POST", "/api/reviews/done"),
+    ("POST", "/api/reviews/refresh"),
 ];
 
 pub const PROBE_OPEN_PATHS: [&str; 5] = [
@@ -714,6 +717,31 @@ pub fn mint_agent_token_owned(
     extra: &[String],
     owner: Option<&str>,
 ) -> anyhow::Result<String> {
+    mint(config, agent_id, hours, extra, owner, true)
+}
+
+/// A token carrying exactly `rights`, without the default `AGENT_RIGHTS`
+/// (`warte token mint --only`): the push helper's token holds `push:claim`
+/// and nothing else (REQ-WFPUSH-001).
+pub fn mint_agent_token_only(
+    config: &crate::Config,
+    agent_id: &str,
+    hours: i64,
+    rights: &[String],
+    owner: Option<&str>,
+) -> anyhow::Result<String> {
+    anyhow::ensure!(!rights.is_empty(), "--only needs at least one --right");
+    mint(config, agent_id, hours, rights, owner, false)
+}
+
+fn mint(
+    config: &crate::Config,
+    agent_id: &str,
+    hours: i64,
+    extra: &[String],
+    owner: Option<&str>,
+    defaults: bool,
+) -> anyhow::Result<String> {
     anyhow::ensure!(!agent_id.trim().is_empty(), "agent id is empty");
     if let Some(o) = owner {
         anyhow::ensure!(
@@ -734,7 +762,11 @@ pub fn mint_agent_token_owned(
             known_rights().join(", ")
         );
     }
-    let mut rights: Vec<String> = AGENT_RIGHTS.iter().map(|r| r.to_string()).collect();
+    let mut rights: Vec<String> = if defaults {
+        AGENT_RIGHTS.iter().map(|r| r.to_string()).collect()
+    } else {
+        Vec::new()
+    };
     for r in extra {
         if !rights.contains(r) {
             rights.push(r.clone());
