@@ -228,7 +228,7 @@ fn cli_prints_only_the_token_on_stdout() {
 // ── REQ-API-004: rights and agent binding on the mutating routes ─────────
 
 /// Every right a route can require, plus the agent-binding override.
-const ALL_RIGHTS: [&str; 15] = [
+const ALL_RIGHTS: [&str; 17] = [
     "agents:register",
     "agents:heartbeat",
     "agents:data",
@@ -243,11 +243,13 @@ const ALL_RIGHTS: [&str; 15] = [
     "reports:write:seam-check",
     "alerts:triage",
     "push:claim",
+    "lanes:run",
+    "lanes:findings",
     "agents:any",
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 23] = [
+const ROUTES: [(&str, &str); 28] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -271,6 +273,11 @@ const ROUTES: [(&str, &str); 23] = [
     ("/api/agents/{id}/workflow-push/report", "push:claim"),
     ("/api/reports/seam-check", "reports:write:seam-check"),
     ("/api/alerts/triage/verdict", "alerts:triage"),
+    ("/api/lanes/{id}/start", "lanes:run"),
+    ("/api/lanes/{id}/report", "lanes:run"),
+    ("/api/agents/{id}/findings", "lanes:findings"),
+    ("/api/agents/{id}/findings/accept", "lanes:findings"),
+    ("/api/agents/{id}/findings/fixed", "lanes:findings"),
 ];
 
 fn token_with(s: &Server, agent: &str, rights: &[&str]) -> String {
@@ -355,6 +362,9 @@ async fn every_route_accepts_a_token_with_its_right() {
             && !path.ends_with("/triage/verdict")
             && !path.ends_with("/news/state")
             && !path.ends_with("/update")
+            // without [lanes] the lane and finding routes answer 404
+            && !path.contains("/lanes/")
+            && !path.contains("/findings")
         {
             assert!(got < 300, "{path} with only {right}: {got}");
         }

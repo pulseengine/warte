@@ -355,6 +355,22 @@ With `[alert_triage]`, a triage agent marks each alert real or noise before
 it pages; see the `alert-triage` topic. The default, `mode = "shadow"`,
 changes nothing about paging.
 
+With `[lanes]`, every release candidate (an open pull request to the default
+branch that changes a version) gets one cold adversarial review; see the
+`adversarial-lanes` topic. It needs `[github_app]` with an installation for
+each account, and a runner with a `lanes:run` token.
+
+```toml
+[lanes]
+accounts = ["example-org"]          # whose open pull requests are scanned
+# skip = ["example-org/docs-only"]
+# max_minutes = 45
+# max_tokens = 400000
+# shadow_lanes = 4
+# max_file_checks_per_hour = 60
+# interval_s = 600
+```
+
 ## Expiry dates
 
 What runs out, and when (REQ-PREDICT-004). Without any section warte

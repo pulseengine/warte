@@ -1552,6 +1552,9 @@ pub mod cli {
                     }
                 };
             }
+            AgentClientCommands::Findings { action } => {
+                return crate::lanes::client::run(action).await
+            }
             AgentClientCommands::Rerun { repo, run, conn } => {
                 return crate::rerun::client(conn, repo, run).await
             }

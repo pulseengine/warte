@@ -40,6 +40,7 @@ pub mod hub;
 pub mod incidents;
 pub mod jobs;
 pub mod jsonl;
+pub mod lanes;
 pub mod login;
 pub mod migrate;
 pub mod nav;

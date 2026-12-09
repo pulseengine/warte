@@ -223,6 +223,22 @@ pub fn current_contract() -> AgentContract {
                 auth_required: true,
                 required_right: right_for("/api/alerts/triage/verdict"),
             },
+            ContractOperation {
+                name: "post_lane_report".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{ model, tokens, minutes, executions: [{kind: probe|mutant, target, exit_code, result}], findings: [{severity: high|medium|low, class, summary, repro, confidential}], rechecks?: [{finding_id, red_then_green}] } (warte.lanes.v1)".to_string(),
+                response_type: "{ id, status: done|capped|read-only, findings, reopened }; 404 unknown lane; 409 not running or reported; 422 unknown field or over a limit".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/lanes/{id}/report"),
+            },
+            ContractOperation {
+                name: "post_finding_fixed".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{ id, commit, test, red_run, green_run } (warte.lanes.v1)".to_string(),
+                response_type: "the finding; 403 repository not assigned; 409 not accepted; 422 evidence refused, with the reason".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/findings/fixed"),
+            },
         ],
         data_types: vec![
             ContractDataType {
@@ -272,7 +288,7 @@ mod tests {
     fn test_agent_contract() {
         let contract = current_contract();
         assert_eq!(contract.version, "0.1.0");
-        assert_eq!(contract.operations.len(), 16);
+        assert_eq!(contract.operations.len(), 18);
         assert_eq!(contract.data_types.len(), 3);
 
         // Every operation requires auth; every mutating route's right is listed.

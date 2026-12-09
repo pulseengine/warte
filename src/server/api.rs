@@ -63,6 +63,26 @@ pub fn build_routes() -> Router<AppState> {
             "/agents/{id}/owner-actions/list",
             post(api_agent_owner_actions),
         )
+        // a repository's session and its adversarial findings (REQ-LANE-004)
+        .route(
+            "/agents/{id}/findings",
+            post(crate::lanes::routes::agent_list),
+        )
+        .route(
+            "/agents/{id}/findings/accept",
+            post(crate::lanes::routes::agent_accept),
+        )
+        .route(
+            "/agents/{id}/findings/fixed",
+            post(crate::lanes::routes::agent_fixed),
+        )
+        // the adversarial lane runner (REQ-LANE-003)
+        .route("/lanes/{id}/start", post(crate::lanes::routes::start))
+        .route(
+            "/lanes/{id}/report",
+            post(crate::lanes::routes::report)
+                .layer(axum::extract::DefaultBodyLimit::max(crate::lanes::MAX_BODY)),
+        )
         .route("/agents/{id}/data", post(capture_data))
         .route("/access/grant", post(grant_access))
         .route("/access/revoke", post(revoke_access))
@@ -110,6 +130,24 @@ pub fn build_routes() -> Router<AppState> {
         .route("/alerts/triage/pending", get(api_alert_triage_pending))
         .route("/alerts/triage/verdict", post(api_alert_triage_verdict))
         .route("/alerts/owner-verdict", post(api_alert_owner_verdict))
+        .route("/lanes", get(crate::lanes::routes::list))
+        .route("/lanes/pending", get(crate::lanes::routes::pending))
+        .route(
+            "/lanes/findings/accept",
+            post(crate::lanes::routes::owner_accept),
+        )
+        .route(
+            "/lanes/findings/reject",
+            post(crate::lanes::routes::owner_reject),
+        )
+        .route(
+            "/lanes/findings/close",
+            post(crate::lanes::routes::owner_close),
+        )
+        .route(
+            "/lanes/findings/fixed",
+            post(crate::lanes::routes::owner_fixed),
+        )
         .route("/watch", get(api_watch))
         .route("/eta", get(api_eta))
         .route("/history/fleet", get(api_history_fleet))
@@ -307,7 +345,7 @@ fn plain(code: StatusCode, msg: &str) -> axum::response::Response {
 }
 
 /// The hub's latest snapshot and when it arrived, or why there is none (a 503).
-fn fleet(state: &AppState) -> Result<(crate::hub::model::Snapshot, i64), &'static str> {
+pub(crate) fn fleet(state: &AppState) -> Result<(crate::hub::model::Snapshot, i64), &'static str> {
     let hub = state.hub.as_ref().ok_or("no ground station configured")?;
     hub.snapshot().ok_or("no snapshot received yet")
 }
@@ -365,9 +403,22 @@ async fn api_admission(
     let Some(kind) = q.get("kind").and_then(|k| crate::admission::Kind::parse(k)) else {
         return plain(
             StatusCode::BAD_REQUEST,
-            "kind must be one of docs, fix, feature, security, red-main",
+            "kind must be one of docs, fix, feature, security, red-main, release",
         );
     };
+    // a release waits on adversarial findings only, never on the queue
+    // (REQ-LANE-005); the reason never says more than that one is open
+    if kind == crate::admission::Kind::Release {
+        let blocked = match &state.config.lanes {
+            Some(c) => {
+                crate::lanes::store::Store::new(state.db.pool().clone(), c.shadow_lanes)
+                    .release_blocked(&crate::lanes::norm_repo(repo))
+                    .await
+            }
+            None => false,
+        };
+        return Json(crate::admission::release(blocked)).into_response();
+    }
     match fleet(&state) {
         Ok((s, received)) => Json(crate::admission::admit(
             &s,
@@ -2708,7 +2759,7 @@ pub async fn seams_partial(State(state): State<AppState>) -> axum::response::Res
 /// Who may read the reviews (REQ-PRREVIEW-001): with `[auth]` the login gate
 /// already required a signed-in user; without it, only a warte bound to
 /// loopback, since PR titles and authors are private work data.
-fn reviews_allowed(state: &AppState) -> bool {
+pub(crate) fn reviews_allowed(state: &AppState) -> bool {
     state.login.is_some()
         || state
             .config
@@ -2772,7 +2823,7 @@ async fn queue_done_marks(state: &AppState) -> crate::reviews::DoneMarks {
 }
 
 /// The owner's session from this page, or the answer refusing it.
-fn owner_session(
+pub(crate) fn owner_session(
     state: &AppState,
     headers: &axum::http::HeaderMap,
 ) -> Result<String, Box<axum::response::Response>> {

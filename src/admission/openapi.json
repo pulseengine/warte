@@ -44,10 +44,10 @@
     "/api/admission": {
       "get": {
         "summary": "Should an agent open a PR of this kind in this repo now?",
-        "description": "security and red-main are always open. docs batch whenever the repo has CI in flight. fix and feature use thresholds kept in warte. Stale data (snapshot older than 5 minutes) never gates: the verdict is open and the reason says so.",
+        "description": "security and red-main are always open. release is held only while the repository has an accepted high adversarial finding past its shadow lanes, with the reason \"open adversarial finding\" and nothing more specific; it does not need the ground station. docs batch whenever the repo has CI in flight. fix and feature use thresholds kept in warte. Stale data (snapshot older than 5 minutes) never gates: the verdict is open and the reason says so.",
         "parameters": [
           {"name": "repo", "in": "query", "required": true, "description": "Repository name without the org", "schema": {"type": "string"}},
-          {"name": "kind", "in": "query", "required": true, "schema": {"type": "string", "enum": ["docs", "fix", "feature", "security", "red-main"]}}
+          {"name": "kind", "in": "query", "required": true, "schema": {"type": "string", "enum": ["docs", "fix", "feature", "security", "red-main", "release"]}}
         ],
         "responses": {
           "200": {"description": "Admission verdict", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Admission"}}}},

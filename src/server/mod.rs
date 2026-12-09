@@ -128,6 +128,7 @@ pub async fn serve(config: Config, db: Database) -> anyhow::Result<()> {
         crate::routing::run::spawn(state.clone(), r); // REQ-ROUTE-001
     }
     crate::owneractions::resolve::spawn(state.clone()); // REQ-OWNERACT-003
+    crate::lanes::scan::spawn(state.clone()); // REQ-LANE-001
     let history = state.machines.as_ref().and_then(|m| m.history().cloned());
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
@@ -393,6 +394,24 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         r.check().map_err(anyhow::Error::msg)?;
         if config.github_app.is_none() {
             anyhow::bail!("[routing] needs [github_app]: warte reads runs with the App");
+        }
+    }
+    if let Some(l) = config.lanes.as_mut() {
+        l.check().map_err(anyhow::Error::msg)?;
+        l.normalise();
+    }
+    if let Some(l) = &config.lanes {
+        let Some(app) = &config.github_app else {
+            anyhow::bail!(
+                "[lanes] needs [github_app]: warte reads pull requests and runs with the App"
+            );
+        };
+        if let Some(a) = l
+            .accounts
+            .iter()
+            .find(|a| app.installation_for(a).is_none())
+        {
+            anyhow::bail!("[lanes] accounts: the GitHub App has no installation for {a}");
         }
     }
     crate::owneractions::check_config(&config).map_err(anyhow::Error::msg)?;

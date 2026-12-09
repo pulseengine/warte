@@ -89,7 +89,9 @@ until warte admit --repo spar --kind feature; do sleep 600; done   # wait out a 
 
 Exit codes: `0` open, `10` batch, `11` hold, `1` anything else (warte
 unreachable, a refused request, an unknown verdict): an error is never a go.
-`--kind` is `docs`, `fix`, `feature`, `security` or `red-main`. It shares
+`--kind` is `docs`, `fix`, `feature`, `security`, `red-main` or `release`
+(held only while the repository has an open adversarial finding, see
+`warte docs adversarial-lanes`). It shares
 `--url`/`WARTE_URL` and `--ca-cert`/`WARTE_CA_CERT` with `warte watch`.
 
 ## warte probe
