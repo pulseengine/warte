@@ -52,6 +52,17 @@ pub struct Chore {
     /// `run:<name>:<id>`.
     #[serde(skip)]
     pub key: Option<String>,
+    /// Set on an adversarial finding's chore: its buttons.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<LaneChore>,
+}
+
+/// An adversarial finding's chore: the finding and the owner's buttons for
+/// it, each posting to `/api/lanes/findings/{action}` (REQ-LANE-006).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LaneChore {
+    pub finding: i64,
+    pub actions: Vec<&'static str>,
 }
 
 /// What warte verified, for ranking posted items.
@@ -168,6 +179,7 @@ pub fn chore(i: &Item, agent: &str, waits: &BTreeMap<String, usize>, ctx: &Ctx) 
         stale: i.stale,
         done_when: Some(a.done_when.clone()),
         key: key_of(&i.done_when),
+        lane: None,
     }
 }
 
@@ -255,6 +267,7 @@ pub fn red_main(org: &str, r: &crate::briefing::RedRun, now: i64) -> Chore {
         stale: false,
         done_when: None,
         key: Some(format!("run:{}:{}", r.repo.to_ascii_lowercase(), r.run)),
+        lane: None,
     }
 }
 
@@ -288,6 +301,7 @@ pub fn finding(o: &crate::findings::Open, now: i64) -> Chore {
         stale: false,
         done_when: None,
         key: None,
+        lane: None,
     }
 }
 
@@ -333,6 +347,7 @@ pub fn pull_requests(prs: &[crate::reviews::Pr], rule: &MergeRule, now: i64) -> 
             stale: false,
             done_when: None,
             key: Some(key.clone()),
+            lane: None,
         };
         if only_owner && p.build == "green" && !labelled && p.decision != "CHANGES_REQUESTED" {
             if seen.insert(key.clone()) {

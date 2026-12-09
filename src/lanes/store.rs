@@ -567,6 +567,78 @@ impl Store {
         all
     }
 
+    /// Per repository, what its lanes cost and found (REQ-LANE-006): lanes
+    /// run (ended done, capped or read-only), the tokens they reported,
+    /// findings accepted (and not rejected since), reopened after fixed, and
+    /// the clean streak. Sorted by repository.
+    pub async fn repo_stats(&self) -> Vec<super::views::RepoStats> {
+        let lanes: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT repo, COUNT(*), COALESCE(SUM(tokens), 0) FROM lanes WHERE status IN ('done', 'capped', 'read-only') GROUP BY repo ORDER BY repo",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let found: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT repo, SUM(CASE WHEN accepted_at IS NOT NULL AND status != 'rejected' THEN 1 ELSE 0 END), COALESCE(SUM(reopened), 0) FROM lane_findings GROUP BY repo",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let mut out = vec![];
+        for (repo, n, tokens) in lanes {
+            let (accepted, reopened) = found
+                .iter()
+                .find(|f| f.0 == repo)
+                .map(|f| (f.1, f.2))
+                .unwrap_or((0, 0));
+            let streak = self.streak(&repo).await;
+            out.push(super::views::RepoStats {
+                repo,
+                lanes: n,
+                tokens,
+                accepted,
+                reopened,
+                streak,
+            });
+        }
+        out
+    }
+
+    /// The fleet's numbers for the 4-week kill criteria (REQ-LANE-007).
+    /// None when they cannot be read.
+    pub async fn totals(&self) -> Option<super::kill::Totals> {
+        let (lanes, first_end): (i64, Option<i64>) = sqlx::query_as(
+            "SELECT SUM(CASE WHEN status IN ('done', 'capped') THEN 1 ELSE 0 END), MIN(ended_at) FROM lanes WHERE status IN ('done', 'capped', 'read-only') AND ended_at IS NOT NULL",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map(|(n, f): (Option<i64>, Option<i64>)| (n.unwrap_or(0), f))
+        .ok()?;
+        let (accepted, rejected): (Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT SUM(CASE WHEN accepted_at IS NOT NULL AND status != 'rejected' THEN 1 ELSE 0 END), SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) FROM lane_findings",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .ok()?;
+        Some(super::kill::Totals {
+            lanes,
+            accepted: accepted.unwrap_or(0),
+            rejected: rejected.unwrap_or(0),
+            first_end,
+        })
+    }
+
+    /// Record that the kill flag of `window` was posted; false when it was
+    /// already (or the record failed): then nothing is posted.
+    pub async fn claim_kill_window(&self, window: i64, now: i64) -> bool {
+        sqlx::query("INSERT OR IGNORE INTO lane_kill_flags (period, posted_at) VALUES (?, ?)")
+            .bind(window)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .is_ok_and(|r| r.rows_affected() == 1)
+    }
+
     /// The lanes, newest first.
     pub async fn lanes(&self, limit: i64) -> Vec<Lane> {
         sqlx::query_as::<_, Lane>(concat!(

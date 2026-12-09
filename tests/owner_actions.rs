@@ -805,8 +805,13 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     );
     assert_eq!(merged.len(), 8 + 1, "the config#5 merge is added");
     // the view: ranks and reasons, unblocks or "not said", undo, escaping
-    let html =
-        warte::owneractions::ranked_view("<h3>Decisions</h3>", &merged, &BTreeMap::new(), "tok");
+    let html = warte::owneractions::ranked_view(
+        "<h3>Decisions</h3>",
+        &merged,
+        &BTreeMap::new(),
+        "tok",
+        true,
+    );
     let d = html.find("<h3>Decisions</h3>").unwrap();
     let ch = html.find("<h3>Chores</h3>").unwrap();
     assert!(d < ch, "decisions first");

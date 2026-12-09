@@ -486,7 +486,13 @@ pub async fn briefing_partial(
 
 /// HTMX partial: costs (REQ-COSTS-001).
 pub async fn costs_partial(State(state): State<crate::server::AppState>) -> Response {
-    Html(costs::view(state.costs.as_deref(), crate::hub::now())).into_response()
+    let mut html = costs::view(state.costs.as_deref(), crate::hub::now());
+    // with [lanes]: what the adversarial lanes cost and found (REQ-LANE-006)
+    if let Some(c) = &state.config.lanes {
+        let s = crate::lanes::store::Store::new(state.db.pool().clone(), c.shadow_lanes);
+        html.push_str(&crate::lanes::views::costs(&s.repo_stats().await));
+    }
+    Html(html).into_response()
 }
 
 /// HTMX partial: agents list.
