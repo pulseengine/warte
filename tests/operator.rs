@@ -184,7 +184,7 @@ fn templates_hold_placeholders_only() {
     let files = templates();
     assert!(files.len() >= 10, "{files:?}");
     let allowed = |h: &str| {
-        h.ends_with("example.internal")
+        h.ends_with(".internal.example")
             || h == "www.apple.com" // the plist DTD
             || h.starts_with("org.example")
             || [

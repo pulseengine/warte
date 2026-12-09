@@ -1,5 +1,5 @@
 # Shared by the job scripts. Sourced, not run.
-# WARTE_URL      warte's base URL, e.g. https://warte.example.internal/warte
+# WARTE_URL      warte's base URL, e.g. https://warte.internal.example/warte
 # WARTE_CA_CERT  optional: PEM CA for a proxy signed by a local CA
 # The job's token is read from a file, never from the command line or the
 # environment: $CREDENTIALS_DIRECTORY/warte-token under systemd

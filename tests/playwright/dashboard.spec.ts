@@ -485,7 +485,7 @@ test.describe("app switcher", () => {
       await waitForHtmx(page);
       await page.evaluate(() => {
         const el = document.getElementById("who")!;
-        el.textContent = "owner@pulseengine.example.internal · owner · ";
+        el.textContent = "owner@pulseengine.internal.example · owner · ";
         for (const t of ["My hours", "Sign out"]) {
           const a = document.createElement("a");
           a.href = "#";

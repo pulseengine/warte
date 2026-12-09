@@ -160,6 +160,8 @@ pub fn build_routes() -> Router<AppState> {
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
         )
+        .route("/reviews/done", axum::routing::post(api_reviews_done))
+        .route("/reviews/refresh", axum::routing::post(api_reviews_refresh))
         .route(
             "/reports/seam-check",
             axum::routing::post(api_report_seam_check).layer(axum::extract::DefaultBodyLimit::max(
@@ -2248,9 +2250,13 @@ pub async fn decisions_partial(
     };
     let (rows, answers) = decision_rows(&state).await;
     let ds = crate::decisions::open(&rows, &answers, &always_open(&state));
-    axum::response::Html(crate::decisions::view(
+    let now = crate::hub::now();
+    let recent = crate::decisions::answered_recent(&rows, &answers, now);
+    axum::response::Html(crate::decisions::page(
         &ds,
+        &recent,
         &state.tokens.csrf_token(&session),
+        now,
     ))
     .into_response()
 }
@@ -2726,6 +2732,7 @@ async fn api_reviews(State(state): State<AppState>) -> axum::response::Response 
 
 pub async fn reviews_partial(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
     let body = if !reviews_allowed(&state) {
@@ -2733,13 +2740,141 @@ pub async fn reviews_partial(
     } else {
         match &state.reviews {
             None => r#"<div class="overview"><h2>My queue</h2><p class="empty">No <code>[reviews]</code> configured: it needs your own read-only GitHub token for each host.</p></div>"#.to_string(),
-            Some(s) => crate::reviews::view(
-                &s.lock().map(|g| g.clone()).unwrap_or_default(),
-                q.get("account").map(String::as_str),
-            ),
+            Some(s) => {
+                // the owner's session: Done and Refresh buttons, and the marks
+                let csrf = state
+                    .login
+                    .as_ref()
+                    .and_then(|l| l.identity_of(&headers, crate::hub::now()))
+                    .filter(|(_, who)| who.role == crate::login::Role::Owner)
+                    .map(|(session, _)| state.tokens.csrf_token(&session));
+                let done = queue_done_marks(&state).await;
+                crate::reviews::view_with(
+                    &s.lock().map(|g| g.clone()).unwrap_or_default(),
+                    q.get("account").map(String::as_str),
+                    &done,
+                    csrf.as_deref(),
+                    crate::hub::now(),
+                )
+            }
         }
     };
     axum::response::Html(body).into_response()
+}
+
+async fn queue_done_marks(state: &AppState) -> crate::reviews::DoneMarks {
+    sqlx::query_as::<_, (String, String)>("SELECT url, updated_at FROM queue_done")
+        .fetch_all(state.db.pool())
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+/// The owner's session from this page, or the answer refusing it.
+fn owner_session(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<String, Box<axum::response::Response>> {
+    let Some(login) = state.login.as_ref() else {
+        return Err(Box::new(plain(
+            StatusCode::UNAUTHORIZED,
+            "this needs [auth]",
+        )));
+    };
+    let Some((session, who)) = login.identity_of(headers, crate::hub::now()) else {
+        return Err(Box::new(plain(StatusCode::UNAUTHORIZED, "sign in first")));
+    };
+    let csrf = headers.get("x-warte-csrf").and_then(|v| v.to_str().ok());
+    if !same_origin(headers) || csrf != Some(state.tokens.csrf_token(&session).as_str()) {
+        return Err(Box::new(plain(StatusCode::FORBIDDEN, "not from this page")));
+    }
+    if who.role != crate::login::Role::Owner {
+        return Err(Box::new(plain(StatusCode::FORBIDDEN, "only the owner")));
+    }
+    Ok(who.name)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoneRequest {
+    url: String,
+    updated_at: String,
+}
+
+/// Mark a queue item done (REQ-PRREVIEW-004): hidden until its updatedAt
+/// moves. Only an item the queue lists now, with the updatedAt it has now.
+async fn api_reviews_done(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let who = match owner_session(&state, &headers) {
+        Ok(w) => w,
+        Err(r) => return *r,
+    };
+    let Ok(req) = serde_json::from_slice::<DoneRequest>(&body) else {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a done mark");
+    };
+    let Some(shared) = &state.reviews else {
+        return plain(StatusCode::NOT_FOUND, "no [reviews] configured");
+    };
+    let listed = shared
+        .lock()
+        .map(|q| {
+            q.accounts.iter().any(|s| {
+                s.prs
+                    .iter()
+                    .any(|p| p.url == req.url && p.updated_at == req.updated_at)
+                    || s.items
+                        .iter()
+                        .any(|i| i.url == req.url && i.updated_at == req.updated_at)
+            })
+        })
+        .unwrap_or(false);
+    if !listed || req.updated_at.is_empty() {
+        return plain(
+            StatusCode::CONFLICT,
+            "the queue does not list it like that any more; reload",
+        );
+    }
+    let r = sqlx::query(
+        "INSERT INTO queue_done (url, updated_at, marked_at, marked_by) VALUES (?, ?, ?, ?) \
+         ON CONFLICT(url) DO UPDATE SET updated_at = excluded.updated_at, marked_at = excluded.marked_at, marked_by = excluded.marked_by",
+    )
+    .bind(&req.url)
+    .bind(&req.updated_at)
+    .bind(crate::hub::now())
+    .bind(&who)
+    .execute(state.db.pool())
+    .await;
+    match r {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not store the mark",
+        ),
+    }
+}
+
+/// Scan the queue now (REQ-PRREVIEW-004), at most once a minute.
+async fn api_reviews_refresh(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    if let Err(r) = owner_session(&state, &headers) {
+        return *r;
+    }
+    if state.reviews.is_none() {
+        return plain(StatusCode::NOT_FOUND, "no [reviews] configured");
+    }
+    match crate::reviews::request_refresh(crate::hub::now()) {
+        Ok(()) => (StatusCode::ACCEPTED, "scanning").into_response(),
+        Err(wait) => plain(
+            StatusCode::TOO_MANY_REQUESTS,
+            &format!("scanned a moment ago; try again in {wait} s"),
+        ),
+    }
 }
 
 /// A host's security findings, sent by its enrolled probe as the signed

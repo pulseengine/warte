@@ -99,3 +99,69 @@ fn only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape() {
         .unwrap_err()
         .starts_with("note"));
 }
+
+// rivet: verifies REQ-DECIDE-002
+#[test]
+fn a_decision_card_says_what_to_decide_when_it_was_asked_and_lists_the_answered() {
+    use warte::decisions::{answered_recent, page, Decision};
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-05T10:00:00Z")
+        .unwrap()
+        .timestamp();
+    let n = json!({"id": "n1", "revision": 1, "kind": "needs-decision", "status": "open",
+        "created_at": "2026-12-05T07:00:00Z", "agent": "warte", "title": "Agent tokens: checks?",
+        "question": "Should agent tokens carry checks: read?",
+        "body": "rythm gets <403> reading check runs.",
+        "recommended": "add", "recommended_why": "the App already holds it",
+        "options": [
+            {"id": "add", "label": "Add it", "description": "next batch",
+             "pros": ["private repos readable"], "cons": ["one more read permission"]},
+            {"id": "no", "label": "Keep", "description": "", "pros": [], "cons": []}]});
+    let d = Decision {
+        agent_row: "row".into(),
+        notice: n.clone(),
+        urgent: false,
+    };
+    let html = page(std::slice::from_ref(&d), &[], "tok", now);
+    assert!(html.contains("<b>You decide:</b> Should agent tokens carry checks: read?"));
+    assert!(
+        html.contains("rythm gets &lt;403&gt; reading check runs."),
+        "{html}"
+    );
+    assert!(
+        html.contains("asked 3 h ago (2026-12-05 07:00 UTC)"),
+        "{html}"
+    );
+    assert!(html.contains("<li>private repos readable</li>"));
+    assert!(html.contains("<li>one more read permission</li>"));
+    assert!(html.contains("Add it (recommended)"));
+    assert!(html.contains("1 waiting"));
+    // cons on an option are a case against: no red mark
+    assert!(!html.contains("no case against given"), "{html}");
+    let mut bare = d.clone();
+    bare.notice["options"][0]["cons"] = json!([]);
+    assert!(page(&[bare], &[], "tok", now).contains("no case against given"));
+
+    // answered: listed with the chosen label, newest first, 14 days back
+    let rows = vec![("row".to_string(), n.clone())];
+    let answers = vec![
+        json!({"notice_id": "n1", "revision": 1, "option_id": "add",
+               "answered_at": "2026-12-05T09:00:00Z", "via": "warte"}),
+        json!({"notice_id": "n1", "revision": 1, "option_id": "no",
+               "answered_at": "2026-11-01T09:00:00Z", "via": "terminal"}),
+        json!({"notice_id": "gone", "revision": 1, "option_id": "x",
+               "answered_at": "2026-12-05T09:00:00Z", "via": "warte"}),
+    ];
+    let recent = answered_recent(&rows, &answers, now);
+    assert_eq!(
+        recent.len(),
+        1,
+        "older than 14 days and unknown notices are left out"
+    );
+    let html = page(&[], &recent, "tok", now);
+    assert!(html.contains("No decision waits for you."));
+    assert!(html.contains("Answered in the last 14 days (1)"));
+    assert!(
+        html.contains("<td>Add it</td>") && html.contains("60 min ago"),
+        "{html}"
+    );
+}

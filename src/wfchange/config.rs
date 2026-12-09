@@ -57,7 +57,7 @@ pub struct WorkflowPushConfig {
     /// WebAuthn relying party id and the exact origin the approve page is served on.
     pub rp_id: String,
     pub origin: String,
-    #[serde(rename = "approver")]
+    #[serde(rename = "approver", default)]
     pub approvers: Vec<Approver>,
     /// ssh allowed_signers file the submitted commit's signature must verify against.
     pub allowed_signers: PathBuf,
@@ -106,9 +106,8 @@ impl WorkflowPushConfig {
         {
             return Err("[workflow_push] rp_id must be the origin's host or a parent of it".into());
         }
-        if self.approvers.is_empty() {
-            return Err("[workflow_push] needs at least one [[workflow_push.approver]]".into());
-        }
+        // no approver yet is allowed: the enrol page works and every
+        // approval is refused until one is listed (REQ-WFPUSH-003)
         for a in &self.approvers {
             super::webauthn::unb64(&a.id)
                 .map_err(|_| "[workflow_push] approver id is not base64url")?;
@@ -128,6 +127,15 @@ impl WorkflowPushConfig {
             .iter()
             .find(|i| i.account.eq_ignore_ascii_case(account))
             .map(|i| i.installation_id)
+    }
+
+    /// Whether an approval can be made at all: refused until at least one
+    /// approver is listed, so the enrol page works first (REQ-WFPUSH-003).
+    pub fn approval_ready(&self) -> Result<(), &'static str> {
+        if self.approvers.is_empty() {
+            return Err("no approver is configured yet: enrol one at workflow-changes/enrol and add it to [workflow_push]");
+        }
+        Ok(())
     }
 
     pub fn approver(&self, id_b64: &str) -> Option<&Approver> {

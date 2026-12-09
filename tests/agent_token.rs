@@ -513,6 +513,24 @@ fn mint_flags_add_rights_and_the_default_stays() {
     assert!(!more.contains(&"agents:any".to_string()) && has_default(&more));
 }
 
+// rivet: verifies REQ-WFPUSH-006
+#[test]
+fn mint_only_gives_exactly_the_named_rights() {
+    let dir = tempfile::tempdir().unwrap();
+    let only = rights_of(
+        dir.path(),
+        &mint_cli(dir.path(), &["--only", "--right", "push:claim"]),
+    );
+    assert_eq!(only, ["push:claim"]);
+    // --only with no right mints nothing
+    let none = mint_cli(dir.path(), &["--only"]);
+    assert!(!none.status.success() && none.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&none.stderr).contains("at least one --right"));
+    // and an unknown right is still refused
+    let bad = mint_cli(dir.path(), &["--only", "--right", "push:clam"]);
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+}
+
 #[test]
 fn mint_rejects_an_unknown_right_and_prints_no_token() {
     let dir = tempfile::tempdir().unwrap();

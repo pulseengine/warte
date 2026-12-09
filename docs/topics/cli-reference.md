@@ -44,6 +44,7 @@ warte serve --bind 0.0.0.0:8080
 warte status --format json
 warte agents --health unhealthy
 warte token mint <agent-id> --valid-hours 720   # see api-reference.md
+warte token mint push-helper --only --right push:claim   # exactly one right
 warte access grant <agent-id> --rights "artifacts:download"
 warte migrate temper --path /etc/temper/config.yml
 warte hub --udp <wireguard-address>:8092 --allow <ci-host-tunnel-ip> --data-dir /var/lib/warte-hub

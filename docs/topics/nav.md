@@ -18,7 +18,7 @@ Written by the operator, mode 0644, no secrets. Example:
   "apps": [
     {"id": "warte", "name": "warte", "url": "/warte/", "desc": "control tower"},
     {"id": "photos", "name": "Photos", "url": "/photos/"},
-    {"id": "login", "name": "Login", "url": "https://login.example.internal/"}
+    {"id": "login", "name": "Login", "url": "https://login.internal.example/"}
   ]
 }
 ```
@@ -43,7 +43,7 @@ The same file as version 2, with marks:
   "apps": [
     {"id": "warte", "name": "warte", "url": "/warte/", "desc": "control tower", "mark": "見"},
     {"id": "photos", "name": "Photos", "url": "/photos/", "mark": "光"},
-    {"id": "login", "name": "Login", "url": "https://login.example.internal/"}
+    {"id": "login", "name": "Login", "url": "https://login.internal.example/"}
   ]
 }
 ```

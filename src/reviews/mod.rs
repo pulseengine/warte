@@ -363,6 +363,9 @@ pub struct Item {
     pub created_at: String,
     /// Assigned: when it was opened. Mentioned: the mention still unanswered.
     pub waiting_since: String,
+    /// GitHub's updatedAt: a new commit, comment or review request moves it,
+    /// which brings an item marked done back (REQ-PRREVIEW-004).
+    pub updated_at: String,
 }
 
 /// Whether `text` mentions `@login` (case-insensitive, whole login).
@@ -443,6 +446,7 @@ pub fn item_from_node(n: &Value, why: &str, me: &str) -> Option<Item> {
         why: why.into(),
         created_at,
         waiting_since,
+        updated_at: n["updatedAt"].as_str().unwrap_or("").to_string(),
     })
 }
 
@@ -485,6 +489,30 @@ pub struct Queue {
 }
 
 pub type Shared = Arc<Mutex<Queue>>;
+
+/// Wakes the scan loop for an immediate scan (REQ-PRREVIEW-004).
+pub static REFRESH: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static LAST_REFRESH: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// The least time between two scans asked from the page, in seconds.
+pub const REFRESH_EVERY_S: i64 = 60;
+
+/// Ask for a scan now: Ok when the loop was woken, Err(seconds to wait)
+/// within [`REFRESH_EVERY_S`] of the last one asked.
+pub fn request_refresh(now: i64) -> Result<(), i64> {
+    use std::sync::atomic::Ordering;
+    let last = LAST_REFRESH.load(Ordering::SeqCst);
+    if now - last < REFRESH_EVERY_S {
+        return Err(REFRESH_EVERY_S - (now - last));
+    }
+    if LAST_REFRESH
+        .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(REFRESH_EVERY_S);
+    }
+    REFRESH.notify_one();
+    Ok(())
+}
 
 /// Read the token: a file only its owner may read.
 pub fn read_token(path: &str) -> Result<String, String> {
@@ -720,12 +748,38 @@ pub fn spawn(cfg: ReviewsConfig, app: Option<crate::ghtoken::GithubAppConfig>, s
                     }
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(cfg.interval_s.max(60))).await;
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(cfg.interval_s.max(60))) => {}
+                _ = REFRESH.notified() => {}
+            }
         }
     });
 }
 
-fn pr_rows(prs: &[&Pr]) -> String {
+/// The Done button for one row: hides it until its updatedAt moves
+/// (REQ-PRREVIEW-004). Only with a signed-in session's CSRF token.
+fn done_cell(url: &str, updated_at: &str, csrf: Option<&str>) -> String {
+    let esc = crate::dashboard::fleet::esc;
+    match csrf {
+        Some(_) => format!(
+            r#"<td><button type="button" class="btn-small" data-done-url="{}" data-updated="{}" title="Hide until it gets a new commit, comment or review request">Done</button></td>"#,
+            esc(url),
+            esc(updated_at)
+        ),
+        None => "<td></td>".into(),
+    }
+}
+
+fn link(url: &str, text: &str) -> String {
+    let esc = crate::dashboard::fleet::esc;
+    format!(
+        r#"<a href="{}" target="_blank" rel="noopener">{}</a>"#,
+        esc(url),
+        esc(text)
+    )
+}
+
+fn pr_rows(prs: &[&Pr], csrf: Option<&str>) -> String {
     let esc = crate::dashboard::fleet::esc;
     prs.iter()
         .map(|p| {
@@ -738,17 +792,18 @@ fn pr_rows(prs: &[&Pr]) -> String {
             .flatten()
             .collect::<Vec<_>>()
             .join(" ");
+            let since = p.requested_at.as_deref().unwrap_or(&p.created_at);
             format!(
-                r#"<tr class="{class}"><td><a href="{}">{}#{}</a> {}<br><span class="dim">{} · {} · {}</span></td><td>{}{}</td><td>{} (+{} −{}, {} files)</td><td>{}{}</td><td>{}</td><td>{}</td></tr>"#,
-                esc(&p.url),
-                esc(&p.repo),
-                p.number,
+                r#"<tr class="{class}"><td data-sort="{}">{} {}<br><span class="dim">{} · {} · {}</span></td><td>{}{}</td><td data-sort="{}">{} (+{} −{}, {} files)</td><td>{}{}</td><td>{}</td><td data-sort="{}">{}</td>{}</tr>"#,
+                esc(&format!("{}#{:08}", p.repo, p.number)),
+                link(&p.url, &format!("{}#{}", p.repo, p.number)),
                 esc(&p.title),
                 esc(&p.author),
                 esc(&p.why),
                 esc(&p.account),
                 if p.re_review { "<b>re-review</b> · " } else { "" },
                 esc(p.my_review.as_deref().unwrap_or("not reviewed")),
+                p.additions + p.deletions,
                 esc(&p.size),
                 p.additions,
                 p.deletions,
@@ -756,24 +811,26 @@ fn pr_rows(prs: &[&Pr]) -> String {
                 esc(&p.build),
                 p.failed_check.as_deref().map(|c| format!(" ({})", esc(c))).unwrap_or_default(),
                 esc(&p.decision),
-                esc(p.requested_at.as_deref().unwrap_or(&p.created_at)),
+                esc(since),
+                esc(since),
+                done_cell(&p.url, &p.updated_at, csrf),
             )
         })
         .collect()
 }
 
-fn pr_table(title: &str, prs: &[&Pr]) -> String {
+fn pr_table(title: &str, prs: &[&Pr], csrf: Option<&str>) -> String {
     if prs.is_empty() {
         return String::new();
     }
     format!(
-        r#"<section class="panel"><h3>{title} ({})</h3><div class="scroll"><table class="data-table"><thead><tr><th>Pull request</th><th>Your review</th><th>Size</th><th>Build</th><th>Decision</th><th>Waiting since</th></tr></thead><tbody>{}</tbody></table></div></section>"#,
+        r#"<section class="panel"><h3>{title} ({})</h3><div class="scroll"><table class="data-table sortable"><thead><tr><th>Pull request</th><th>Your review</th><th>Size</th><th>Build</th><th>Decision</th><th>Waiting since</th><th></th></tr></thead><tbody>{}</tbody></table></div></section>"#,
         prs.len(),
-        pr_rows(prs)
+        pr_rows(prs, csrf)
     )
 }
 
-fn item_table(title: &str, items: &[&Item]) -> String {
+fn item_table(title: &str, items: &[&Item], csrf: Option<&str>) -> String {
     let esc = crate::dashboard::fleet::esc;
     if items.is_empty() {
         return String::new();
@@ -782,36 +839,71 @@ fn item_table(title: &str, items: &[&Item]) -> String {
         .iter()
         .map(|i| {
             format!(
-                r#"<tr><td><a href="{}">{}#{}</a> {}<br><span class="dim">{} · {} · {}</span></td><td>{}</td></tr>"#,
-                esc(&i.url),
-                esc(&i.repo),
-                i.number,
+                r#"<tr><td data-sort="{}">{} {}<br><span class="dim">{} · {} · {}</span></td><td data-sort="{}">{}</td>{}</tr>"#,
+                esc(&format!("{}#{:08}", i.repo, i.number)),
+                link(&i.url, &format!("{}#{}", i.repo, i.number)),
                 esc(&i.title),
                 esc(&i.kind),
                 esc(&i.author),
                 esc(&i.account),
                 esc(&i.waiting_since),
+                esc(&i.waiting_since),
+                done_cell(&i.url, &i.updated_at, csrf),
             )
         })
         .collect();
     format!(
-        r#"<section class="panel"><h3>{title} ({})</h3><div class="scroll"><table class="data-table"><thead><tr><th>Issue or pull request</th><th>Waiting since</th></tr></thead><tbody>{rows}</tbody></table></div></section>"#,
+        r#"<section class="panel"><h3>{title} ({})</h3><div class="scroll"><table class="data-table sortable"><thead><tr><th>Issue or pull request</th><th>Waiting since</th><th></th></tr></thead><tbody>{rows}</tbody></table></div></section>"#,
         items.len()
     )
+}
+
+/// What the owner marked done: url → the updatedAt it had then.
+pub type DoneMarks = std::collections::HashMap<String, String>;
+
+/// Whether an item marked done stays hidden: only while its updatedAt is
+/// the one it had when marked (REQ-PRREVIEW-004).
+pub fn hidden(done: &DoneMarks, url: &str, updated_at: &str) -> bool {
+    done.get(url)
+        .is_some_and(|u| !u.is_empty() && u == updated_at)
+}
+
+/// The queue without a session: no Done buttons, nothing hidden.
+pub fn view(q: &Queue, account: Option<&str>) -> String {
+    view_with(q, account, &DoneMarks::new(), None, crate::hub::now())
 }
 
 /// The queue, every source or only `account`: review requests to the
 /// person, then to their teams, assigned PRs, assigned issues and mentions
 /// without an answer. Done PRs stay in their section, greyed and last.
-pub fn view(q: &Queue, account: Option<&str>) -> String {
+/// Items the owner marked done are hidden until they change; with a CSRF
+/// token each row has a Done button and the page a Refresh button.
+pub fn view_with(
+    q: &Queue,
+    account: Option<&str>,
+    done: &DoneMarks,
+    csrf: Option<&str>,
+    now: i64,
+) -> String {
     let esc = crate::dashboard::fleet::esc;
     let shown: Vec<&Snapshot> = q
         .accounts
         .iter()
         .filter(|s| account.is_none_or(|a| s.account == a))
         .collect();
-    let prs: Vec<&Pr> = shown.iter().flat_map(|s| &s.prs).collect();
-    let items: Vec<&Item> = shown.iter().flat_map(|s| &s.items).collect();
+    let all_prs: Vec<&Pr> = shown.iter().flat_map(|s| &s.prs).collect();
+    let all_items: Vec<&Item> = shown.iter().flat_map(|s| &s.items).collect();
+    let prs: Vec<&Pr> = all_prs
+        .iter()
+        .copied()
+        .filter(|p| !hidden(done, &p.url, &p.updated_at))
+        .collect();
+    let items: Vec<&Item> = all_items
+        .iter()
+        .copied()
+        .filter(|i| !hidden(done, &i.url, &i.updated_at))
+        .collect();
+    let n_hidden = all_prs.len() + all_items.len() - prs.len() - items.len();
     let pick = |f: &dyn Fn(&Pr) -> bool| prs.iter().copied().filter(|p| f(p)).collect::<Vec<_>>();
     let mine = pick(&|p| p.why == "me");
     let team = pick(&|p| p.why.starts_with("team:"));
@@ -862,12 +954,12 @@ pub fn view(q: &Queue, account: Option<&str>) -> String {
         })
         .collect();
     let sections = [
-        pr_table("Review requested from you", &mine),
-        pr_table("Review requested from your teams", &team),
-        pr_table("Pull requests assigned to you", &assigned),
-        item_table("Issues assigned to you", &assigned_issues),
-        item_table("Mentions you have not answered", &mentioned),
-        pr_table("Watched authors and repositories", &watched),
+        pr_table("Review requested from you", &mine, csrf),
+        pr_table("Review requested from your teams", &team, csrf),
+        pr_table("Pull requests assigned to you", &assigned, csrf),
+        item_table("Issues assigned to you", &assigned_issues, csrf),
+        item_table("Mentions you have not answered", &mentioned, csrf),
+        pr_table("Watched authors and repositories", &watched, csrf),
     ]
     .concat();
     let note = if !sections.is_empty() {
@@ -878,15 +970,83 @@ pub fn view(q: &Queue, account: Option<&str>) -> String {
         r#"<p class="empty">Nothing waits for you.</p>"#.into()
     };
     let who: Vec<String> = shown.iter().map(|s| esc(&s.account)).collect();
+    let oldest_scan = shown.iter().map(|s| s.scanned_at).filter(|t| *t > 0).min();
+    let scanned = match oldest_scan {
+        Some(t) => {
+            let m = (now - t).max(0) / 60;
+            if m == 0 {
+                "scanned just now".to_string()
+            } else {
+                format!("scanned {m} min ago")
+            }
+        }
+        None => "not scanned yet".to_string(),
+    };
+    let hidden_note = if n_hidden > 0 {
+        format!(" · {n_hidden} marked done, back when they change")
+    } else {
+        String::new()
+    };
+    let controls = match csrf {
+        Some(_) => {
+            r#" <button type="button" class="btn-small" id="queue-refresh">Refresh now</button> <span id="queue-status" role="status"></span>"#
+        }
+        None => "",
+    };
+    // the Done and Refresh handlers only go to the owner's page
+    let owner_js = if csrf.is_some() { OWNER_JS } else { "" };
     format!(
-        r#"<div class="overview reviews"><h2>My queue</h2>{filter}<p>For {}: re-reviews first, then the longest waiting; done ones last.</p>{errors}{note}{sections}</div>"#,
+        r#"<div class="overview reviews" id="my-queue" data-csrf="{csrf}"><h2>My queue</h2>{filter}<p>For {}: re-reviews first, then the longest waiting; done ones last. Click a column heading to sort.</p><p class="dim">{scanned}{hidden_note}{controls}</p>{errors}{note}{sections}<script>
+(function () {{
+  var root = document.getElementById("my-queue");
+  if (!root) return;
+  root.querySelectorAll("table.sortable th").forEach(function (th, col) {{
+    th.style.cursor = "pointer";
+    th.addEventListener("click", function () {{
+      var table = th.closest("table"), body = table.tBodies[0];
+      var asc = th.dataset.dir !== "asc";
+      table.querySelectorAll("th").forEach(function (x) {{ delete x.dataset.dir; }});
+      th.dataset.dir = asc ? "asc" : "desc";
+      var key = function (tr) {{ var c = tr.children[th.cellIndex]; return c ? (c.dataset.sort || c.textContent).trim() : ""; }};
+      Array.from(body.rows).sort(function (a, b) {{
+        var x = key(a), y = key(b), nx = Number(x), ny = Number(y);
+        var r = (x !== "" && y !== "" && !isNaN(nx) && !isNaN(ny)) ? nx - ny : x.localeCompare(y);
+        return asc ? r : -r;
+      }}).forEach(function (tr) {{ body.appendChild(tr); }});
+    }});
+  }});
+{owner_js}}})();
+</script></div>"#,
         if who.is_empty() {
             "nobody yet".to_string()
         } else {
             who.join(", ")
         },
+        csrf = esc(csrf.unwrap_or("")),
     )
 }
+
+/// Done and Refresh in My queue, sent only with the owner's session.
+const OWNER_JS: &str = r#"  var status = document.getElementById("queue-status");
+  function post(path, body) {
+    return fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(body)});
+  }
+  root.querySelectorAll("button[data-done-url]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      post("api/reviews/done", {url: b.dataset.doneUrl, updated_at: b.dataset.updated}).then(function (r) {
+        if (r.ok) { b.closest("tr").remove(); } else { r.text().then(function (t) { if (status) status.textContent = t; }); }
+      }).catch(function () { if (status) status.textContent = "Could not reach warte."; });
+    });
+  });
+  var refresh = document.getElementById("queue-refresh");
+  if (refresh) refresh.addEventListener("click", function () {
+    post("api/reviews/refresh", {}).then(function (r) {
+      return r.text().then(function (t) {
+        status.textContent = r.ok ? "Scanning; reload in a minute." : t;
+      });
+    }).catch(function () { status.textContent = "Could not reach warte."; });
+  });
+"#;
 
 pub fn urlencode(s: &str) -> String {
     s.bytes()

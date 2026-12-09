@@ -144,3 +144,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-28T18:30:00Z
+
+  - id: REQ-PRREVIEW-004
+    type: requirement
+    title: My queue sorts by column, opens links in a new tab, refreshes on request, and hides an item the owner marked done until it changes
+    status: verified
+    release: v1.6.75
+    description: "Owner feedback 2026-12-05. My queue SHALL sort each table by a clicked column heading, open every link in a new tab, and show how long ago it was scanned. For the owner's signed-in session each row SHALL have a Done button and the page a Refresh now button. Done SHALL hide the item while GitHub's updatedAt equals the one it had when marked, so a new commit, comment or review request brings it back, and SHALL write nothing to GitHub; a mark SHALL name an item the queue lists now with that updatedAt. Refresh SHALL wake the scan at once, at most once a minute. Both writes SHALL need the owner role, this origin and the session's CSRF token."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-PRREVIEW-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-05T09:00:00Z
+
+  - id: TEST-PRREVIEW-004
+    type: verification
+    title: Done hides until updatedAt moves, buttons only for the owner, refresh once a minute, and the owner-only writes
+    status: verified
+    release: v1.6.75
+    description: "tests/reviews.rs done_items_hide_until_they_change_and_only_the_owner_gets_the_buttons (a mark hides only at the same updatedAt, an empty mark hides nothing, the hidden count and scan age show, Done and Refresh only with a session's CSRF token, links in a new tab, sortable tables) and a_refresh_is_asked_at_most_once_a_minute. tests/auth.rs only_the_owner_marks_queue_items_done_or_refreshes_from_this_page: 401 without [auth] or a session, 403 without CSRF, from a foreign origin or as a member, and the owner from this page passes the gate."
+    links:
+      - type: verifies
+        target: REQ-PRREVIEW-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-05T09:00:00Z

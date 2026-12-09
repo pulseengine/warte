@@ -1309,6 +1309,7 @@ mod settings {
     }
 
     // rivet: verifies REQ-WFPUSH-001
+    // rivet: verifies REQ-WFPUSH-006
     #[test]
     fn the_section_is_refused_when_it_could_reach_an_agent_or_accept_a_stranger() {
         parse(&base()).unwrap().check().unwrap();
@@ -1369,8 +1370,14 @@ mod settings {
         );
         let e = parse(&rsa).unwrap().check().unwrap_err();
         assert!(e.contains("ES256"), "{e}");
+        // no approver yet starts, so the first one can be enrolled; every
+        // approval is refused until one is listed (the challenge test below)
         let no_approver = &b[..b.find("[[approver]]").unwrap()];
-        assert!(parse(no_approver).is_err() || parse(no_approver).unwrap().check().is_err());
+        let c = parse(no_approver).unwrap();
+        assert!(c.approvers.is_empty());
+        c.check().unwrap();
+        assert!(c.approval_ready().unwrap_err().contains("enrol"));
+        assert!(parse(&b).unwrap().approval_ready().is_ok());
         assert!(
             parse(&top("surprise = 1")).is_err(),
             "unknown keys are refused"
@@ -1453,4 +1460,45 @@ mod settings {
             Some("https://github.com/example-org/tool/pull/12")
         );
     }
+}
+
+// rivet: verifies REQ-WFPUSH-006
+#[test]
+fn the_push_helper_reads_the_pulseengine_warte_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = warte::Config {
+        db_path: dir.path().join("state.db"),
+        ca_cert_path: dir.path().join("ca.pem"),
+        ca_key_path: dir.path().join("ca-key.pem"),
+        ..Default::default()
+    };
+    let token = warte::auth::mint_agent_token_only(
+        &config,
+        "push-helper",
+        1,
+        &["push:claim".to_string()],
+        None,
+    )
+    .unwrap();
+    let file = dir.path().join("helper-token");
+    std::fs::write(&file, format!("{token}\n")).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_warte"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("PULSEENGINE_WARTE_URL", "http://127.0.0.1:9")
+        .env("PULSEENGINE_WARTE_TOKEN_FILE", &file)
+        .args(["push-helper", "--once", "--allowed-signers"])
+        .arg(dir.path().join("signers"))
+        .arg("--scratch")
+        .arg(dir.path().join("scratch"))
+        .arg("--log")
+        .arg(dir.path().join("push.log"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    // it found the URL and the token from the PULSEENGINE_* names and tried
+    // to reach warte; without them it would ask for --token-file
+    assert!(err.contains("could not be reached"), "{err}");
+    assert!(!err.contains("--token-file"), "{err}");
+    assert_eq!(out.status.code(), Some(2), "{err}");
 }

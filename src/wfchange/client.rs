@@ -313,7 +313,9 @@ async fn revoke(h: &Helper, token: &str) -> bool {
 }
 
 /// `warte push-helper`: one pass with --once, else a pass every `every_s`.
-pub async fn run(h: Helper, once_only: bool, every_s: u64) -> i32 {
+pub async fn run(mut h: Helper, once_only: bool, every_s: u64) -> i32 {
+    // the PULSEENGINE_WARTE_* names too, as every agent command reads them
+    h.conn.fill(|k| std::env::var(k).ok());
     if !h.git_base.starts_with("https://") || !h.api_base.starts_with("https://") {
         eprintln!("push-helper: --git-base and --api-base must be https");
         return 1;

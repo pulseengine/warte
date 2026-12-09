@@ -156,3 +156,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-04T09:00:00Z
+
+  - id: REQ-WFPUSH-006
+    type: requirement
+    title: The push helper sets up in one pass, with a token holding exactly push:claim
+    status: verified
+    release: v1.6.75
+    description: "Found in the operator's rehearsal of v1.6.74. [workflow_push] SHALL start with no approver, so the enrol page works for the first credential, and SHALL refuse every approval until one is listed. warte token mint --only SHALL mint a token with exactly the named rights and none of the default agent rights, and SHALL refuse --only without a right. warte push-helper SHALL read the warte URL, CA and token from the PULSEENGINE_WARTE_* names as every agent command does, besides its flags and the WARTE_* names."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WFPUSH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-05T09:00:00Z
+
+  - id: TEST-WFPUSH-006
+    type: verification
+    title: No approver starts but cannot approve, --only mints exactly push:claim, and the helper reads the PULSEENGINE names
+    status: verified
+    release: v1.6.75
+    description: "tests/workflow_change.rs the_section_is_refused_when_it_could_reach_an_agent_or_accept_a_stranger (a section without an approver passes check and approval_ready refuses until one is listed) and the_push_helper_reads_the_pulseengine_warte_names (with only PULSEENGINE_WARTE_URL and PULSEENGINE_WARTE_TOKEN_FILE set, the helper tries warte rather than asking for --token-file). tests/agent_token.rs mint_only_gives_exactly_the_named_rights: exactly [push:claim], --only alone and an unknown right mint nothing."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-05T09:00:00Z
