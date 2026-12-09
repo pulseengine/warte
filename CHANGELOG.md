@@ -4,6 +4,12 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **Adversarial review lanes on release candidates** (REQ-LANE-001..005, owner decision 2026-12-09, `warte docs adversarial-lanes`). With `[lanes]`, warte finds open pull requests to the default branch that change a version (`Cargo.toml` package version, `package.json`, `pyproject.toml`, `MODULE.bazel` `module(…)`), with one GraphQL search per account per scan and at most 60 file listings an hour, never twice for one head. Dependabot, `security/` branches and `[lanes] skip` repositories get no lane. After 3 clean lanes a repository gets a lane on every second candidate, after 6 on every fourth; skipped candidates are recorded.
+  - A runner with a `lanes:run` token polls `GET /api/lanes/pending` (one lane at a time, none for a repository whose admission is not open), starts it and reports once: no execution ends it `read-only`, over 45 minutes or 400,000 tokens `capped`, else `done`. warte caps a lane still running 50 minutes after it started.
+  - Findings are accepted by the repository's session (`lanes:findings`, `warte agent findings list|accept|fixed`) or the owner; only the owner rejects or closes. Marking one fixed needs a commit on the default branch, a failed run whose head commit changes a test, and a later green run on the same branch at the fix or the squashed pull request's head; warte checks all three on GitHub and refuses with the reason. A fixed finding found again, or whose test the next lane does not see red then green, is accepted again and counted as reopened after fixed.
+  - After each repository's first 4 lanes, an accepted high finding holds `GET /api/admission?kind=release` with the reason "open adversarial finding" and nothing more; `release` is a new admission kind and does not need the ground station. Confidential findings show only to the owner and the repository's session.
+  - Migration 021 adds the lanes, findings, their changes and the checked heads.
+
 - **`checks = "read"` may be configured on agents' GitHub tokens** (REQ-GHTOKEN-010, owner decision 2026-12-09), so agents can read check runs on private repositories, where they got 403 before. It is in no default: GitHub refuses a token that asks for a permission its installation has not accepted, so give the App checks read and accept it on every installation first, then list it in `[github_app] permissions`. `checks = "write"` is refused.
 
 ## v1.6.75 — 2026-12-05

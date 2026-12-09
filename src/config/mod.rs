@@ -186,6 +186,9 @@ pub struct Config {
     /// Agent triage of alerts before they page (REQ-ALERT-006).
     #[serde(default)]
     pub alert_triage: Option<crate::alerttriage::TriageConfig>,
+    /// Adversarial review lanes on release candidates (REQ-LANE-001..005).
+    #[serde(default)]
+    pub lanes: Option<crate::lanes::LanesConfig>,
     /// `warte ci-agent` on a CI host: where the runners and the host's
     /// automation live (`warte docs ci-agent`).
     #[serde(default)]
@@ -526,6 +529,7 @@ impl Default for Config {
             alerts: None,
             house: None,
             alert_triage: None,
+            lanes: None,
             ci_agent: Default::default(),
         }
     }

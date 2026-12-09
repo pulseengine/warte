@@ -75,6 +75,9 @@ pub enum Kind {
     Feature,
     Security,
     RedMain,
+    /// Cutting a release (REQ-LANE-005): held only by an open adversarial
+    /// finding, see [`release`].
+    Release,
 }
 
 impl Kind {
@@ -85,6 +88,7 @@ impl Kind {
             "feature" => Kind::Feature,
             "security" => Kind::Security,
             "red-main" => Kind::RedMain,
+            "release" => Kind::Release,
             _ => return None,
         })
     }
@@ -213,6 +217,7 @@ pub fn admit(s: &Snapshot, received_at: i64, now: i64, repo: &str, kind: Kind) -
     match kind {
         Kind::Security => return open("security fixes are never held".into()),
         Kind::RedMain => return open("fixing a red main is never held".into()),
+        Kind::Release => return release(false),
         _ => {}
     }
     let q = queue(s, received_at, now, Some(repo));
@@ -258,6 +263,30 @@ pub fn admit(s: &Snapshot, received_at: i64, now: i64, repo: &str, kind: Kind) -
             "fleet has room: {}/{} runners busy, {} jobs queued",
             q.self_hosted.busy, q.self_hosted.total, q.self_hosted.queued_jobs
         )),
-        Kind::Security | Kind::RedMain => unreachable!("handled above"),
+        Kind::Security | Kind::RedMain | Kind::Release => unreachable!("handled above"),
+    }
+}
+
+/// The reason a release is held. The admission API is unauthenticated, so
+/// it never says more: not the finding, its class or whether it is
+/// confidential (REQ-LANE-005).
+pub const RELEASE_HOLD_REASON: &str = "open adversarial finding";
+
+/// The verdict for `kind=release`: hold while the repository has an
+/// accepted high finding past its shadow lanes, else open. The queue never
+/// holds a release.
+pub fn release(blocked: bool) -> Admission {
+    if blocked {
+        Admission {
+            verdict: Verdict::Hold,
+            reason: RELEASE_HOLD_REASON.into(),
+            recheck_s: Some(RECHECK_HOLD_S),
+        }
+    } else {
+        Admission {
+            verdict: Verdict::Open,
+            reason: "no open adversarial finding".into(),
+            recheck_s: None,
+        }
     }
 }

@@ -168,6 +168,12 @@ These rights belong to agents and peers rather than the operator's jobs:
   `GET /api/alerts/triage/pending` and posting one verdict per alert to
   `POST /api/alerts/triage/verdict` (REQ-ALERT-006, `warte docs alert-triage`);
   mint it for that runner alone; never in a bare mint;
+- `lanes:run`: the adversarial lane runner polling `GET /api/lanes/pending`,
+  starting and reporting a lane (REQ-LANE-003, `warte docs adversarial-lanes`);
+  mint it for that runner alone; never in a bare mint;
+- `lanes:findings`: a repository's session listing, accepting and marking
+  fixed the adversarial findings of the repositories assigned to its agent
+  (`warte agent findings`, REQ-LANE-004); never in a bare mint;
 - `architecture:read`: read `GET /api/architecture`, the architecture view's
   data, without a login (REQ-ARCHVIEW-001); it shows where every credential
   lives, so mint it only for the job that needs it; never in a bare mint;

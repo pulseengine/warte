@@ -634,6 +634,8 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/dashboard/friction-partial",
     "/api/dashboard/health-partial",
     "/workflow-changes",
+    // adversarial lanes and findings; confidential text for the owner only
+    "/api/lanes",
     "/workflow-changes/enrol",
 ];
 
@@ -642,6 +644,7 @@ pub const SIGNED_IN_OR_RIGHT: &[(&str, &str)] = &[
     ("/api/attention", "agents:read"),
     ("/api/architecture", "architecture:read"),
     ("/api/alerts/triage/pending", "alerts:triage"),
+    ("/api/lanes/pending", "lanes:run"),
     ("/api/briefing", "briefing:write"),
     ("/api/briefing/facts", "briefing:write"),
     ("/api/triage", "triage:write"),

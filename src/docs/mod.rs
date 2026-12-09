@@ -62,6 +62,11 @@ const TOPICS: &[Topic] = &[
         content: include_str!("../../docs/topics/alert-triage.md"),
     },
     Topic {
+        name: "adversarial-lanes",
+        title: "Adversarial review lanes: contract warte.lanes.v1",
+        content: include_str!("../../docs/topics/adversarial-lanes.md"),
+    },
+    Topic {
         name: "ground-station",
         title: "Ground station (absorbed hub)",
         content: include_str!("../../docs/topics/ground-station.md"),

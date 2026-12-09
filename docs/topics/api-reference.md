@@ -344,7 +344,7 @@ saturated fleet.
 GET /api/queue[?repo=spar]                       # self_hosted, hosted, repo, as_of
 GET /api/alerts/triage/pending                  # alerts:triage: alerts awaiting a verdict
 GET /api/admission?repo=spar&kind=docs           # {verdict: open|batch|hold, reason, recheck_s}
-    kind: docs | fix | feature | security | red-main
+    kind: docs | fix | feature | security | red-main | release
 GET /api/eta?repo=spar&pr=511                    # when PR 511's next job starts (or branch=)
 GET /api/watch?repo=spar&pr=511[&since=<cursor>] # hold until its runs start or finish
 ```
@@ -374,6 +374,10 @@ under **Health**. The ground station's whole snapshot is not published here: it
 carries the CI host's raw automation log lines.
 
 - `security` and `red-main` are always `open`.
+- `release` is `hold` with the reason "open adversarial finding" while the
+  repository has an accepted `high` adversarial finding past its shadow lanes,
+  and `open` otherwise; it does not need the ground station (REQ-LANE-005,
+  `warte docs adversarial-lanes`). The reason never says more.
 - `docs` batch whenever the repo has CI queued or running.
 - `feature` holds when every self-hosted runner is busy and 50+ self-hosted jobs wait,
   and batches when the repo already has 2+ runs queued. `fix` batches at 2+.
@@ -661,6 +665,28 @@ The owner's writes need a login, this origin and the session's CSRF token:
 `POST /api/workflow-changes/challenge`, `/approve` (a WebAuthn assertion),
 `/refuse` and `/enrol` (shows configuration lines, stores nothing). The pages
 are `/workflow-changes` and `/workflow-changes/enrol`.
+
+## Adversarial review lanes (REQ-LANE-001..005)
+
+One cold adversarial review per release candidate, run by a deployment timer
+that holds a `lanes:run` token; warte never runs the agent. Answers 404
+without `[lanes]`. See `warte docs adversarial-lanes`.
+
+```
+GET  /api/lanes/pending                          # right lanes:run; at most one lane, the heartbeat
+POST /api/lanes/{id}/start                       # right lanes:run; 409 unless queued and none runs
+POST /api/lanes/{id}/report                      # right lanes:run; once (409 after), 422 unknown field or over a limit
+POST /api/agents/{name}/findings                 # right lanes:findings; its repositories' findings, confidential included
+POST /api/agents/{name}/findings/accept  {"id"}  # right lanes:findings; the repository assigned to the agent
+POST /api/agents/{name}/findings/fixed   {"id", "commit", "test", "red_run", "green_run"}
+GET  /api/lanes                                  # signed in; a confidential finding's text for the owner only
+```
+
+The owner's writes need a login, this origin and the session's CSRF token:
+`POST /api/lanes/findings/accept`, `/reject`, `/close` (the owner only) and
+`/fixed`, each with `{"id"}` (and the evidence for `fixed`). warte checks a
+fix's evidence over the GitHub API first and refuses it with the reason
+(422).
 
 ## Machine history (REQ-MHIST-002)
 

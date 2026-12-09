@@ -30,7 +30,7 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
 /// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 12] = [
+pub const LOGIN_WRITES: [(&str, &str); 16] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
     ("POST", "/api/security/accept"),
@@ -46,6 +46,11 @@ pub const LOGIN_WRITES: [(&str, &str); 12] = [
     // My queue: hide an item until it changes, and scan now (REQ-PRREVIEW-004)
     ("POST", "/api/reviews/done"),
     ("POST", "/api/reviews/refresh"),
+    // the owner decides adversarial findings (REQ-LANE-004)
+    ("POST", "/api/lanes/findings/accept"),
+    ("POST", "/api/lanes/findings/reject"),
+    ("POST", "/api/lanes/findings/close"),
+    ("POST", "/api/lanes/findings/fixed"),
 ];
 
 pub const PROBE_OPEN_PATHS: [&str; 5] = [
@@ -224,6 +229,14 @@ pub const RIGHT_ARCH_READ: &str = "architecture:read";
 /// post one verdict per alert. Never a default right.
 pub const RIGHT_ALERT_TRIAGE: &str = "alerts:triage";
 
+/// The adversarial lane runner (REQ-LANE-003): poll for a lane, start it and
+/// report it. Never a default right.
+pub const RIGHT_LANES_RUN: &str = "lanes:run";
+
+/// A repository's session (REQ-LANE-004): list, accept and mark fixed the
+/// findings of the repositories assigned to its agent. Never a default right.
+pub const RIGHT_LANES_FINDINGS: &str = "lanes:findings";
+
 /// The read routes `agents:read` opens, and whose id each names.
 pub const AGENT_READ_ROUTES: [(&str, Binding); 3] = [
     ("/api/agents", Binding::None),
@@ -237,7 +250,7 @@ pub const AGENT_READ_ROUTES: [(&str, Binding); 3] = [
 /// With `[auth]` the login gate covers them (they are in `login::SIGNED_IN`).
 /// The `{id}` binding is the same as for `AGENT_READ_ROUTES`; `agents:any`
 /// lifts it.
-pub const TOKEN_READ_ROUTES: [(&str, Binding, &str); 4] = [
+pub const TOKEN_READ_ROUTES: [(&str, Binding, &str); 5] = [
     ("/api/agents/{id}/data", Binding::PathId, RIGHT_AGENTS_READ),
     (
         "/api/access/list/{id}",
@@ -250,6 +263,7 @@ pub const TOKEN_READ_ROUTES: [(&str, Binding, &str); 4] = [
         Binding::None,
         RIGHT_ALERT_TRIAGE,
     ),
+    ("/api/lanes/pending", Binding::None, RIGHT_LANES_RUN),
 ];
 
 /// May this GET pass without `[auth]` (REQ-API-007)? `Ok` for any route not
@@ -327,7 +341,7 @@ pub struct RouteRule {
 /// valid token, so a route added without a row is closed, not open; the
 /// test `every_mutating_route_in_the_router_has_a_right` also fails.
 /// The probe routes (`PROBE_OPEN_PATHS`) authenticate themselves and are not here.
-pub const MUTATING_ROUTES: [RouteRule; 23] = [
+pub const MUTATING_ROUTES: [RouteRule; 28] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/register",
@@ -473,6 +487,38 @@ pub const MUTATING_ROUTES: [RouteRule; 23] = [
         pattern: "/api/alerts/triage/verdict",
         right: RIGHT_ALERT_TRIAGE,
         binding: Binding::None,
+    },
+    // the adversarial lane runner starts and reports a lane (REQ-LANE-003)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/lanes/{id}/start",
+        right: RIGHT_LANES_RUN,
+        binding: Binding::None,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/lanes/{id}/report",
+        right: RIGHT_LANES_RUN,
+        binding: Binding::None,
+    },
+    // a repository's session lists, accepts and fixes its findings (REQ-LANE-004)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/findings",
+        right: RIGHT_LANES_FINDINGS,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/findings/accept",
+        right: RIGHT_LANES_FINDINGS,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/findings/fixed",
+        right: RIGHT_LANES_FINDINGS,
+        binding: Binding::TokenAgent,
     },
 ];
 

@@ -127,7 +127,8 @@ pub enum Commands {
         /// Repository name without the org, e.g. spar
         #[arg(long)]
         repo: String,
-        /// What the pull request is: docs, fix, feature, security or red-main
+        /// What the pull request is: docs, fix, feature, security, red-main or
+        /// release (held only by an open adversarial finding)
         #[arg(long)]
         kind: String,
         /// warte's base URL, e.g. https://host/warte (default: the configured bind)
@@ -495,6 +496,13 @@ pub enum AgentClientCommands {
         #[command(flatten)]
         conn: AgentConn,
     },
+    /// Adversarial findings of this agent's repositories (REQ-LANE-004):
+    /// list them (confidential ones included), accept one, or mark one fixed
+    /// with the evidence warte checks on GitHub. Needs lanes:findings
+    Findings {
+        #[command(subcommand)]
+        action: FindingsCommands,
+    },
     /// Answer an inbox item: claimed, fix-pr <n>, not-ours <reason>; a flake report: filed <issue>
     Ack {
         /// The item id the inbox printed (ci-red-<run id>)
@@ -504,6 +512,46 @@ pub enum AgentClientCommands {
         action: String,
         /// The PR number (fix-pr), the issue number (filed) or reason code (not-ours: infra, upstream, other-repo, flaky, config)
         arg: Option<String>,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+}
+
+/// `warte agent findings`.
+#[derive(Subcommand)]
+pub enum FindingsCommands {
+    /// The findings of this agent's repositories: exit 0, 2 when warte
+    /// cannot be reached
+    List {
+        /// text or json
+        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+        format: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// Accept a finding: it is real
+    Accept {
+        /// The finding id
+        id: i64,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// Mark an accepted finding fixed; warte checks the evidence first
+    Fixed {
+        /// The finding id
+        id: i64,
+        /// The fix, full SHA, on the default branch
+        #[arg(long)]
+        commit: String,
+        /// The reproducing test
+        #[arg(long)]
+        test: String,
+        /// A failed run whose head commit adds the test without the fix
+        #[arg(long)]
+        red_run: u64,
+        /// A successful run on the same branch, after it, with the fix
+        #[arg(long)]
+        green_run: u64,
         #[command(flatten)]
         conn: AgentConn,
     },
