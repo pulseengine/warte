@@ -32,6 +32,9 @@ struct Gh {
     file_calls: u32,
     searches: u32,
     on_main: HashSet<String>,
+    // (ancestor, descendant) pairs: compare ancestor...descendant is "ahead"
+    descends: HashSet<(String, String)>,
+    compares: u32,
     runs: HashMap<u64, Value>,
     commits: HashMap<String, Value>,
     pulls_of: HashMap<String, Value>,
@@ -68,9 +71,23 @@ async fn compare(
     State(g): State<G>,
     Path((_o, _n, spec)): Path<(String, String, String)>,
 ) -> Response {
-    let head = spec.split("...").nth(1).unwrap_or_default().to_string();
-    let on = g.lock().unwrap().on_main.contains(&head);
-    Json(json!({"status": if on { "behind" } else { "diverged" }})).into_response()
+    let (base, head) = spec.split_once("...").unwrap_or_default();
+    let mut g = g.lock().unwrap();
+    g.compares += 1;
+    let status = if base == "main" {
+        if g.on_main.contains(head) {
+            "behind"
+        } else {
+            "diverged"
+        }
+    } else if base == head {
+        "identical"
+    } else if g.descends.contains(&(base.to_string(), head.to_string())) {
+        "ahead"
+    } else {
+        "diverged"
+    };
+    Json(json!({"status": status})).into_response()
 }
 
 async fn run(State(g): State<G>, Path((_o, _n, id)): Path<(String, String, u64)>) -> Response {
@@ -980,6 +997,22 @@ async fn reports_end_read_only_or_capped_and_overdue_lanes_are_capped() {
         .unwrap();
     get_as(&s, "/api/lanes/pending", Some(&runner)).await;
     assert_eq!(s.store().get(id).await.unwrap().status, "running");
+    // rivet: verifies REQ-LANE-003
+    // ...but past max_minutes by warte's clock its report ends it capped,
+    // whatever minutes the runner claims, and its findings are stored
+    let mut short = report(vec![finding("low", "kept although capped", false)]);
+    short["minutes"] = json!(10);
+    let (c, v) = call(&s, &format!("/api/lanes/{id}/report"), Some(&runner), short).await;
+    assert_eq!(
+        (
+            c,
+            v["status"].as_str(),
+            v["findings"].as_array().map(Vec::len)
+        ),
+        (200, Some("capped"), Some(1)),
+        "{v}"
+    );
+    assert_eq!(s.store().get(id).await.unwrap().status, "capped");
 }
 
 fn saturated() -> warte::hub::model::Snapshot {
@@ -1101,6 +1134,11 @@ async fn without_lanes_the_routes_answer_404_and_lanes_need_the_app() {
 
 const FIX: &str = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1";
 const PRHEAD: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
+const RED: &str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
+const NONTEST: &str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
+const UNRELATED: &str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
+// a failing test commit on the branch that the green head does not descend from
+const SIDE: &str = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2";
 
 fn a_run(repo: &str, conclusion: &str, branch: &str, sha: &str, at: &str) -> Value {
     json!({"conclusion": conclusion, "head_branch": branch, "head_sha": sha, "created_at": at,
@@ -1112,15 +1150,25 @@ fn a_run(repo: &str, conclusion: &str, branch: &str, sha: &str, at: &str) -> Val
 fn plant_fix(g: &G) {
     let mut g = g.lock().unwrap();
     g.on_main.insert(FIX.into());
+    g.descends.insert((RED.into(), PRHEAD.into()));
+    g.descends.insert((RED.into(), FIX.into()));
     g.runs.insert(
-        1,
+        10,
         a_run(
             REPO,
             "failure",
             "fix/overflow",
-            "redsha",
+            SIDE,
             "2026-12-01T10:00:00Z",
         ),
+    );
+    g.commits.insert(
+        SIDE.into(),
+        json!({"files": [{"filename": "tests/overflow.rs"}]}),
+    );
+    g.runs.insert(
+        1,
+        a_run(REPO, "failure", "fix/overflow", RED, "2026-12-01T10:00:00Z"),
     );
     g.runs.insert(
         2,
@@ -1138,7 +1186,7 @@ fn plant_fix(g: &G) {
             "example-org/other",
             "failure",
             "fix/overflow",
-            "redsha",
+            RED,
             "2026-12-01T10:00:00Z",
         ),
     );
@@ -1158,7 +1206,7 @@ fn plant_fix(g: &G) {
             REPO,
             "failure",
             "fix/overflow",
-            "nontest",
+            NONTEST,
             "2026-12-01T10:00:00Z",
         ),
     );
@@ -1178,26 +1226,20 @@ fn plant_fix(g: &G) {
             REPO,
             "success",
             "fix/overflow",
-            "unrelated",
+            UNRELATED,
             "2026-12-01T11:00:00Z",
         ),
     );
     g.runs.insert(
         8,
-        a_run(
-            REPO,
-            "success",
-            "fix/overflow",
-            "redsha",
-            "2026-12-01T10:30:00Z",
-        ),
+        a_run(REPO, "success", "fix/overflow", RED, "2026-12-01T10:30:00Z"),
     );
     g.commits.insert(
-        "redsha".into(),
+        RED.into(),
         json!({"files": [{"filename": "tests/overflow.rs"}]}),
     );
     g.commits.insert(
-        "nontest".into(),
+        NONTEST.into(),
         json!({"files": [{"filename": "src/parse.rs"}]}),
     );
     g.pulls_of
@@ -1250,6 +1292,9 @@ async fn a_fix_is_marked_only_on_evidence_github_confirms() {
             .0,
         403
     );
+    // rivet: verifies REQ-LANE-004
+    // another repository's finding and an unknown id answer the same 404,
+    // which names no repository
     let (c, v) = call(
         &s,
         "/api/agents/other-session/findings/accept",
@@ -1257,8 +1302,43 @@ async fn a_fix_is_marked_only_on_evidence_github_confirms() {
         json!({"id": fid}),
     )
     .await;
-    assert_eq!(c, 403);
-    assert!(v.as_str().unwrap().contains("not assigned"), "{v}");
+    let (c2, v2) = call(
+        &s,
+        "/api/agents/other-session/findings/accept",
+        Some(&other),
+        json!({"id": 999_999}),
+    )
+    .await;
+    assert_eq!((c, &v), (404, &json!("no such finding")), "{v}");
+    assert_eq!((c2, &v2), (c, &v));
+    assert!(!v.to_string().contains("example-org"), "{v}");
+
+    // rivet: verifies REQ-LANE-004
+    // an --all (every repository of the account, read-only) grant confers no
+    // lane rights: no listing, accepting or marking fixed
+    let gs = warte::ghtoken::Store::new(s.pool.clone());
+    s.assign("all-session", &["example-org/other"]).await;
+    gs.set_grant("all-session", warte::ghtoken::Grant::ReadOnly, true)
+        .await
+        .unwrap();
+    gs.set_all("all-session", "example-org", &["example-org".to_string()])
+        .await
+        .unwrap();
+    assert!(gs.get("all-session").await.unwrap().unwrap().covers(REPO));
+    let all = s.tok("all-session", &["lanes:findings"]);
+    let ap = "/api/agents/all-session/findings";
+    let (c, v) = call(&s, ap, Some(&all), json!({})).await;
+    assert_eq!(
+        (c, v["findings"].as_array().map(Vec::len)),
+        (200, Some(0)),
+        "{v}"
+    );
+    for (path, body) in [
+        (format!("{ap}/accept"), json!({"id": fid})),
+        (format!("{ap}/fixed"), fix(fid, FIX, 1, 2)),
+    ] {
+        assert_eq!(call(&s, &path, Some(&all), body).await.0, 404, "{path}");
+    }
     assert_eq!(
         call(
             &s,
@@ -1289,6 +1369,7 @@ async fn a_fix_is_marked_only_on_evidence_github_confirms() {
         (fix(fid, FIX, 1, 6), "head branch"),
         (fix(fid, FIX, 1, 7), "neither at"),
         (fix(fid, FIX, 2, 1), "did not conclude failure"),
+        (fix(fid, FIX, 10, 2), "does not descend from red_run 10"),
     ];
     for (body, why) in cases {
         let (c, v) = call(&s, &format!("{p}/fixed"), Some(&sess), body).await;
@@ -1750,4 +1831,163 @@ async fn confidential_findings_reach_only_the_owner_and_the_repos_session() {
         "no open adversarial finding",
         "still in the shadow"
     );
+
+    // rivet: verifies REQ-LANE-005
+    // fixed findings go back to the runner to recheck; a confidential one
+    // carries what identifies the fix, never its summary or repro
+    sqlx::query(
+        "UPDATE lane_findings SET status = 'fixed', fix_commit = ?, fix_test = 'tests/overflow.rs::repro', fixed_at = ?",
+    )
+    .bind(FIX)
+    .bind(now())
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    s.queue(REPO, 2).await;
+    let (c, v) = get_as(&s, "/api/lanes/pending", Some(&runner)).await;
+    assert_eq!(c, 200, "{v}");
+    let rc = v["lanes"][0]["recheck"].as_array().unwrap().clone();
+    assert_eq!(rc.len(), 2, "{v}");
+    let conf = rc.iter().find(|r| r["finding_id"] == id).unwrap();
+    let mut keys: Vec<&str> = conf
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "class",
+            "commit",
+            "confidential",
+            "finding_id",
+            "severity",
+            "test"
+        ]
+    );
+    assert!(!v.to_string().contains(SECRET), "{v}");
+    let open = rc.iter().find(|r| r["finding_id"] != id).unwrap();
+    assert_eq!(open["summary"], "public one");
+
+    // rivet: verifies REQ-LANE-005
+    // a database error holds releases (fails closed), with the same words
+    sqlx::query("DROP TABLE lane_findings")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let v = admission(&s, "tool").await;
+    assert_eq!(
+        (v["verdict"].as_str(), v["reason"].as_str()),
+        (Some("hold"), Some("open adversarial finding")),
+        "{v}"
+    );
+}
+
+// rivet: verifies REQ-LANE-001
+#[tokio::test]
+async fn repository_names_are_lowercased_once_and_a_head_is_recorded_before_its_files_are_read() {
+    let s = start(Opts::default()).await;
+    {
+        let mut g = s.gh.lock().unwrap();
+        // GitHub answers in its own case; warte keeps lowercase owner/name
+        g.prs = vec![
+            pr_node(
+                "Example-Org/Tool",
+                1,
+                "a1",
+                "release/1.1",
+                "main",
+                "example-user",
+            ),
+            pr_node(
+                "Example-Org/Docs-Only",
+                6,
+                "f1",
+                "release/2",
+                "main",
+                "example-user",
+            ),
+        ];
+        g.files.insert((REPO.into(), 1), bump_files());
+        g.files
+            .insert(("example-org/docs-only".into(), 6), bump_files());
+    }
+    // the head cannot be recorded: its files are not read this scan
+    sqlx::query(
+        "CREATE TRIGGER no_heads BEFORE INSERT ON lane_heads BEGIN SELECT RAISE(ABORT, 'planted'); END",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let r = s.scan().await;
+    assert_eq!((r.file_checks, r.deferred, r.queued), (0, 1, 0), "{r:?}");
+    assert_eq!(s.gh.lock().unwrap().file_calls, 0);
+    sqlx::query("DROP TRIGGER no_heads")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let r = s.scan().await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    // the skipped repository is matched after lowercasing; the head was
+    // recorded (and counted) before the one files call
+    assert_eq!((r.file_checks, r.queued), (1, 1), "{r:?}");
+    assert_eq!(s.gh.lock().unwrap().file_calls, 1);
+    assert!(s.store().head_checked(REPO, "a1").await);
+    assert_eq!(s.store().checks_last_hour(now()).await, 1);
+    let lanes = s.store().lanes(10).await;
+    assert_eq!(lanes[0].repo, REPO);
+}
+
+// rivet: verifies REQ-LANE-004
+#[tokio::test]
+async fn fix_verifications_are_limited_fleet_wide_before_any_github_call() {
+    let s = start(Opts::default()).await;
+    plant_fix(&s.gh);
+    let runner = s.tok("lane-runner", &["lanes:run"]);
+    let v = run_lane(
+        &s,
+        &runner,
+        REPO,
+        1,
+        report(vec![finding("high", "overflow", false)]),
+    )
+    .await;
+    let fid = v["findings"][0].as_i64().unwrap();
+    s.assign("tool-session", &[REPO]).await;
+    let sess = s.tok("tool-session", &["lanes:findings"]);
+    let p = "/api/agents/tool-session/findings/fixed";
+    let st = s.store();
+    for _ in 0..warte::lanes::MAX_FIX_CHECKS_PER_HOUR - 1 {
+        st.fix_attempt(now()).await.unwrap();
+    }
+    // a refused attempt (the finding is still open) counts too
+    assert_eq!(call(&s, p, Some(&sess), fix(fid, FIX, 1, 2)).await.0, 409);
+    call(
+        &s,
+        "/api/agents/tool-session/findings/accept",
+        Some(&sess),
+        json!({"id": fid}),
+    )
+    .await;
+    let before = s.gh.lock().unwrap().compares;
+    let r = client()
+        .post(format!("{}{p}", s.base))
+        .bearer_auth(&sess)
+        .json(&fix(fid, FIX, 1, 2))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 429);
+    let wait: i64 = r.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=3600).contains(&wait), "{wait}");
+    let text = r.text().await.unwrap();
+    assert!(text.contains("try again in"), "{text}");
+    assert_eq!(s.gh.lock().unwrap().compares, before, "no GitHub call");
+    assert_eq!(st.finding(fid).await.unwrap().status, "accepted");
 }

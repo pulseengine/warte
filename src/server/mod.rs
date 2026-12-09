@@ -396,8 +396,11 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             anyhow::bail!("[routing] needs [github_app]: warte reads runs with the App");
         }
     }
-    if let Some(l) = &config.lanes {
+    if let Some(l) = config.lanes.as_mut() {
         l.check().map_err(anyhow::Error::msg)?;
+        l.normalise();
+    }
+    if let Some(l) = &config.lanes {
         let Some(app) = &config.github_app else {
             anyhow::bail!(
                 "[lanes] needs [github_app]: warte reads pull requests and runs with the App"

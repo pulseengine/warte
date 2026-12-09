@@ -412,7 +412,7 @@ async fn api_admission(
         let blocked = match &state.config.lanes {
             Some(c) => {
                 crate::lanes::store::Store::new(state.db.pool().clone(), c.shadow_lanes)
-                    .release_blocked(repo)
+                    .release_blocked(&crate::lanes::norm_repo(repo))
                     .await
             }
             None => false,

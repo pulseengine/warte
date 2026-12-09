@@ -134,8 +134,19 @@ impl LanesConfig {
         Ok(())
     }
 
+    /// Lowercase the accounts and skipped repositories, once, at startup.
+    pub fn normalise(&mut self) {
+        for a in self.accounts.iter_mut() {
+            *a = a.to_ascii_lowercase();
+        }
+        for s in self.skip.iter_mut() {
+            *s = norm_repo(s);
+        }
+    }
+
+    /// `repo` must already be normalised ([`norm_repo`]).
     pub fn skips(&self, repo: &str) -> bool {
-        self.skip.iter().any(|s| s.eq_ignore_ascii_case(repo))
+        self.skip.iter().any(|s| s == repo)
     }
 }
 
@@ -654,14 +665,45 @@ impl Evidence {
     }
 }
 
-/// Is `path` a test path: it contains `test`, `tests/`, `_test.`, `.test.`
-/// or `spec`?
+/// Directory names that hold tests.
+const TEST_DIRS: [&str; 6] = ["test", "tests", "spec", "specs", "__tests__", "testdata"];
+
+/// Is `path` a test path, by its segments: a directory named `test`,
+/// `tests`, `spec`, `specs`, `__tests__` or `testdata`, or a file named
+/// `*_test.*`, `*.test.*`, `test_*.*`, `*_spec.*` or `*.spec.*`. A name that
+/// merely contains "test" or "spec" (`src/attestation.rs`) is not.
 pub fn is_test_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    ["test", "tests/", "_test.", ".test.", "spec"]
-        .iter()
-        .any(|m| p.contains(m))
+    let mut parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(file) = parts.pop() else {
+        return false;
+    };
+    if parts.iter().any(|d| TEST_DIRS.contains(d)) {
+        return true;
+    }
+    let dotted: Vec<&str> = file.split('.').collect();
+    if dotted.len() < 2 {
+        return false;
+    }
+    let stem = dotted[0];
+    let middle = &dotted[1..dotted.len() - 1];
+    let named = |s: &str| s.len() > 5;
+    (stem.ends_with("_test") && named(stem))
+        || (stem.ends_with("_spec") && named(stem))
+        || (stem.starts_with("test_") && named(stem))
+        || (!stem.is_empty() && middle.iter().any(|m| *m == "test" || *m == "spec"))
 }
+
+/// A repository name as warte keeps it: lowercase owner/name. Every
+/// repository entering the lanes (scan, config, API) passes through this,
+/// and is compared exactly afterwards.
+pub fn norm_repo(repo: &str) -> String {
+    repo.trim().to_ascii_lowercase()
+}
+
+/// Verification attempts of fixes per hour, fleet-wide: each one may make
+/// several GitHub calls.
+pub const MAX_FIX_CHECKS_PER_HOUR: u32 = 30;
 
 #[cfg(test)]
 mod tests {
@@ -743,11 +785,17 @@ mod tests {
     // rivet: verifies REQ-LANE-001
     #[test]
     fn dependabot_security_branches_and_skipped_repos_are_never_candidates() {
-        let cfg = LanesConfig {
-            accounts: vec!["example-org".into()],
-            skip: vec!["example-org/docs-only".into()],
+        let mut cfg = LanesConfig {
+            accounts: vec!["Example-Org".into()],
+            skip: vec!["Example-Org/Docs-Only".into()],
             ..Default::default()
         };
+        // names are lowercased once, at the boundary, and compared exactly
+        cfg.normalise();
+        assert_eq!(
+            (cfg.accounts[0].as_str(), cfg.skip[0].as_str()),
+            ("example-org", "example-org/docs-only")
+        );
         let r = "example-org/tool";
         assert_eq!(
             skip_reason(&cfg, r, "dependabot", "dependabot/cargo/x"),
@@ -762,7 +810,12 @@ mod tests {
             Some("security branch")
         );
         assert_eq!(
-            skip_reason(&cfg, "Example-Org/Docs-Only", "example-user", "release/1.2"),
+            skip_reason(
+                &cfg,
+                &norm_repo("Example-Org/Docs-Only"),
+                "example-user",
+                "release/1.2"
+            ),
             Some("repository in [lanes] skip")
         );
         assert_eq!(skip_reason(&cfg, r, "example-user", "release/1.2"), None);
@@ -863,11 +916,30 @@ mod tests {
             "src/x_test.go",
             "web/a.test.ts",
             "spec/x_spec.rb",
-            "src/testing.rs",
+            "lib/x_spec.rb",
+            "web/__tests__/a.js",
+            "pkg/testdata/in.txt",
+            "py/test_parse.py",
+            "web/a.spec.ts",
+            "crates/x/Tests/a.rs",
         ] {
             assert!(is_test_path(p), "{p}");
         }
-        for p in ["src/lib.rs", "Cargo.toml", "docs/guide.md"] {
+        for p in [
+            "src/lib.rs",
+            "Cargo.toml",
+            "docs/guide.md",
+            "src/inspect.rs",
+            "docs/latest.md",
+            "src/attestation.rs",
+            "src/testing.rs",
+            "src/contest.rs",
+            "specification/x.md",
+            "src/test_",
+            "src/_test.rs",
+            "tests",
+            "src/.test.rs",
+        ] {
             assert!(!is_test_path(p), "{p}");
         }
     }

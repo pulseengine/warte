@@ -136,17 +136,63 @@ impl Store {
             .unwrap_or(u32::MAX)
     }
 
-    pub async fn record_check(&self, repo: &str, head: &str, pr: i64, bump: bool, now: i64) {
-        let _ = sqlx::query(
-            "INSERT OR IGNORE INTO lane_heads (repo, head_sha, pr, bump, checked_at) VALUES (?, ?, ?, ?, ?)",
+    /// Record a head as checked, before its files are read: it counts
+    /// against the hourly cap and is never read again, also when the read
+    /// fails. Err when it could not be recorded: then it is not read.
+    pub async fn record_check(
+        &self,
+        repo: &str,
+        head: &str,
+        pr: i64,
+        now: i64,
+    ) -> Result<(), sqlx::Error> {
+        let r = sqlx::query(
+            "INSERT OR IGNORE INTO lane_heads (repo, head_sha, pr, bump, checked_at) VALUES (?, ?, ?, 0, ?)",
         )
         .bind(repo)
         .bind(head)
         .bind(pr)
-        .bind(bump as i64)
         .bind(now)
         .execute(&self.pool)
-        .await;
+        .await?;
+        if r.rows_affected() == 1 {
+            Ok(())
+        } else {
+            Err(sqlx::Error::RowNotFound)
+        }
+    }
+
+    /// What the read found.
+    pub async fn set_bump(&self, repo: &str, head: &str, bump: bool) {
+        let _ = sqlx::query("UPDATE lane_heads SET bump = ? WHERE repo = ? AND head_sha = ?")
+            .bind(bump as i64)
+            .bind(repo)
+            .bind(head)
+            .execute(&self.pool)
+            .await;
+    }
+
+    /// Count one verification of a fix against the fleet-wide hourly limit
+    /// ([`super::MAX_FIX_CHECKS_PER_HOUR`]), before any GitHub call. Err with
+    /// the seconds to wait when the hour's attempts are used up, or when the
+    /// count cannot be read (it fails closed).
+    pub async fn fix_attempt(&self, now: i64) -> Result<(), i64> {
+        let rows: Vec<(i64,)> =
+            sqlx::query_as("SELECT at FROM lane_fix_checks WHERE at > ? ORDER BY at")
+                .bind(now - 3600)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| 60)?;
+        if rows.len() as u32 >= super::MAX_FIX_CHECKS_PER_HOUR {
+            let oldest = rows.first().map(|r| r.0).unwrap_or(now);
+            return Err((oldest + 3600 - now).max(1));
+        }
+        sqlx::query("INSERT INTO lane_fix_checks (at) VALUES (?)")
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(|_| 60)?;
+        Ok(())
     }
 
     /// The lanes of one pull request, newest first.
@@ -385,37 +431,51 @@ impl Store {
         cfg: &LanesConfig,
         now: i64,
     ) -> Result<Reported, Refused> {
-        let l = self.get(id).await.ok_or(Refused::NotFound)?;
-        let reported: (i64,) = sqlx::query_as("SELECT reported FROM lanes WHERE id = ?")
+        // The update is conditional on the status just read: if the sweep
+        // capped the lane in between, it is read again and stays capped.
+        let mut attempt = 0;
+        let (l, status, mut tx) = loop {
+            let l = self.get(id).await.ok_or(Refused::NotFound)?;
+            let reported: (i64,) = sqlx::query_as("SELECT reported FROM lanes WHERE id = ?")
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db)?;
+            if reported.0 != 0 {
+                return Err(Refused::Conflict("the lane has its report already".into()));
+            }
+            let status = match l.status.as_str() {
+                // the wall clock is warte's: past max_minutes since start the
+                // lane is capped, whatever the runner says it used
+                "running" if overran(&l, cfg, now) => Status::Capped,
+                "running" => r.outcome(cfg),
+                "capped" => Status::Capped,
+                s => return Err(Refused::Conflict(format!("the lane is {s}, not running"))),
+            };
+            let mut tx = self.pool.begin().await.map_err(db)?;
+            let u = sqlx::query(
+                "UPDATE lanes SET status = ?, ended_at = COALESCE(ended_at, ?), reported = 1, model = ?, tokens = ?, minutes = ?, executions = ? WHERE id = ? AND reported = 0 AND status = ?",
+            )
+            .bind(status.as_str())
+            .bind(now)
+            .bind(&r.model)
+            .bind(r.tokens.min(i64::MAX as u64) as i64)
+            .bind(i64::from(r.minutes))
+            .bind(serde_json::to_string(&r.executions).unwrap_or_default())
             .bind(id)
-            .fetch_one(&self.pool)
+            .bind(&l.status)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
-        if reported.0 != 0 {
-            return Err(Refused::Conflict("the lane has its report already".into()));
-        }
-        let status = match l.status.as_str() {
-            "running" => r.outcome(cfg),
-            "capped" => Status::Capped,
-            s => return Err(Refused::Conflict(format!("the lane is {s}, not running"))),
+            if u.rows_affected() == 1 {
+                break (l, status, tx);
+            }
+            drop(tx);
+            attempt += 1;
+            if attempt >= 3 {
+                return Err(Refused::Conflict("the lane changed meanwhile".into()));
+            }
         };
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let u = sqlx::query(
-            "UPDATE lanes SET status = ?, ended_at = COALESCE(ended_at, ?), reported = 1, model = ?, tokens = ?, minutes = ?, executions = ? WHERE id = ? AND reported = 0 AND status IN ('running', 'capped')",
-        )
-        .bind(status.as_str())
-        .bind(now)
-        .bind(&r.model)
-        .bind(r.tokens.min(i64::MAX as u64) as i64)
-        .bind(i64::from(r.minutes))
-        .bind(serde_json::to_string(&r.executions).unwrap_or_default())
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
-        if u.rows_affected() != 1 {
-            return Err(Refused::Conflict("the lane has its report already".into()));
-        }
         let mut out = Reported {
             status: status.as_str().into(),
             ..Default::default()
@@ -500,7 +560,7 @@ impl Store {
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|f| repos.is_none_or(|rs| rs.iter().any(|r| r.eq_ignore_ascii_case(&f.repo))))
+        .filter(|f| repos.is_none_or(|rs| rs.contains(&f.repo)))
         .collect();
         let mut all = all;
         self.mark_blocking(&mut all).await;
@@ -521,58 +581,75 @@ impl Store {
     }
 
     /// The shadow lanes of `repo`.
-    async fn shadow_of(&self, repo: &str, shadow: u32) -> Vec<i64> {
+    async fn shadow_of(&self, repo: &str, shadow: u32) -> Result<Vec<i64>, sqlx::Error> {
         let rows: Vec<(i64, String)> = sqlx::query_as(
             "SELECT id, status FROM lanes WHERE repo = ? AND status IN ('done', 'capped', 'read-only') AND ended_at IS NOT NULL ORDER BY ended_at, id",
         )
         .bind(repo)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let ended: Vec<(i64, Status)> = rows
             .into_iter()
             .filter_map(|(id, s)| Some((id, Status::parse(&s)?)))
             .collect();
-        shadow_ids(&ended, shadow)
+        Ok(shadow_ids(&ended, shadow))
     }
 
     async fn mark_blocking(&self, fs: &mut [Finding]) {
         let shadow = self.shadow;
-        let mut cache: std::collections::HashMap<String, Vec<i64>> = Default::default();
+        // None: the shadow lanes could not be read; the finding counts as
+        // blocking (fail closed)
+        let mut cache: std::collections::HashMap<String, Option<Vec<i64>>> = Default::default();
         for f in fs.iter_mut() {
             let st = FindingStatus::parse(&f.status).unwrap_or(FindingStatus::Open);
             if st != FindingStatus::Accepted || f.severity != "high" {
                 continue;
             }
             if !cache.contains_key(&f.repo) {
-                let s = self.shadow_of(&f.repo, shadow).await;
+                let s = self.shadow_of(&f.repo, shadow).await.ok();
                 cache.insert(f.repo.clone(), s);
             }
-            let in_shadow = cache[&f.repo].contains(&f.lane_id);
+            let in_shadow = cache[&f.repo]
+                .as_ref()
+                .is_some_and(|s| s.contains(&f.lane_id));
             f.blocking = super::blocks(st, &f.severity, in_shadow);
         }
     }
 
     /// Does `repo` hold its releases: an accepted high finding from a lane
-    /// past the shadow? `repo` is owner/name, or a bare name that matches any
-    /// account's repository of that name (as admission names repositories).
+    /// past the shadow? `repo` is a normalised owner/name ([`super::norm_repo`])
+    /// or a bare lowercase name that matches any account's repository of that
+    /// name (as admission names repositories). A database error holds the
+    /// release: it fails closed.
     pub async fn release_blocked(&self, repo: &str) -> bool {
-        let rows: Vec<(String, i64)> = sqlx::query_as(
+        let rows: Vec<(String, i64)> = match sqlx::query_as(
             "SELECT repo, lane_id FROM lane_findings WHERE status = 'accepted' AND severity = 'high'",
         )
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "lanes: release check failed; holding");
+                return true;
+            }
+        };
         for (r, lane) in rows {
             let same = if repo.contains('/') {
-                r.eq_ignore_ascii_case(repo)
+                r == repo
             } else {
-                r.rsplit('/')
-                    .next()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(repo))
+                r.rsplit('/').next() == Some(repo)
             };
-            if same && !self.shadow_of(&r, self.shadow).await.contains(&lane) {
-                return true;
+            if !same {
+                continue;
+            }
+            match self.shadow_of(&r, self.shadow).await {
+                Ok(s) if s.contains(&lane) => {}
+                Ok(_) => return true,
+                Err(e) => {
+                    tracing::warn!(error = %e, "lanes: release check failed; holding");
+                    return true;
+                }
             }
         }
         false
@@ -681,4 +758,10 @@ async fn reopen(
     .await
     .map_err(db)?;
     event(tx, id, "fixed", "accepted", &format!("lane {lane}"), now).await
+}
+
+/// Has a running lane run past `max_minutes` by warte's clock?
+fn overran(l: &Lane, cfg: &LanesConfig, now: i64) -> bool {
+    l.started_at
+        .is_some_and(|s| now - s > i64::from(cfg.max_minutes) * 60)
 }

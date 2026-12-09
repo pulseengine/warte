@@ -42,10 +42,8 @@ pub async fn get(
 }
 
 fn run_repo(run: &Value) -> String {
-    run["repository"]["full_name"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string()
+    // compared with the finding's normalised repository (lowercase owner/name)
+    super::norm_repo(run["repository"]["full_name"].as_str().unwrap_or_default())
 }
 
 /// Check `e` for a finding of `repo` whose default branch is
@@ -82,7 +80,7 @@ pub async fn evidence(
     )
     .await
     .map_err(|w| format!("red_run {} is not a run of {repo} ({w})", e.red_run))?;
-    if !run_repo(&red).eq_ignore_ascii_case(repo) {
+    if run_repo(&red) != repo {
         return Err(format!("red_run {} is not a run of {repo}", e.red_run));
     }
     if red["conclusion"].as_str() != Some("failure") {
@@ -124,7 +122,7 @@ pub async fn evidence(
     )
     .await
     .map_err(|w| format!("green_run {} is not a run of {repo} ({w})", e.green_run))?;
-    if !run_repo(&green).eq_ignore_ascii_case(repo) {
+    if run_repo(&green) != repo {
         return Err(format!("green_run {} is not a run of {repo}", e.green_run));
     }
     if green["conclusion"].as_str() != Some("success") {
@@ -158,28 +156,55 @@ pub async fn evidence(
         .as_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if green_sha == commit {
-        return Ok(());
+    if green_sha != commit {
+        let prs = get(
+            http,
+            api,
+            token,
+            &format!("/repos/{repo}/commits/{commit}/pulls"),
+        )
+        .await
+        .map_err(|w| format!("the pull requests of commit {commit} could not be read ({w})"))?;
+        let squashed = prs.as_array().into_iter().flatten().any(|p| {
+            p["head"]["sha"]
+                .as_str()
+                .is_some_and(|s| s.to_ascii_lowercase() == green_sha)
+        });
+        if !squashed {
+            return Err(format!(
+            "green_run {} is neither at {commit} nor at the head of the pull request merged as it",
+            e.green_run
+        ));
+        }
     }
-    let prs = get(
+    // 4. the red run's head is an ancestor of the green run's: the fix was
+    // made on top of the failing test, not beside it
+    let red_sha = red_sha.to_ascii_lowercase();
+    if !is_sha(&red_sha) || !is_sha(&green_sha) {
+        return Err("a run's head commit is not a SHA".into());
+    }
+    let anc = get(
         http,
         api,
         token,
-        &format!("/repos/{repo}/commits/{commit}/pulls"),
+        &format!("/repos/{repo}/compare/{red_sha}...{green_sha}"),
     )
     .await
-    .map_err(|w| format!("the pull requests of commit {commit} could not be read ({w})"))?;
-    let squashed = prs.as_array().into_iter().flatten().any(|p| {
-        p["head"]["sha"]
-            .as_str()
-            .is_some_and(|s| s.eq_ignore_ascii_case(&green_sha))
-    });
-    if squashed {
-        Ok(())
-    } else {
-        Err(format!(
-            "green_run {} is neither at {commit} nor at the head of the pull request merged as it",
-            e.green_run
-        ))
+    .map_err(|w| {
+        format!(
+            "red_run {}'s head could not be compared with green_run {}'s ({w})",
+            e.red_run, e.green_run
+        )
+    })?;
+    if !matches!(anc["status"].as_str(), Some("ahead" | "identical")) {
+        return Err(format!(
+            "green_run {}'s head does not descend from red_run {}'s head",
+            e.green_run, e.red_run
+        ));
     }
+    Ok(())
+}
+
+fn is_sha(s: &str) -> bool {
+    (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

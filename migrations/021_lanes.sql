@@ -72,3 +72,10 @@ CREATE TABLE IF NOT EXISTS lanes_runner (
     id        INTEGER PRIMARY KEY CHECK (id = 1),
     last_poll INTEGER NOT NULL
 );
+
+-- each verification of a fix's evidence (counted before any GitHub call);
+-- the rows of the last hour are the fleet-wide hourly count
+CREATE TABLE IF NOT EXISTS lane_fix_checks (
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lane_fix_checks_at ON lane_fix_checks (at);

@@ -58,7 +58,7 @@ pub fn parse_search(v: &Value) -> Vec<OpenPr> {
         .flatten()
         .filter_map(|n| {
             Some(OpenPr {
-                repo: n["repository"]["nameWithOwner"].as_str()?.to_string(),
+                repo: super::norm_repo(n["repository"]["nameWithOwner"].as_str()?),
                 number: n["number"].as_i64()?,
                 head_sha: n["headRefOid"].as_str()?.to_string(),
                 head_ref: n["headRefName"].as_str()?.to_string(),
@@ -159,22 +159,27 @@ pub async fn scan_once(
                 out.deferred += 1;
                 continue;
             }
-            // a failed call is a call: it counts, and the head is not asked again
+            // the head is recorded, and counted against the cap, before the
+            // call; a failed call is a call and the head is not asked again.
+            // If it cannot be recorded, the call is not made this scan.
+            if let Err(e) = store
+                .record_check(&pr.repo, &pr.head_sha, pr.number, now)
+                .await
+            {
+                tracing::warn!(error = %e, "lanes: could not record a head check; skipping it");
+                out.deferred += 1;
+                continue;
+            }
             out.file_checks += 1;
             let files = match files(http, &api, &token, &pr.repo, pr.number).await {
                 Ok(f) => f,
                 Err(e) => {
-                    store
-                        .record_check(&pr.repo, &pr.head_sha, pr.number, false, now)
-                        .await;
                     out.errors.push(format!("{}#{}: {e}", pr.repo, pr.number));
                     continue;
                 }
             };
             let bump = is_version_bump(&files);
-            store
-                .record_check(&pr.repo, &pr.head_sha, pr.number, bump, now)
-                .await;
+            store.set_bump(&pr.repo, &pr.head_sha, bump).await;
             match (queued, bump) {
                 (Some(l), true) => {
                     if store

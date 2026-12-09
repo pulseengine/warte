@@ -104,11 +104,21 @@ pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> Respo
                 .await
                 .iter()
                 .map(|f| {
-                    json!({
-                        "finding_id": f.id, "severity": f.severity, "class": f.class,
-                        "summary": f.summary, "repro": f.repro, "confidential": f.confidential,
-                        "test": f.fix_test, "commit": f.fix_commit,
-                    })
+                    // a confidential finding's text stays with the agents of
+                    // its repository: the runner gets what identifies the fix
+                    if f.confidential {
+                        json!({
+                            "finding_id": f.id, "severity": f.severity, "class": f.class,
+                            "confidential": true,
+                            "test": f.fix_test, "commit": f.fix_commit,
+                        })
+                    } else {
+                        json!({
+                            "finding_id": f.id, "severity": f.severity, "class": f.class,
+                            "summary": f.summary, "repro": f.repro, "confidential": false,
+                            "test": f.fix_test, "commit": f.fix_commit,
+                        })
+                    }
                 })
                 .collect();
             lanes.push(json!({
@@ -238,6 +248,22 @@ fn parse_ref(body: &[u8]) -> Result<i64, Response> {
 
 /// Check the evidence over GitHub, then mark the finding fixed.
 async fn mark_fixed(state: &AppState, s: &Store, f: &Finding, e: &Evidence, by: &str) -> Response {
+    // every attempt counts against the fleet-wide hourly limit, refused ones
+    // included, before any GitHub call
+    if let Err(wait) = s.fix_attempt(crate::hub::now()).await {
+        tracing::info!(finding = f.id, by, "lanes: fix verification limited");
+        let mut r = plain(
+            StatusCode::TOO_MANY_REQUESTS,
+            &format!(
+                "at most {} fix verifications an hour, fleet-wide; try again in {wait} s",
+                super::MAX_FIX_CHECKS_PER_HOUR
+            ),
+        );
+        if let Ok(v) = axum::http::HeaderValue::from_str(&wait.to_string()) {
+            r.headers_mut().insert(axum::http::header::RETRY_AFTER, v);
+        }
+        return r;
+    }
     if f.status != "accepted" {
         return plain(
             StatusCode::CONFLICT,
@@ -314,21 +340,28 @@ async fn apply(state: &AppState, c: &LanesConfig, id: i64, action: Action, by: &
 
 // ---------- the repository's session ----------
 
-/// The finding if it is of a repository assigned to agent `name`.
+/// The repositories assigned to the agent by name, normalised. An `--all`
+/// (all_account) grant names none: it reaches a whole account read-only and
+/// confers no lane rights.
+fn lane_repos(a: Option<crate::ghtoken::Assignment>) -> Vec<String> {
+    match a {
+        Some(a) if a.all_account.is_none() => a.repos.iter().map(|r| super::norm_repo(r)).collect(),
+        _ => vec![],
+    }
+}
+
+/// The finding, if its repository is explicitly assigned to the agent. An
+/// unknown id and another repository's finding answer the same 404, which
+/// names nothing.
 async fn assigned(state: &AppState, s: &Store, name: &str, id: i64) -> Result<Finding, Response> {
-    let f = s
-        .finding(id)
-        .await
-        .ok_or_else(|| refused(Refused::NotFound))?;
+    let not_found = || plain(StatusCode::NOT_FOUND, "no such finding");
+    let f = s.finding(id).await.ok_or_else(not_found)?;
     let a = crate::ghtoken::Store::new(state.db.pool().clone())
         .get(name)
         .await
         .map_err(|_| plain(StatusCode::INTERNAL_SERVER_ERROR, "database error"))?;
-    if !a.is_some_and(|a| a.covers(&f.repo)) {
-        return Err(plain(
-            StatusCode::FORBIDDEN,
-            &format!("{} is not assigned to this agent", f.repo),
-        ));
+    if !lane_repos(a).contains(&f.repo) {
+        return Err(not_found());
     }
     Ok(f)
 }
@@ -347,14 +380,11 @@ pub async fn agent_list(State(state): State<AppState>, Path(name): Path<String>)
         Ok(a) => a,
         Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
     };
-    let findings: Vec<Finding> = match a {
-        Some(a) => store(&state, &c)
-            .findings(None, 1000)
-            .await
-            .into_iter()
-            .filter(|f| a.covers(&f.repo))
-            .collect(),
-        None => vec![],
+    let repos = lane_repos(a);
+    let findings: Vec<Finding> = if repos.is_empty() {
+        vec![]
+    } else {
+        store(&state, &c).findings(Some(&repos), 1000).await
     };
     Json(json!({"schema": super::SCHEMA, "findings": findings})).into_response()
 }

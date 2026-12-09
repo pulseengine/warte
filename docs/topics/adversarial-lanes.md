@@ -6,7 +6,8 @@ candidate commit and must execute probes or mutants, not only read it
 (REQ-LANE-001..005, owner decision 2026-12-09). warte schedules the lanes,
 keeps their findings and counts whether they pay for themselves. It never runs
 an agent and never holds a model credential: a deployment timer polls warte
-and starts the run, as alert triage does. The contract is `warte.lanes.v1`.
+and starts the run, as alert triage does. The runner uses opus by default; a
+lane on Fable needs the owner's approval case by case. The contract is `warte.lanes.v1`.
 
 ## Candidates
 
@@ -23,8 +24,13 @@ newly added file, or a file without a patch.
   each configured account (each account has its own App installation). It
   then makes one `GET /repos/{repo}/pulls/{n}/files?per_page=100` call per new
   head commit, at most `max_file_checks_per_hour` per hour across the fleet,
-  and never twice for one head, also when the call failed. Only the first 100
-  changed files are read.
+  and never twice for one head, also when the call failed. The head is
+  recorded, and counted against the hourly cap, before the call; if it cannot
+  be recorded, the call is not made in that scan. Only the first 100 changed
+  files are read.
+- Repository names are lowercased once, where they enter warte (the search
+  answer, `[lanes]` accounts and `skip`, the admission `repo`, agent
+  assignments), and compared exactly after that.
 - Pull requests from dependabot, and pull requests whose branch starts with
   `security/`, are never candidates: security fixes ship at once.
 - One lane per candidate. A new head on the same pull request moves a lane
@@ -60,13 +66,22 @@ The runner holds a warte token with the right `lanes:run`.
 
 1. `GET /api/lanes/pending` lists at most one lane, the oldest queued. It
    returns nothing while another lane is running, and nothing for a repository
-   whose admission verdict (`kind=feature`) is not `open`. The answer carries
-   the repository, pull request, head commit, the caps (minutes, tokens) and
-   the repository's findings marked fixed since its last lane (`recheck`), for
-   the lane to probe again. Every poll is the runner's heartbeat.
+   whose admission verdict (`kind=feature`) is not `open`. Without a ground
+   station snapshot the verdict counts as open, as admission's own rule has
+   it: stale or missing data never gates. The answer carries the repository,
+   pull request, head commit, the caps (minutes, tokens) and the
+   repository's findings marked fixed since its last lane (`recheck`), for
+   the lane to probe again: id, severity, class, fixing commit and test, and
+   for a finding that is not confidential its summary and repro too (a
+   confidential one never carries its text to the runner). Every poll is the
+   runner's heartbeat.
 2. `POST /api/lanes/{id}/start` marks it running. A lane still running
    `max_minutes` + 5 minutes after it started is marked `capped` by warte; its
-   report is still taken, and it stays `capped`.
+   report is still taken, and it stays `capped`. The wall clock is warte's:
+   a report that arrives more than `max_minutes` after the start ends the lane
+   `capped`, whatever minutes it reports. The report is stored only if the
+   lane is still in the state warte read, so a lane capped meanwhile stays
+   `capped`; its findings are stored either way.
 3. `POST /api/lanes/{id}/report` ends it, once (a second report is 409). The
    report gives:
    - the model;
@@ -97,17 +112,30 @@ A finding is `open` when reported, and becomes `accepted`, `rejected`,
 is recorded with who made it.
 
 - The repository's session (an agent token with `lanes:findings` and the
-  repository assigned with `warte agents repos`) and the owner may accept a
-  finding. Only the owner rejects a finding as noise, or closes one.
+  repository assigned to it by name with `warte agents repos`) and the owner
+  may accept a finding. An `--all` grant (every repository of an account,
+  read-only) confers no lane rights: it lists no findings and accepts or
+  fixes none. A finding of a repository the agent is not assigned answers
+  404 "no such finding", the same as an id that does not exist. Only the owner rejects a finding as noise, or closes one.
 - Either may mark an accepted finding fixed, with the evidence, and warte
   checks the evidence over the GitHub API before the finding stops blocking:
   1. `commit` is on the default branch;
   2. `red_run` is a run in the finding's repository that concluded `failure`,
-     and its head commit changes a test path (one containing `test`,
-     `tests/`, `_test.`, `.test.` or `spec`): the test, without the fix;
+     and its head commit changes a test path: the test, without the fix. A
+     test path has a directory named `test`, `tests`, `spec`, `specs`,
+     `__tests__` or `testdata`, or a file named `*_test.*`, `*.test.*`,
+     `test_*.*`, `*_spec.*` or `*.spec.*`; a name that only contains the
+     letters (`src/attestation.rs`) is not one;
   3. `green_run` is a run in the same repository that concluded `success` on
      the same head branch, started after `red_run`, at `commit` or at the
-     pull request head squashed into it: the fix.
+     pull request head squashed into it: the fix;
+  4. `red_run`'s head commit is an ancestor of `green_run`'s head: one
+     `GET /repos/{repo}/compare/{red_head}...{green_head}` whose status is
+     `ahead` or `identical`. Otherwise the evidence is refused.
+
+  At most 30 verifications are made per hour across the fleet; every
+  attempt counts, refused ones included, before any GitHub call. Past that
+  warte answers 429 with the seconds to wait (also in `Retry-After`).
 
   Evidence that fails a check is refused with the reason, and the finding
   stays accepted.
@@ -142,7 +170,8 @@ before the last of them. After that, while the repository has an
 `accepted`, `high` finding that is not fixed or closed,
 `GET /api/admission?repo=R&kind=release` answers `hold` with the reason
 "open adversarial finding", whatever the finding says and whether or not it is
-confidential. `R` is the repository's name without the account, as for the
+confidential. If warte cannot read its findings, it answers `hold` with the
+same reason: the check fails closed. `R` is the repository's name without the account, as for the
 other kinds, so a name held in one account is held in every account. The
 other kinds are not affected.
 
