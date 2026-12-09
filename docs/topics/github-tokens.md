@@ -42,8 +42,15 @@ installation_id = 7890456
    installation: a token never reaches two accounts. `warte agents repos set`
    refuses repositories under different accounts, or under none configured.
 
-   `permissions` may only lower that set. `actions = "write"` is refused here:
-   it is granted per agent. Any `workflows` is refused everywhere.
+   `permissions` may only lower that set, with one addition: `checks = "read"`,
+   so agents can read check runs on private repositories (REQ-GHTOKEN-010).
+   It is in no default. GitHub refuses the whole token when an installation
+   has not accepted a permission the token asks for, so first give the App
+   checks read and accept the change on every installation, then list the
+   full set, for example
+   `permissions = { contents = "write", pull_requests = "write", issues = "write", actions = "read", metadata = "read", checks = "read" }`.
+   `checks = "write"` is refused. `actions = "write"` is refused here: it is
+   granted per agent. Any `workflows` is refused everywhere.
 4. Give each agent that needs tokens the right, and assign its repositories, on the host:
 
 ```sh

@@ -4,6 +4,8 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **`checks = "read"` may be configured on agents' GitHub tokens** (REQ-GHTOKEN-010, owner decision 2026-12-09), so agents can read check runs on private repositories, where they got 403 before. It is in no default: GitHub refuses a token that asks for a permission its installation has not accepted, so give the App checks read and accept it on every installation first, then list it in `[github_app] permissions`. `checks = "write"` is refused.
+
 ## v1.6.75 — 2026-12-05
 
 - **Decisions say what to decide** (REQ-DECIDE-002, owner feedback 2026-12-05). Each card leads with the question and the agent's context, says when it was asked ("asked 3 h ago" with the UTC time), and lists every option's pros and cons with the recommended one marked. The red "no case against given" mark now shows only when no option lists a con either. Below the open cards, the decisions answered in the last 14 days stay listed with your answer, when and how.

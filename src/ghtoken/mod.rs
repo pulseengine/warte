@@ -31,7 +31,20 @@ pub const SWEEP_EVERY_S: u64 = 60;
 /// write and `workflows` are never in the configured set: the operator grants
 /// `actions:write` per agent (see [`Grant`]), which lets the agent ask warte
 /// for a re-run and never joins a token; `workflows` is never granted.
-const CEILING: [(&str, &str); 5] = [
+/// `checks` read lets agents read check runs on private repositories
+/// (owner decision 2026-12-09); it is in no default, because GitHub refuses a
+/// whole token when an installation has not accepted a permission it asks for.
+const CEILING: [(&str, &str); 6] = [
+    ("contents", "write"),
+    ("pull_requests", "write"),
+    ("issues", "write"),
+    ("actions", "read"),
+    ("metadata", "read"),
+    ("checks", "read"),
+];
+
+/// What tokens carry when `[github_app] permissions` is not set.
+const DEFAULT_PERMISSIONS: [(&str, &str); 5] = [
     ("contents", "write"),
     ("pull_requests", "write"),
     ("issues", "write"),
@@ -51,7 +64,7 @@ fn default_api() -> String {
     "https://api.github.com".into()
 }
 fn default_permissions() -> BTreeMap<String, String> {
-    CEILING
+    DEFAULT_PERMISSIONS
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect()

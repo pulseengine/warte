@@ -1170,3 +1170,31 @@ fn only_a_finished_failed_or_cancelled_run_not_started_by_hand_is_re_run() {
         assert!(rerun_allowed(st, c, ev).is_err(), "{st} {c:?} {ev}");
     }
 }
+
+// rivet: verifies REQ-GHTOKEN-010
+#[tokio::test]
+async fn checks_read_may_be_configured_but_is_in_no_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok = app_config(dir.path(), "https://api.github.com");
+    // the default set is unchanged: an installation that never accepted
+    // checks would otherwise refuse every token
+    assert!(
+        !ok.permissions.contains_key("checks"),
+        "{:?}",
+        ok.permissions
+    );
+    assert_eq!(ok.permissions.len(), 5, "{:?}", ok.permissions);
+    let mut with = ok.clone();
+    with.permissions.insert("checks".into(), "read".into());
+    assert_eq!(with.check(), Ok(()));
+    // planted: checks write is above the ceiling
+    let mut bad = ok.clone();
+    bad.permissions.insert("checks".into(), "write".into());
+    let e = bad.check().unwrap_err();
+    assert!(e.contains("checks may be at most read"), "{e}");
+    // and statuses is still not one of them
+    let mut bad = ok.clone();
+    bad.permissions.insert("statuses".into(), "read".into());
+    let e = bad.check().unwrap_err();
+    assert!(e.contains("is not one of") && e.contains("checks"), "{e}");
+}
