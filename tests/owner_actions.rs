@@ -822,6 +822,17 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     assert!(!html.contains("<i>change"), "titles escaped");
 }
 
+fn decisions_view(open: &[warte::decisions::Decision]) -> String {
+    warte::decisions::view(&warte::decisions::Board {
+        open,
+        answered: &[],
+        closed: &[],
+        last_seen: &BTreeMap::new(),
+        csrf: "tok",
+        now_s: 0,
+    })
+}
+
 // rivet: verifies REQ-OWNERACT-005
 #[test]
 fn a_decision_shows_its_case_against_or_a_red_mark() {
@@ -846,7 +857,7 @@ fn a_decision_shows_its_case_against_or_a_red_mark() {
                        "options": [{"id": "a", "label": "A"}]}),
         urgent: false,
     };
-    let html = warte::decisions::view(std::slice::from_ref(&d), "tok");
+    let html = decisions_view(std::slice::from_ref(&d));
     assert!(html.contains("P2: needs your decision"));
     assert!(html.contains("<b>Against:</b> &lt;script&gt;"), "{html}");
     let none = warte::decisions::Decision {
@@ -855,7 +866,7 @@ fn a_decision_shows_its_case_against_or_a_red_mark() {
         urgent: true,
         ..d
     };
-    let html = warte::decisions::view(&[none], "tok");
+    let html = decisions_view(&[none]);
     assert!(html.contains("no case against given"));
     assert!(html.contains("P1: an always-open kind"));
 }

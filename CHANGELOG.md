@@ -4,6 +4,13 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **Decisions you can read and see answered** (REQ-DECIDE-003, owner feedback 2026-12-10). My actions and the Decisions page now draw decisions the same way.
+  - Each card is compact: the title, the agent and repository, and an age badge ("asked 2 d ago", or "updated 3 h ago" after a revision), then the question and the options as buttons, the recommended one highlighted. The context, the rank, why the recommendation, the case against, each option's pros and cons and the note field are under Details.
+  - A decision older than 7 days carries an amber "check it still applies" badge; it is never hidden. The asking agent's last heartbeat shows when warte has one.
+  - A click disables the buttons and says "sending…". The card then folds to its title with "✓ Answered: …" in green and moves into the Answered list about 2 s later, without a reload. An error shows under the buttons, and they work again.
+  - A count line says how many wait and how long ago the oldest was asked.
+  - Folded below: what you answered in the last 14 days (with your note), and what closed without an answer: withdrawn or superseded by the agent, answered outside warte, or a revision replaced by a newer one.
+
 ## v1.6.76 — 2026-12-10
 
 - **Adversarial review lanes on release candidates** (REQ-LANE-001..007, owner decision 2026-12-09, `warte docs adversarial-lanes`). With `[lanes]`, warte finds open pull requests to the default branch that change a version (`Cargo.toml` package version, `package.json`, `pyproject.toml`, `MODULE.bazel` `module(…)`), with one GraphQL search per account per scan and at most 60 file listings an hour, never twice for one head. Dependabot, `security/` branches and `[lanes] skip` repositories get no lane. After 3 clean lanes a repository gets a lane on every second candidate, after 6 on every fourth; skipped candidates are recorded.

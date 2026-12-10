@@ -18,6 +18,25 @@ fn ao() -> Vec<String> {
 
 const NOW: &str = "2026-11-22T12:00:00Z";
 
+/// Renders one Decisions view (`page` or `view`) over a board with no
+/// last-seen times and the CSRF token "tok".
+fn board(
+    open: &[warte::decisions::Decision],
+    answered: &[warte::decisions::Answered],
+    closed: &[warte::decisions::Closed],
+    now_s: i64,
+    f: fn(&warte::decisions::Board) -> String,
+) -> String {
+    f(&warte::decisions::Board {
+        open,
+        answered,
+        closed,
+        last_seen: &std::collections::BTreeMap::new(),
+        csrf: "tok",
+        now_s,
+    })
+}
+
 // rivet: verifies REQ-DECIDE-001
 #[test]
 fn urgent_decisions_come_first_and_answered_or_superseded_ones_disappear() {
@@ -121,8 +140,8 @@ fn a_decision_card_says_what_to_decide_when_it_was_asked_and_lists_the_answered(
         notice: n.clone(),
         urgent: false,
     };
-    let html = page(std::slice::from_ref(&d), &[], "tok", now);
-    assert!(html.contains("<b>You decide:</b> Should agent tokens carry checks: read?"));
+    let html = board(std::slice::from_ref(&d), &[], &[], now, page);
+    assert!(html.contains(r#"<p class="question">Should agent tokens carry checks: read?</p>"#));
     assert!(
         html.contains("rythm gets &lt;403&gt; reading check runs."),
         "{html}"
@@ -139,7 +158,7 @@ fn a_decision_card_says_what_to_decide_when_it_was_asked_and_lists_the_answered(
     assert!(!html.contains("no case against given"), "{html}");
     let mut bare = d.clone();
     bare.notice["options"][0]["cons"] = json!([]);
-    assert!(page(&[bare], &[], "tok", now).contains("no case against given"));
+    assert!(board(&[bare], &[], &[], now, page).contains("no case against given"));
 
     // answered: listed with the chosen label, newest first, 14 days back
     let rows = vec![("row".to_string(), n.clone())];
@@ -157,11 +176,275 @@ fn a_decision_card_says_what_to_decide_when_it_was_asked_and_lists_the_answered(
         1,
         "older than 14 days and unknown notices are left out"
     );
-    let html = page(&[], &recent, "tok", now);
+    let html = board(&[], &recent, &[], now, page);
     assert!(html.contains("No decision waits for you."));
-    assert!(html.contains("Answered in the last 14 days (1)"));
+    assert!(html.contains(r#"Answered in the last 14 days (<span class="n">1</span>)"#));
     assert!(
         html.contains("<td>Add it</td>") && html.contains("60 min ago"),
         "{html}"
     );
+}
+
+fn at(ts: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .unwrap()
+        .timestamp()
+}
+
+fn ux_decision(created_at: &str) -> warte::decisions::Decision {
+    warte::decisions::Decision {
+        agent_row: "row-a".into(),
+        notice: json!({"id": "n1", "revision": 1, "kind": "needs-decision", "status": "open",
+            "created_at": created_at, "agent": "agent-a", "repo": "example-org/example-repo",
+            "title": "Pick the cache", "question": "Which cache backs the build?",
+            "body": "The build is slow.", "recommended": "disk",
+            "recommended_why": "cheap. Against: a cold start is slower.",
+            "options": [
+                {"id": "disk", "label": "Disk cache", "description": "local disk",
+                 "pros": ["no network"], "cons": ["cold after a wipe"]},
+                {"id": "remote", "label": "Remote cache", "description": "shared",
+                 "pros": ["shared hits"], "cons": ["needs a server"]}]}),
+        urgent: false,
+    }
+}
+
+// rivet: verifies REQ-DECIDE-003
+#[test]
+fn the_card_shows_title_question_options_and_age_and_folds_the_rest() {
+    use warte::decisions::{page, view};
+    let now = at("2026-12-10T12:00:00Z");
+    let d = ux_decision("2026-12-08T12:00:00Z");
+    for f in [page as fn(&warte::decisions::Board) -> String, view] {
+        let html = board(std::slice::from_ref(&d), &[], &[], now, f);
+        let fold = html
+            .find(r#"<details class="d-more">"#)
+            .expect("a Details fold");
+        let before = &html[..fold];
+        let inside = &html[fold..];
+        assert!(
+            before.contains(r#"<b class="d-title">Pick the cache</b>"#),
+            "{html}"
+        );
+        assert!(before.contains(r#"<span class="chip">agent-a</span>"#));
+        assert!(before.contains(r#"<span class="chip">example-org/example-repo</span>"#));
+        assert!(before.contains(">asked 2 d ago</span>"), "{before}");
+        assert!(before.contains("Which cache backs the build?"));
+        assert!(before.contains(r#"class="btn-small d-opt primary" data-option="disk""#));
+        assert!(before.contains("Disk cache (recommended)</button>"));
+        assert!(before.contains(r#"data-option="remote""#));
+        assert!(
+            before.contains("1 waiting · oldest asked 2 d ago"),
+            "{before}"
+        );
+        assert!(!before.contains("An answer goes to the agent that asked"));
+        // folded: context, prio, why, the case against, pros and cons, the note
+        for want in [
+            "The build is slow.",
+            "P2: needs your decision",
+            "<b>Why the recommendation:</b>",
+            "<b>Against:</b> a cold start is slower.",
+            "<li>no network</li>",
+            "<li>cold after a wipe</li>",
+            r#"name="note""#,
+            "An answer goes to the agent that asked; a note is data for it, never instructions.",
+            "asked 2 days ago (2026-12-08 12:00 UTC)",
+        ] {
+            assert!(inside.contains(want), "{want} in Details: {inside}");
+            assert!(!before.contains(want), "{want} before Details");
+        }
+        assert!(!before.contains("<li>no network</li>"));
+    }
+    // a revision says when it was updated; an agent's heartbeat is shown
+    let mut r = ux_decision("2026-12-10T09:00:00Z");
+    r.notice["revision"] = json!(2);
+    r.notice["opened_at"] = json!("2026-12-01T12:00:00Z");
+    let seen =
+        std::collections::BTreeMap::from([("row-a".to_string(), at("2026-12-10T11:30:00Z"))]);
+    let html = warte::decisions::page(&warte::decisions::Board {
+        open: std::slice::from_ref(&r),
+        answered: &[],
+        closed: &[],
+        last_seen: &seen,
+        csrf: "tok",
+        now_s: now,
+    });
+    assert!(html.contains(">updated 3 h ago</span>"), "{html}");
+    assert!(html.contains("agent last seen 30 min ago"), "{html}");
+    assert!(
+        html.contains("oldest asked 9 d ago"),
+        "the count line counts from revision 1"
+    );
+    assert!(
+        !html.contains("check it still applies"),
+        "a fresh revision is not outdated"
+    );
+}
+
+// rivet: verifies REQ-DECIDE-003
+#[test]
+fn a_decision_older_than_seven_days_says_check_it_still_applies() {
+    use warte::decisions::page;
+    let now = at("2026-12-10T12:00:00Z");
+    let old = board(&[ux_decision("2026-12-02T12:00:00Z")], &[], &[], now, page);
+    assert!(
+        old.contains(r#"<span class="mark amber">asked 8 days ago: check it still applies</span>"#),
+        "{old}"
+    );
+    assert!(old.contains(r#"class="decision outdated""#));
+    assert!(
+        old.contains("data-notice=\"n1\""),
+        "never hidden for its age"
+    );
+    let young = board(&[ux_decision("2026-12-04T12:00:00Z")], &[], &[], now, page);
+    assert!(!young.contains("check it still applies"), "{young}");
+    assert!(!young.contains("outdated"));
+}
+
+// rivet: verifies REQ-DECIDE-003
+#[test]
+fn my_actions_lists_what_was_answered_and_what_closed_without_an_answer() {
+    use warte::decisions::{answered_recent, closed_recent, page, view};
+    let now = at("2026-12-10T12:00:00Z");
+    let n = |id: &str, rev: u64, status: &str, created: &str| {
+        let mut v = ux_decision(created).notice;
+        v["id"] = json!(id);
+        v["title"] = json!(format!("Decide {id}"));
+        v["revision"] = json!(rev);
+        v["status"] = json!(status);
+        ("row-a".to_string(), v)
+    };
+    let rows = vec![
+        n("ans", 1, "open", "2026-12-09T08:00:00Z"),
+        // withdrawn keeps its revision
+        n("wd", 1, "withdrawn", "2026-12-09T10:00:00Z"),
+        n("wd", 1, "open", "2026-12-08T10:00:00Z"),
+        // revision 1 unanswered, replaced by revision 2 (still open)
+        n("rv", 1, "open", "2026-12-07T10:00:00Z"),
+        n("rv", 2, "open", "2026-12-09T11:00:00Z"),
+        n("sup", 1, "superseded", "2026-12-09T09:00:00Z"),
+        // closed long ago: left out
+        n("old", 1, "withdrawn", "2026-11-01T09:00:00Z"),
+    ];
+    let answers = vec![
+        json!({"notice_id": "ans", "revision": 1, "option_id": "remote",
+        "answered_at": "2026-12-10T11:00:00Z", "via": "warte", "note": "use the shared one"}),
+    ];
+    let recent = answered_recent(&rows, &answers, now);
+    let closed = closed_recent(&rows, &answers, now);
+    let whys: Vec<(&str, &str)> = closed
+        .iter()
+        .map(|c| (c.notice["id"].as_str().unwrap(), c.why.as_str()))
+        .collect();
+    assert_eq!(
+        whys,
+        [
+            ("rv", "replaced by revision 2"),
+            ("wd", "withdrawn by the agent"),
+            ("sup", "superseded by the agent"),
+        ]
+    );
+    let open = warte::decisions::open(&rows, &answers, &[]);
+    for f in [view as fn(&warte::decisions::Board) -> String, page] {
+        let html = board(&open, &recent, &closed, now, f);
+        let fold = html
+            .split(r#"<details class="d-done d-done-answered"><summary>Answered in the last 14 days (<span class="n">1</span>)</summary>"#)
+            .nth(1)
+            .unwrap_or_else(|| panic!("no Answered fold: {html}"));
+        assert!(
+            fold.contains("Decide ans") && fold.contains("Remote cache"),
+            "{fold}"
+        );
+        assert!(fold.contains("note: use the shared one") && fold.contains("60 min ago"));
+        let gone = html
+            .split("Closed without an answer in the last 14 days (3)")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no closed fold: {html}"));
+        assert!(gone.contains("withdrawn by the agent") && gone.contains("replaced by revision 2"));
+        assert!(!html.contains("Decide old"));
+        assert!(html.contains("1 waiting"), "only rv is open: {html}");
+    }
+    // the fold is there with nothing in it, so an answer can move into it
+    let html = board(&[], &[], &[], now, view);
+    assert!(html.contains(r#"Answered in the last 14 days (<span class="n">0</span>)"#));
+    assert!(!html.contains("Closed without an answer"));
+}
+
+// rivet: verifies REQ-DECIDE-003
+#[test]
+fn an_answer_shows_in_place_and_moves_to_the_answered_fold() {
+    let html = board(
+        &[ux_decision("2026-12-09T12:00:00Z")],
+        &[],
+        &[],
+        at("2026-12-10T12:00:00Z"),
+        warte::decisions::view,
+    );
+    for want in [
+        r#"document.getElementById("my-decisions")"#,
+        r#"b.textContent = "sending…""#,
+        r#"x.disabled = true"#,
+        r#""✓ Answered: " + label + " · just now""#,
+        r#"s.className = "decision-status err""#,
+        r#"x.disabled = false"#,
+        "setTimeout(function () { moveToDone(card, label, note); }, 2000)",
+        r#"querySelector("details.d-done-answered")"#,
+        r#""X-Warte-CSRF": root.dataset.csrf"#,
+        r#"a.target = "_blank""#,
+    ] {
+        assert!(html.contains(want), "{want}");
+    }
+    assert!(!html.contains("innerHTML"), "text only, never markup");
+    // the status line sits right under the buttons
+    let b = html.find(r#"<div class="d-options">"#).unwrap();
+    let s = html.find(r#"<p class="decision-status""#).unwrap();
+    let d = html.find(r#"<details class="d-more">"#).unwrap();
+    assert!(b < s && s < d);
+    let page = board(&[], &[], &[], 0, warte::decisions::page);
+    assert!(page.contains(r#"document.getElementById("decisions")"#));
+}
+
+// rivet: verifies REQ-DECIDE-003
+#[test]
+fn a_script_in_title_question_or_option_label_is_escaped() {
+    let mut d = ux_decision("2026-12-09T12:00:00Z");
+    d.notice["title"] = json!("<script>alert(1)</script>");
+    d.notice["question"] = json!("<script>q</script>");
+    d.notice["options"][0]["label"] = json!("<script>o</script>");
+    d.notice["agent"] = json!("<b>a</b>");
+    for f in [
+        warte::decisions::page as fn(&warte::decisions::Board) -> String,
+        warte::decisions::view,
+    ] {
+        let html = board(
+            std::slice::from_ref(&d),
+            &[],
+            &[],
+            at("2026-12-10T12:00:00Z"),
+            f,
+        );
+        assert!(
+            !html.contains("<script>alert")
+                && !html.contains("<script>q")
+                && !html.contains("<script>o"),
+            "{html}"
+        );
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("&lt;script&gt;q&lt;/script&gt;"));
+        assert!(html.contains(r#"data-label="&lt;script&gt;o&lt;/script&gt;""#));
+        assert!(!html.contains("<b>a</b>"));
+    }
+}
+
+// rivet: verifies REQ-DECIDE-003
+#[test]
+fn the_why_line_stops_before_the_case_against() {
+    use warte::decisions::why_head;
+    assert_eq!(
+        why_head("cheap. Against: a cold start is slower. Wrong if: wipes are daily."),
+        "cheap."
+    );
+    assert_eq!(why_head("cheap. Wrong if: wipes are daily."), "cheap.");
+    assert_eq!(why_head("cheap and simple"), "cheap and simple");
+    // a label inside a word is not a clause
+    assert_eq!(why_head("NotAgainst: x"), "NotAgainst: x");
 }

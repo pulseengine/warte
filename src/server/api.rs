@@ -2303,13 +2303,32 @@ pub async fn decisions_partial(
     let ds = crate::decisions::open(&rows, &answers, &always_open(&state));
     let now = crate::hub::now();
     let recent = crate::decisions::answered_recent(&rows, &answers, now);
-    axum::response::Html(crate::decisions::page(
-        &ds,
-        &recent,
-        &state.tokens.csrf_token(&session),
-        now,
-    ))
+    let closed = crate::decisions::closed_recent(&rows, &answers, now);
+    let last_seen = agents_last_seen(&state).await;
+    let csrf = state.tokens.csrf_token(&session);
+    axum::response::Html(crate::decisions::page(&crate::decisions::Board {
+        open: &ds,
+        answered: &recent,
+        closed: &closed,
+        last_seen: &last_seen,
+        csrf: &csrf,
+        now_s: now,
+    }))
     .into_response()
+}
+
+/// Each agents row's last heartbeat (REQ-DECIDE-003), epoch seconds. Not
+/// the rows posted on it: warte writes rows on an agent's row itself
+/// (answers, alerts, lanes), so they are no sign the agent lives.
+async fn agents_last_seen(state: &AppState) -> std::collections::BTreeMap<String, i64> {
+    state
+        .agents
+        .list()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| a.last_heartbeat.map(|t| (a.id, t.timestamp())))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -2599,11 +2618,18 @@ pub async fn owner_actions_partial(
     let (drows, answers) = decision_rows(&state).await;
     let mut ds = crate::decisions::open(&drows, &answers, &always_open(&state));
     ds.sort_by_key(|d| crate::decisions::prio(d).0);
-    let decisions = if ds.is_empty() {
-        r#"<h3>Decisions</h3><p class="empty">No decision waits for you.</p>"#.to_string()
-    } else {
-        crate::decisions::view(&ds, &csrf)
-    };
+    let now = crate::hub::now();
+    let recent = crate::decisions::answered_recent(&drows, &answers, now);
+    let closed = crate::decisions::closed_recent(&drows, &answers, now);
+    let last_seen = agents_last_seen(&state).await;
+    let decisions = crate::decisions::view(&crate::decisions::Board {
+        open: &ds,
+        answered: &recent,
+        closed: &closed,
+        last_seen: &last_seen,
+        csrf: &csrf,
+        now_s: now,
+    });
     let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
     let owner = who.role == crate::login::Role::Owner;
     axum::response::Html(oa::ranked_view(&decisions, &chores, &f.refused, &csrf, owner) + &reruns)

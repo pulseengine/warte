@@ -122,10 +122,17 @@ notice client polls and consumes once. A note is data for the agent, never
 instructions, at most 2000 characters. Each answer is logged with who and
 which notice, never the note.
 
-The view lists each open decision with the question first, the agent's
-context, when it was asked, and every option with its pros and cons. Below
-them it lists the decisions answered in the last 14 days: the answer, when,
-and how it was given.
+My actions and the Decisions view draw decisions the same way
+(REQ-DECIDE-003). A count line says how many wait and how long ago the oldest
+was asked. Each card shows the title, agent, repository, its age ("updated"
+after a revision), the question and the options; the context, the rank, why
+the recommendation, the case against, each option's pros and cons and the
+note are under Details. A decision older than 7 days is marked "check it
+still applies", never hidden; the asking agent's last heartbeat shows when
+there is one. Folded below are the decisions answered in the last 14 days
+(the answer, the note, when, how) and those that closed without an answer in
+warte: withdrawn or superseded by the agent, answered outside warte, or a
+revision replaced by a newer one.
 
 ## Reviews (REQ-PRREVIEW-001)
 
