@@ -351,7 +351,7 @@ artifacts:
   - id: REQ-GHTOKEN-010
     type: requirement
     title: "checks read may be configured on agents' tokens, and is in no default"
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "Owner decision 2026-12-09: agents read check runs on private repositories. `[github_app] permissions` SHALL accept `checks = \"read\"` and SHALL refuse `checks = \"write\"`. The default set, used when `permissions` is not set, SHALL stay contents, pull_requests and issues write with actions and metadata read, because GitHub refuses a token that asks for a permission its installation has not accepted. The read-only grant SHALL keep carrying contents and metadata read only."
     fields:
@@ -368,7 +368,7 @@ artifacts:
   - id: TEST-GHTOKEN-007
     type: verification
     title: checks read is accepted in the configured set, checks write is refused, and the default set is unchanged
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "tests/github_token.rs checks_read_may_be_configured_but_is_in_no_default: the default set has 5 permissions and no checks; with checks read the config checks; checks write is refused as above the ceiling; statuses is still refused, and the message lists checks. The mint test in the same file pins the default set GitHub is asked for."
     links:

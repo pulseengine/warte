@@ -2587,7 +2587,7 @@ pub async fn owner_actions_partial(
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     use crate::owneractions as oa;
-    let Some((session, _)) = state
+    let Some((session, who)) = state
         .login
         .as_ref()
         .and_then(|l| l.identity_of(&headers, crate::hub::now()))
@@ -2605,7 +2605,8 @@ pub async fn owner_actions_partial(
         crate::decisions::view(&ds, &csrf)
     };
     let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
-    axum::response::Html(oa::ranked_view(&decisions, &chores, &f.refused, &csrf) + &reruns)
+    let owner = who.role == crate::login::Role::Owner;
+    axum::response::Html(oa::ranked_view(&decisions, &chores, &f.refused, &csrf, owner) + &reruns)
         .into_response()
 }
 
@@ -2667,6 +2668,14 @@ async fn ranked_chores(
             ])
             .await;
         collected.extend(crate::wfchange::view::chores(&items, now));
+    }
+    // adversarial findings to decide, and those holding a release (REQ-LANE-006)
+    if let Some(c) = &state.config.lanes {
+        let s = crate::lanes::store::Store::new(state.db.pool().clone(), c.shadow_lanes);
+        collected.extend(crate::lanes::views::chores(
+            &s.findings(None, 1000).await,
+            now,
+        ));
     }
     let chores = oa::chores(&f, &names, &ctx, collected);
     (f, chores, names)

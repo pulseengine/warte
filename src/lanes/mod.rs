@@ -14,10 +14,12 @@
 //! `warte agent findings`.
 
 pub mod client;
+pub mod kill;
 pub mod routes;
 pub mod scan;
 pub mod store;
 pub mod verify;
+pub mod views;
 
 use serde::{Deserialize, Serialize};
 

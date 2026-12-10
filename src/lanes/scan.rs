@@ -271,6 +271,7 @@ pub fn spawn(state: crate::server::AppState) {
             for e in &s.errors {
                 tracing::warn!(error = %e, "lanes: scan");
             }
+            super::kill::check(&state, &store, now).await;
             tokio::time::sleep(std::time::Duration::from_secs(cfg.interval_s.max(60))).await;
         }
     });

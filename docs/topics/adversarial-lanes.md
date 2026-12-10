@@ -3,7 +3,7 @@
 Every release candidate of a fleet repository gets one cold adversarial
 review: a separate agent, with none of the author's context, attacks the
 candidate commit and must execute probes or mutants, not only read it
-(REQ-LANE-001..005, owner decision 2026-12-09). warte schedules the lanes,
+(REQ-LANE-001..007, owner decision 2026-12-09). warte schedules the lanes,
 keeps their findings and counts whether they pay for themselves. It never runs
 an agent and never holds a model credential: a deployment timer polls warte
 and starts the run, as alert triage does. The runner uses opus by default; a
@@ -174,6 +174,50 @@ confidential. If warte cannot read its findings, it answers `hold` with the
 same reason: the check fails closed. `R` is the repository's name without the account, as for the
 other kinds, so a name held in one account is held in every account. The
 other kinds are not affected.
+
+## In My actions
+
+Findings that need someone are chores in the owner's My actions view
+(REQ-LANE-006):
+
+- an `open` finding to accept or reject, ranked P2 like any decision;
+- an `accepted` finding that holds a release (past the shadow, high), ranked
+  P1 with red main, because it blocks a tag.
+
+My actions is open to anyone signed in, so a confidential finding shows its
+severity there and no text; its text stays in `GET /api/lanes` for the
+owner and with the repository's session. For the owner each chore has its
+buttons (Accept and Reject, or Close), which post to
+`/api/lanes/findings/{accept,reject,close}` with the session's CSRF token.
+Marking a finding fixed needs its evidence, so it stays with the
+repository's session (`warte agent findings fixed`) or the owner's
+`POST /api/lanes/findings/fixed`. A member sees the chores without buttons.
+
+## In the Costs view
+
+Under the cost report, one row per repository whose lanes ran: lanes run
+(ended `done`, `capped` or `read-only`), accepted findings, tokens the lanes
+reported, tokens per accepted finding ("no accepted finding yet" while there
+is none), the clean streak and the cadence it gives (every, every 2nd or
+every 4th candidate), and how often a fixed finding was reopened.
+
+## The 4-week kill criteria
+
+Once 4 weeks have passed since the first lane ended, warte checks after
+every scan whether the lanes pay for themselves, with the fleet's numbers
+for the last 4 weeks: lanes that ended, and findings accepted or rejected,
+in the 4 weeks before the check (REQ-LANE-007). It posts one owner decision (Keep,
+Change or Stop the lanes) when either holds:
+
+- accepted findings are fewer than 1 per 10 lanes that ended `done` or
+  `capped`;
+- rejected findings are more than 70% of the decided ones (accepted +
+  rejected).
+
+The decision is a `needs-decision` notice from the agent `warte-lanes`, shown
+under Decisions in My actions. It is posted at most once per 4-week window
+since the first lane ended (window 1 is weeks 4 to 8, and so on), and it
+carries the numbers only, never a finding's text.
 
 ## Configuration
 

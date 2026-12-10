@@ -1,13 +1,13 @@
 # Adversarial review lanes (owner decision 2026-12-09): one cold adversarial
 # review per release candidate, run by a deployment timer; warte schedules the
 # lanes, keeps the findings and holds a release on an accepted high finding.
-# PR 1 of 2: My actions entries, cost per accepted finding and the 4-week
-# kill criteria follow in PR 2.
+# The owner's views (My actions, Costs) and the 4-week kill criteria are
+# REQ-LANE-006 and REQ-LANE-007.
 artifacts:
   - id: REQ-LANE-001
     type: requirement
     title: warte finds release candidates with one search per account and a capped, never-repeated file check per head
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "With [lanes], warte SHALL scan the configured accounts every interval_s (default 600) with one GitHub GraphQL search per account for open pull requests, reading with an installation token of its own [github_app] limited to contents, actions and pull_requests read. For each new head commit on a pull request to the repository's default branch it SHALL make at most one GET /repos/{r}/pulls/{n}/files call, at most max_file_checks_per_hour (default 60) per hour across the fleet, and never twice for one head; it SHALL record the head, counting it against the cap, before that call, and SHALL not make the call when the head cannot be recorded. Repository names SHALL be lowercased once where they enter warte (search answers, [lanes] accounts and skip, the admission repo, agent assignments) and compared exactly afterwards. A pull request is a candidate when its diff changes the package version of a Cargo.toml ([package] or [workspace.package], never a dependency), the top-level version of a package.json, the [project] or [tool.poetry] version of a pyproject.toml, or the module() version of a MODULE.bazel; a change whose section the diff does not show is no bump. Pull requests by dependabot, from a branch starting security/, or of a repository in [lanes] skip SHALL never be candidates. A new head on a pull request whose lane has not started SHALL move that lane to it (or withdraw it when the head changes no version); a pull request whose lane started, ended or was skipped SHALL get no other lane."
     fields:
@@ -21,7 +21,7 @@ artifacts:
   - id: REQ-LANE-002
     type: requirement
     title: The cadence thins out after clean lanes and every skipped candidate is recorded
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "A repository's clean streak SHALL be the number of its most recent lanes that ended done without an accepted finding, counting only lanes that ended after the repository's latest acceptance; lanes that ended capped or read-only SHALL neither extend nor end it. With a streak of 0 to 2 every candidate SHALL get a lane, 3 to 5 every second, 6 or more every fourth. A candidate the cadence skips SHALL be recorded as skipped."
     fields:
@@ -38,7 +38,7 @@ artifacts:
   - id: REQ-LANE-003
     type: requirement
     title: The runner polls, starts and reports one lane at a time with lanes:run, within caps
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "GET /api/lanes/pending, POST /api/lanes/{id}/start and POST /api/lanes/{id}/report SHALL require a warte token with lanes:run, never a default right (401 without a token, 403 without the right). Pending SHALL list at most one lane, the oldest queued, nothing while a lane runs, and nothing for a repository whose admission verdict (kind feature) is not open; it SHALL carry the caps and the repository's findings marked fixed since its last lane (for a confidential finding only its id, severity, class, fixing commit and test, never its summary or repro), and record the runner's heartbeat. Without a ground station snapshot the feature verdict SHALL count as open, as stale data never gates admission. Start SHALL refuse a lane that is not queued or while another runs (409). The report SHALL be taken once (409 after), refuse unknown fields and over-long text (422), and end the lane read-only with no execution, capped over max_minutes (default 45) or max_tokens (default 400000) with its findings kept, else done. A lane running longer than max_minutes plus 5 minutes SHALL be marked capped. A report arriving more than max_minutes after the start, by warte's clock, SHALL end the lane capped whatever minutes it reports, and the report SHALL be stored only if the lane is still in the state warte read, so a lane capped meanwhile stays capped with its findings stored. [lanes] SHALL be refused at startup without [github_app] or with an account the App has no installation for, and its config SHALL refuse unknown fields and out-of-range values naming the field. Without [lanes] the routes SHALL answer 404."
     fields:
@@ -52,7 +52,7 @@ artifacts:
   - id: REQ-LANE-004
     type: requirement
     title: Findings are accepted by the repository's session or the owner, and marked fixed only on evidence GitHub confirms
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "A finding SHALL be open when reported and SHALL become accepted, rejected, fixed or closed, each change recorded with who made it. A token with lanes:findings bound to its own agent name, with the finding's repository assigned to that agent by name (an --all account grant confers no lane rights), or the owner's session from this page with its CSRF token, SHALL accept a finding and mark an accepted one fixed; only the owner SHALL reject or close one (403 for anyone else). A finding of a repository not assigned to the agent SHALL answer 404 'no such finding', the same as an unknown id, naming no repository. Marking fixed SHALL first check over the GitHub API that the commit is on the default branch, that red_run is a run of the same repository that concluded failure and whose head commit changes a test path, and that green_run is a run of the same repository that concluded success on red_run's head branch, created after it, at the commit or at the head of the pull request merged as it, and that red_run's head commit is an ancestor of green_run's (compare status ahead or identical); a test path is one with a directory named test, tests, spec, specs, __tests__ or testdata or a file named *_test.*, *.test.*, test_*.*, *_spec.* or *.spec.*. At most 30 verifications SHALL be made per hour across the fleet, each attempt counted before any GitHub call, refused ones included; past that warte SHALL answer 429 with the wait. Otherwise it SHALL refuse with the reason and leave the finding accepted. A later lane reporting a fixed finding again (same repository, class and summary), or reporting its test not red then green, SHALL set it back to accepted and count it as reopened after fixed. `warte agent findings` SHALL list the findings of the agent's repositories, confidential ones included."
     fields:
@@ -66,7 +66,7 @@ artifacts:
   - id: REQ-LANE-005
     type: requirement
     title: After the shadow lanes an accepted high finding holds kind=release, with a reason that says nothing more
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "Each repository's first shadow_lanes (default 4) lanes that end done or capped SHALL block nothing, and neither SHALL a read-only lane that ended before the last of them. While a repository has an accepted high finding from a later lane, GET /api/admission?repo=R&kind=release SHALL answer hold with the reason exactly 'open adversarial finding'; otherwise open. The answer SHALL never carry the finding's text, class or whether it is confidential, and SHALL not need the ground station; when the findings cannot be read it SHALL answer hold with the same reason (fail closed); the other kinds SHALL be unaffected. Confidential findings SHALL appear only to the signed-in owner and the repository's session, never in an unauthenticated answer, a log line or the admission reason; others signed in see that one exists, its severity and state."
     fields:
@@ -83,7 +83,7 @@ artifacts:
   - id: DD-LANE-001
     type: design-decision
     title: warte schedules and judges lanes but never runs one; GitHub evidence, not the session's word, ends a block
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "The lane runs where a model credential already lives: a deployment timer polls pending and starts a headless run only when a lane is listed, as alert triage does. Candidates come from one search per account and a capped file listing per new head, so the scan costs a bounded number of API calls whatever the fleet's pull request traffic. The cadence spends less on repositories whose lanes keep coming back clean, and the shadow lanes let the owner see what the lanes find before they gate anything. A fix ends a block only when GitHub shows the test red without the fix and green with it; the next lane re-runs the test because the API does not say which test failed. The admission reason is fixed text because the admission API is unauthenticated."
     fields:
@@ -99,6 +99,10 @@ artifacts:
         target: REQ-LANE-004
       - type: satisfies
         target: REQ-LANE-005
+      - type: satisfies
+        target: REQ-LANE-006
+      - type: satisfies
+        target: REQ-LANE-007
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
@@ -107,7 +111,7 @@ artifacts:
   - id: TEST-LANE-001
     type: verification
     title: Version-bump detection, skip rules, the cadence, shadow and blocking rules and the config check, as pure functions
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "Unit tests in src/lanes/mod.rs: package and workspace.package version changes in Cargo.toml are bumps; inline-table, dependencies-table and workspace.dependencies versions, a hunk without its section header, an added file, an unchanged value, an indented line, Cargo.lock and a file without a patch are not; top-level package.json versions are and nested ones and package-lock.json are not; pyproject [project] is and [tool.ruff] is not; MODULE.bazel module() versions (multi-line and one-line) are and bazel_dep versions are not. Dependabot, security/ branches and skip-listed repositories are refused. The clean streak skips capped and read-only lanes and stops at an accepted finding and at the latest acceptance; the cadence runs every 1st, 2nd and 4th candidate at 0-2, 3-5 and 6+. Shadow ids count only done or capped lanes; only accepted high findings outside the shadow block. Finding transitions and owner-only actions; test paths by segment and file name, with src/inspect.rs, docs/latest.md and src/attestation.rs refused; config names lowercased and compared exactly; the config check names each out-of-range field and refuses unknown fields. scan.rs: the GraphQL URL for github.com and an Enterprise api/v3 base."
     links:
@@ -127,7 +131,7 @@ artifacts:
   - id: TEST-LANE-002
     type: verification
     title: The scan against a mock GitHub queues bumps, reads each head once, respects the hourly cap and the cadence
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "tests/lanes.rs: one search per account; of six open pull requests only the two to the default branch not from dependabot, a security branch or a skipped repository get a file check, and only the version bump is queued; a second scan reads no file again; a new head moves the queued lane and one that changes no version withdraws it; with max_file_checks_per_hour 2 the third head is deferred and the next scan reads nothing; a new head on a started lane queues nothing and the lane keeps its commit. Mixed-case repository names from GitHub are lowercased and the skip list matches them; when the head cannot be recorded (a planted trigger) no files call is made, and once it can, the head is recorded and counted before the one call. After three clean lanes the next candidate is skipped and recorded, the one after it queued; a read-only lane leaves the streak at 3; accepting a finding resets it to 0 and the next candidate is queued."
     links:
@@ -143,7 +147,7 @@ artifacts:
   - id: TEST-LANE-003
     type: verification
     title: The runner API through the real router, with planted bad tokens and reports
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "tests/lanes.rs: pending, start and report are 401 without a token and 403 with a token lacking lanes:run; pending lists one lane with the caps and records the heartbeat, nothing while one runs, and nothing on a saturated fleet; a second start is 409; an unknown top-level or nested field, a 201-character summary and an unknown severity are 422; an unknown lane is 404 and an unstarted one 409; a report ends the lane done and a second report is 409; no execution ends read-only, over the token or minute cap capped with the findings kept; a lane started 51 minutes ago is capped on the next poll and its late report kept, one started 49 minutes ago is not, but its report claiming 10 minutes ends it capped with its finding stored. Without [lanes] the routes are 404; [lanes] without [github_app] or with an account the App is not installed on does not start. tests/agent_token.rs lists the new routes with their rights."
     links:
@@ -157,7 +161,7 @@ artifacts:
   - id: TEST-LANE-004
     type: verification
     title: Accepting and fixing findings, with planted evidence GitHub does not confirm
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "tests/lanes.rs: an open finding cannot be fixed (409); a token without lanes:findings, a token of an agent without the repository and an unknown field are refused; another repository's finding and an unknown id both answer 404 'no such finding' without the repository; an agent with an --all grant covering the repository lists nothing and cannot accept or fix (404); accept is taken once. Fixed is refused with its reason for a commit not on the default branch, a red run of another repository, an unknown red run, a red run whose head changes no test path, a green run created before the red run, a green run on another branch, a green run neither at the commit nor at the squashed pull request's head, a red run that succeeded, and a red run whose head the green head does not descend from; an unknown field and a short SHA are 422; the finding stays accepted. With the squashed head's green run it is fixed, and the changes are recorded. A green run at the commit itself is accepted; the next lane is told to recheck both fixed findings, and reporting one again and the other not red then green reopens both, counted once each. A member's reject and close are 403, no session 401, a wrong CSRF token 403, a lane token 401; the owner rejects, closes, accepts and marks fixed. With 29 attempts recorded and one refused attempt, the next fixed is 429 with Retry-After and makes no GitHub call."
     links:
@@ -171,7 +175,7 @@ artifacts:
   - id: TEST-LANE-005
     type: verification
     title: Release admission after the shadow lanes, and where confidential findings may appear
-    status: implemented
+    status: verified
     release: v1.6.76
     description: "tests/lanes.rs: an accepted high finding of the first lane, four done lanes and a read-only one leave kind=release open; in the fifth done lane a medium accepted finding leaves it open and a high one holds it with the reason exactly 'open adversarial finding', which carries neither the planted finding text nor its class; another repository stays open and kind=feature still needs the ground station; `warte agent findings list` shows the session the confidential text and that it blocks; marking it fixed opens the release again. GET /api/lanes is 401 unauthenticated and 403 for a lane token, a member sees the confidential finding without its text and the owner with it; another repository's session does not list it; a finding of a shadow lane does not hold the release. The next lane's recheck entry of the confidential fixed finding carries only id, severity, class, commit, test and the confidential flag, the other one its summary; with the findings table gone, kind=release answers hold with the same reason."
     links:
@@ -181,3 +185,65 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-09T12:00:00Z
+
+  - id: REQ-LANE-006
+    type: requirement
+    title: Findings that need someone are in My actions with the owner's buttons, and the Costs view shows what each repository's lanes cost and found
+    status: verified
+    release: v1.6.76
+    description: "With [lanes], the owner's My actions view SHALL list each open finding as a P2 chore to accept or reject, and each accepted finding that holds a release as a P1 chore (with red main) to fix or close; findings fixed, closed, rejected or in the shadow SHALL not appear. Because My actions is open to anyone signed in, a confidential finding's chore SHALL carry its severity and no summary or repro. Only with the owner's session SHALL the chores carry buttons (Accept and Reject, or Close) and the script that posts them to /api/lanes/findings/{action} with the session's CSRF token. The Costs view SHALL show, per repository whose lanes ran, the lanes run (ended done, capped or read-only), accepted findings, the tokens the lanes reported, tokens per accepted finding or 'no accepted finding yet', the clean streak with its cadence (every, every 2nd or every 4th candidate), and the times a fixed finding was reopened."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-LANE-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: REQ-LANE-007
+    type: requirement
+    title: Four weeks after the first lane ended, warte posts one owner decision per 4-week window when the lanes find too little or too much noise
+    status: verified
+    release: v1.6.76
+    description: "Once 4 weeks have passed since the first lane ended, warte SHALL check after each scan the fleet's numbers for the rolling last 4 weeks (lanes that ended, findings accepted or rejected, in the 4 weeks before the check), and SHALL post one needs-decision notice (keep, change or stop the lanes) when accepted findings are fewer than 1 per 10 lanes that ended done or capped, or rejected findings are more than 70% of the decided ones (accepted plus rejected). It SHALL post at most once per 4-week window since the first lane ended, and the decision SHALL carry the numbers and the criteria that tripped, never a finding's text."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-LANE-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: TEST-LANE-006
+    type: verification
+    title: My actions and the Costs view against the real router, as the owner and as a member
+    status: verified
+    release: v1.6.76
+    description: "src/lanes/views.rs: an open finding is a P2 chore with accept and reject, an accepted blocking one a P1 chore with close; shadow, fixed and rejected findings are no chores; a confidential chore carries neither the planted summary nor the repro; tokens per accepted finding reads 'no accepted finding yet' at zero and groups thousands; the cadence words follow the streak. tests/lanes.rs: the owner's My actions shows both open findings with Accept and Reject and the posting script, a member the chores without buttons or script, neither the confidential text; after the owner accepts the high finding and rejects the other, the high one is a P1 chore with Close and holds kind=release; closing it removes the chore and opens the release. The Costs view says no lane has run, then for three clean lanes 3,000 tokens, 'no accepted finding yet' and every 2nd candidate, then after an accepted finding 4,000 tokens and 4,000 per accepted finding and every candidate; without a login it asks to sign in and names no repository."
+    links:
+      - type: verifies
+        target: REQ-LANE-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: TEST-LANE-007
+    type: verification
+    title: The kill criteria at their edges, and one decision per window through the real store
+    status: verified
+    release: v1.6.76
+    description: "src/lanes/kill.rs: nothing before 28 days whatever the numbers; 1 accepted in 20 lanes trips, 2 in 20 does not; 7 of 10 decided rejected does not trip, 8 of 11 does; both criteria at day 57 are window 2; no ended lane never trips; the notice is needs-decision with id warte-lanes-kill-1, three options and the numbers. tests/lanes.rs: 11 lanes with one accepted confidential finding post nothing before 4 weeks; with the first of 12 lanes ended 29 days ago two checks post one decision, with the 11 lanes of the rolling 4 weeks and without the finding's text, shown in the owner's My actions; 29 days later, with no lane ended in the 4 weeks, nothing posts; lanes and an acceptance inside the next window post one more, once."
+    links:
+      - type: verifies
+        target: REQ-LANE-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z

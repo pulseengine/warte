@@ -296,6 +296,7 @@ struct S {
     pool: sqlx::SqlitePool,
     tokens: Arc<warte::auth::TokenManager>,
     idp: Option<Idp>,
+    state: warte::server::AppState,
 }
 
 fn pem(kind: &str, der: &[u8]) -> String {
@@ -396,7 +397,7 @@ async fn start(o: Opts) -> S {
     let pool = db.pool().clone();
     let state = warte::server::build_state(config.clone(), db).unwrap();
     let tokens = state.tokens.clone();
-    let app = warte::server::build_router(state);
+    let app = warte::server::build_router(state.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -408,6 +409,7 @@ async fn start(o: Opts) -> S {
         pool,
         tokens,
         idp,
+        state,
     }
 }
 
@@ -1990,4 +1992,266 @@ async fn fix_verifications_are_limited_fleet_wide_before_any_github_call() {
     assert!(text.contains("try again in"), "{text}");
     assert_eq!(s.gh.lock().unwrap().compares, before, "no GitHub call");
     assert_eq!(st.finding(fid).await.unwrap().status, "accepted");
+}
+
+/// A signed-in page partial as text.
+async fn partial(s: &S, path: &str, session: &(String, String)) -> String {
+    client()
+        .get(format!("{}{path}", s.base))
+        .header("Cookie", &session.0)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+// rivet: verifies REQ-LANE-006
+#[tokio::test]
+async fn my_actions_lists_findings_to_decide_and_those_holding_a_release_with_owner_buttons() {
+    let s = start(Opts {
+        auth: true,
+        lanes: Some(LanesConfig {
+            shadow_lanes: 0,
+            ..lanes_cfg()
+        }),
+        ..Default::default()
+    })
+    .await;
+    let runner = s.tok("lane-runner", &["lanes:run"]);
+    let v = run_lane(
+        &s,
+        &runner,
+        REPO,
+        1,
+        report(vec![
+            finding("high", SECRET, true),
+            finding("low", "public one", false),
+        ]),
+    )
+    .await;
+    let (conf, open) = (
+        v["findings"][0].as_i64().unwrap(),
+        v["findings"][1].as_i64().unwrap(),
+    );
+    let owner = sign_in(&s, "owner").await;
+    let member = sign_in(&s, "member").await;
+    let p = "/api/dashboard/owner-actions-partial";
+
+    // both open: P2 chores to decide, with Accept and Reject for the owner
+    let html = partial(&s, p, &owner).await;
+    assert!(
+        html.contains(&format!(
+            "accept or reject adversarial finding {open} on {REPO}"
+        )),
+        "{html}"
+    );
+    assert!(html.contains("P2: a finding to decide"), "{html}");
+    assert!(html.contains(&format!(
+        r#"data-lane-action="accept" data-finding="{conf}""#
+    )));
+    assert!(html.contains(&format!(
+        r#"data-lane-action="reject" data-finding="{open}""#
+    )));
+    assert!(html.contains("api/lanes/findings/"), "the owner's script");
+    assert!(html.contains("public one"));
+    // My actions is open to anyone signed in: no confidential text, even for the owner
+    assert!(!html.contains(SECRET), "{html}");
+    assert!(html.contains("high confidential finding"));
+    // a member sees the chores, but neither the buttons nor the script
+    let html = partial(&s, p, &member).await;
+    assert!(html.contains("accept or reject adversarial finding"));
+    assert!(!html.contains("data-lane-action"), "{html}");
+    assert!(!html.contains("api/lanes/findings/"));
+    assert!(!html.contains(SECRET));
+    let (_, j) = get_as(&s, "/api/owner-actions", None).await;
+    assert!(!j.to_string().contains(SECRET));
+
+    // what the buttons post: the owner accepts the high one, which then holds
+    // the release as a P1 chore with Close; the open low one is rejected
+    let (c, v) = owner_post(
+        &s,
+        "/api/lanes/findings/accept",
+        &owner,
+        json!({"id": conf}),
+    )
+    .await;
+    assert_eq!(c, 200, "{v}");
+    let (c, v) = owner_post(
+        &s,
+        "/api/lanes/findings/reject",
+        &owner,
+        json!({"id": open}),
+    )
+    .await;
+    assert_eq!(c, 200, "{v}");
+    let html = partial(&s, p, &owner).await;
+    assert!(
+        html.contains(&format!(
+            "fix or close adversarial finding {conf} on {REPO}"
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains("P1: holds releases of example-org/tool"),
+        "{html}"
+    );
+    assert!(html.contains(&format!(
+        r#"data-lane-action="close" data-finding="{conf}""#
+    )));
+    assert!(
+        !html.contains(&format!("adversarial finding {open} ")),
+        "rejected: gone"
+    );
+    assert!(!html.contains(SECRET));
+    assert_eq!(admission(&s, "tool").await["verdict"], "hold");
+    let (c, v) = owner_post(&s, "/api/lanes/findings/close", &owner, json!({"id": conf})).await;
+    assert_eq!(c, 200, "{v}");
+    assert!(!partial(&s, p, &owner).await.contains("adversarial finding"));
+    assert_eq!(admission(&s, "tool").await["verdict"], "open");
+}
+
+// rivet: verifies REQ-LANE-006
+#[tokio::test]
+async fn the_costs_view_shows_each_repositorys_lanes_tokens_and_cadence() {
+    let s = start(Opts {
+        auth: true,
+        ..Default::default()
+    })
+    .await;
+    let runner = s.tok("lane-runner", &["lanes:run"]);
+    let owner = sign_in(&s, "owner").await;
+    let p = "/api/dashboard/costs-partial";
+    assert!(partial(&s, p, &owner).await.contains("No lane has run yet"));
+    // three clean lanes of 1,000 tokens each on one repository
+    for pr in 1..=3 {
+        run_lane(&s, &runner, REPO, pr, report(vec![])).await;
+    }
+    let html = partial(&s, p, &owner).await;
+    for want in [
+        "Adversarial lanes",
+        REPO,
+        "3,000",
+        "no accepted finding yet",
+        "<td>every 2nd candidate</td>",
+    ] {
+        assert!(html.contains(want), "{want}: {html}");
+    }
+    // a fourth lane with a finding the owner accepts: 4,000 tokens per accepted
+    // finding, the streak back to 0 and the cadence to every candidate
+    let v = run_lane(
+        &s,
+        &runner,
+        REPO,
+        4,
+        report(vec![finding("medium", "real", false)]),
+    )
+    .await;
+    let id = v["findings"][0].as_i64().unwrap();
+    owner_post(&s, "/api/lanes/findings/accept", &owner, json!({"id": id})).await;
+    let html = partial(&s, p, &owner).await;
+    // the tokens and the tokens per accepted finding
+    assert_eq!(
+        html.matches(r#"<td class="n">4,000</td>"#).count(),
+        2,
+        "{html}"
+    );
+    assert!(html.contains("<td>every candidate</td>"), "{html}");
+    // signed in only: without a login the partial says how to sign in
+    let anon = client()
+        .get(format!("{}{p}", s.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(anon.contains("Sign in") && !anon.contains(REPO), "{anon}");
+}
+
+// rivet: verifies REQ-LANE-007
+#[tokio::test]
+async fn the_kill_criteria_count_a_rolling_four_weeks_and_post_once_per_window_with_numbers_only() {
+    let s = start(Opts {
+        auth: true,
+        ..Default::default()
+    })
+    .await;
+    let runner = s.tok("lane-runner", &["lanes:run"]);
+    let store = s.store();
+    let count = || async {
+        sqlx::query_as::<_, (i64,)>(
+            "SELECT COUNT(*) FROM agent_data WHERE data_type = 'notice.v1' AND content LIKE '%warte-lanes-kill-%'",
+        )
+        .fetch_one(&s.pool)
+        .await
+        .unwrap()
+        .0
+    };
+    // 12 lanes, one finding accepted; the first is back-dated below, so the
+    // rolling 4 weeks hold 11 (1 per 11: fewer than 1 per 10)
+    let v = run_lane(
+        &s,
+        &runner,
+        REPO,
+        1,
+        report(vec![finding("high", SECRET, true)]),
+    )
+    .await;
+    let id = v["findings"][0].as_i64().unwrap();
+    for pr in 2..=12 {
+        run_lane(&s, &runner, REPO, pr, report(vec![])).await;
+    }
+    s.store()
+        .transition(id, warte::lanes::Action::Accept, "test", None, now())
+        .await
+        .unwrap();
+    // before 4 weeks: nothing
+    warte::lanes::kill::check(&s.state, &store, now()).await;
+    assert_eq!(count().await, 0);
+    // the first lane ended 29 days ago: one decision, once for the window
+    sqlx::query("UPDATE lanes SET ended_at = ? WHERE pr = 1")
+        .bind(now() - 29 * 86_400)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    warte::lanes::kill::check(&s.state, &store, now()).await;
+    warte::lanes::kill::check(&s.state, &store, now()).await;
+    assert_eq!(count().await, 1);
+    let (content,): (String,) = sqlx::query_as(
+        "SELECT content FROM agent_data WHERE data_type = 'notice.v1' AND content LIKE '%warte-lanes-kill-%'",
+    )
+    .fetch_one(&s.pool)
+    .await
+    .unwrap();
+    assert!(!content.contains(SECRET), "{content}");
+    assert!(
+        content.contains("1 accepted findings in 11 lanes"),
+        "{content}"
+    );
+    assert!(content.contains("warte-lanes-kill-1"));
+    // the owner sees it as a decision in My actions
+    let owner = sign_in(&s, "owner").await;
+    let html = partial(&s, "/api/dashboard/owner-actions-partial", &owner).await;
+    assert!(html.contains("the 4-week kill criteria tripped"), "{html}");
+    // the numbers are a rolling 4 weeks: 29 days on, no lane ended in the
+    // window, so nothing trips although everything since the first lane would
+    warte::lanes::kill::check(&s.state, &store, now() + 29 * 86_400).await;
+    assert_eq!(count().await, 1);
+    // lanes and the acceptance inside the next window trip it, once
+    let later = now() + 50 * 86_400;
+    sqlx::query("UPDATE lanes SET ended_at = ? WHERE pr >= 2")
+        .bind(later)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE lane_findings SET accepted_at = ?")
+        .bind(later)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    warte::lanes::kill::check(&s.state, &store, now() + 57 * 86_400).await;
+    warte::lanes::kill::check(&s.state, &store, now() + 57 * 86_400).await;
+    assert_eq!(count().await, 2);
 }

@@ -260,7 +260,7 @@ pub fn view(f: &Folded, agent_names: &BTreeMap<String, String>, csrf: &str) -> S
         ..Default::default()
     };
     let chores = chores(f, agent_names, &ctx, vec![]);
-    ranked_view("", &chores, &f.refused, csrf)
+    ranked_view("", &chores, &f.refused, csrf, false)
 }
 
 /// The posted items as ranked chores, merged with the collected ones.
@@ -294,6 +294,7 @@ pub fn ranked_view(
     chores: &[priority::Chore],
     refused: &BTreeMap<String, usize>,
     csrf: &str,
+    owner: bool,
 ) -> String {
     let esc = crate::dashboard::fleet::esc;
     let refused = if refused.is_empty() {
@@ -362,9 +363,25 @@ pub fn ranked_view(
                             )
                         })
                         .unwrap_or_default();
-                    let done = match &c.id {
-                        Some(_) => r#"<p><button type="button" class="btn-small" data-done>Done</button></p>"#,
-                        None => r#"<p class="dim">warte closes it when the condition clears.</p>"#,
+                    let done = match (&c.id, &c.lane) {
+                        (Some(_), _) => r#"<p><button type="button" class="btn-small" data-done>Done</button></p>"#.to_string(),
+                        // an adversarial finding: its buttons, for the owner only
+                        (None, Some(l)) if owner => {
+                            let b: String = l
+                                .actions
+                                .iter()
+                                .map(|a| {
+                                    format!(
+                                        r#"<button type="button" class="btn-small" data-lane-action="{a}" data-finding="{}">{}</button> "#,
+                                        l.finding,
+                                        lane_label(a)
+                                    )
+                                })
+                                .collect();
+                            format!("<p>{b}</p>")
+                        }
+                        (None, Some(_)) => r#"<p class="dim">The owner decides it.</p>"#.to_string(),
+                        _ => r#"<p class="dim">warte closes it when the condition clears.</p>"#.to_string(),
                     };
                     format!(
                         r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · {}{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
@@ -416,9 +433,31 @@ pub fn ranked_view(
         .then(function (r) {{ return r.text().then(function (t) {{ s.textContent = r.ok ? "Done." : t; if (r.ok) li.querySelectorAll("button").forEach(function (x) {{ x.disabled = true; }}); }}); }})
         .catch(function () {{ s.textContent = "Could not reach warte."; }});
     }});
-  }});
+{lane_js}  }});
 }})();
 </script></div>"#,
         csrf = esc(csrf),
+        lane_js = if owner { LANE_JS } else { "" },
     )
 }
+
+fn lane_label(action: &str) -> &'static str {
+    match action {
+        "accept" => "Accept",
+        "reject" => "Reject",
+        "close" => "Close",
+        _ => "?",
+    }
+}
+
+/// The adversarial findings' buttons (REQ-LANE-006), sent only with the
+/// owner's session: each posts the finding to its owner route with the CSRF
+/// token, as the queue's Done does.
+const LANE_JS: &str = r#"    li.querySelectorAll("button[data-lane-action]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        fetch("api/lanes/findings/" + b.dataset.laneAction, {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify({id: Number(b.dataset.finding)})})
+          .then(function (r) { return r.text().then(function (t) { s.textContent = r.ok ? "Done: " + b.textContent + "." : t; if (r.ok) li.querySelectorAll("button").forEach(function (x) { x.disabled = true; }); }); })
+          .catch(function () { s.textContent = "Could not reach warte."; });
+      });
+    });
+"#;
