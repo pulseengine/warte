@@ -606,22 +606,39 @@ impl Store {
 
     /// The fleet's numbers for the 4-week kill criteria (REQ-LANE-007).
     /// None when they cannot be read.
-    pub async fn totals(&self) -> Option<super::kill::Totals> {
-        let (lanes, first_end): (i64, Option<i64>) = sqlx::query_as(
-            "SELECT SUM(CASE WHEN status IN ('done', 'capped') THEN 1 ELSE 0 END), MIN(ended_at) FROM lanes WHERE status IN ('done', 'capped', 'read-only') AND ended_at IS NOT NULL",
+    pub async fn totals(&self, since: i64) -> Option<super::kill::Totals> {
+        // the clock starts at the first lane to end in any state
+        let (first_end,): (Option<i64>,) = sqlx::query_as(
+            "SELECT MIN(ended_at) FROM lanes WHERE status IN ('done', 'capped', 'read-only') AND ended_at IS NOT NULL",
         )
         .fetch_one(&self.pool)
         .await
-        .map(|(n, f): (Option<i64>, Option<i64>)| (n.unwrap_or(0), f))
         .ok()?;
-        let (accepted, rejected): (Option<i64>, Option<i64>) = sqlx::query_as(
-            "SELECT SUM(CASE WHEN accepted_at IS NOT NULL AND status != 'rejected' THEN 1 ELSE 0 END), SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) FROM lane_findings",
+        // the numbers are the rolling 4 weeks: lanes that ended since
+        // `since`, findings accepted or rejected since `since`
+        let (lanes,): (Option<i64>,) = sqlx::query_as(
+            "SELECT SUM(CASE WHEN status IN ('done', 'capped') THEN 1 ELSE 0 END) FROM lanes WHERE ended_at IS NOT NULL AND ended_at >= ?",
         )
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await
+        .ok()?;
+        let (accepted,): (Option<i64>,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM lane_findings WHERE accepted_at IS NOT NULL AND accepted_at >= ? AND status != 'rejected'",
+        )
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await
+        .ok()?;
+        let (rejected,): (Option<i64>,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM lane_findings f WHERE f.status = 'rejected' AND EXISTS (SELECT 1 FROM lane_finding_events e WHERE e.finding_id = f.id AND e.to_status = 'rejected' AND e.at >= ?)",
+        )
+        .bind(since)
         .fetch_one(&self.pool)
         .await
         .ok()?;
         Some(super::kill::Totals {
-            lanes,
+            lanes: lanes.unwrap_or(0),
             accepted: accepted.unwrap_or(0),
             rejected: rejected.unwrap_or(0),
             first_end,

@@ -208,7 +208,7 @@ artifacts:
     title: Four weeks after the first lane ended, warte posts one owner decision per 4-week window when the lanes find too little or too much noise
     status: verified
     release: v1.6.76
-    description: "Once 4 weeks have passed since the first lane ended, warte SHALL check after each scan the fleet's numbers since the first lane, and SHALL post one needs-decision notice (keep, change or stop the lanes) when accepted findings are fewer than 1 per 10 lanes that ended done or capped, or rejected findings are more than 70% of the decided ones (accepted plus rejected). It SHALL post at most once per 4-week window since the first lane ended, and the decision SHALL carry the numbers and the criteria that tripped, never a finding's text."
+    description: "Once 4 weeks have passed since the first lane ended, warte SHALL check after each scan the fleet's numbers for the rolling last 4 weeks (lanes that ended, findings accepted or rejected, in the 4 weeks before the check), and SHALL post one needs-decision notice (keep, change or stop the lanes) when accepted findings are fewer than 1 per 10 lanes that ended done or capped, or rejected findings are more than 70% of the decided ones (accepted plus rejected). It SHALL post at most once per 4-week window since the first lane ended, and the decision SHALL carry the numbers and the criteria that tripped, never a finding's text."
     fields:
       category: functional
       priority: must
@@ -239,7 +239,7 @@ artifacts:
     title: The kill criteria at their edges, and one decision per window through the real store
     status: verified
     release: v1.6.76
-    description: "src/lanes/kill.rs: nothing before 28 days whatever the numbers; 1 accepted in 20 lanes trips, 2 in 20 does not; 7 of 10 decided rejected does not trip, 8 of 11 does; both criteria at day 57 are window 2; no ended lane never trips; the notice is needs-decision with id warte-lanes-kill-1, three options and the numbers. tests/lanes.rs: 11 lanes with one accepted confidential finding post nothing before 4 weeks; with the first lane ended 29 days ago two checks post one decision, with the numbers and without the finding's text, shown in the owner's My actions; the next window posts one more, once."
+    description: "src/lanes/kill.rs: nothing before 28 days whatever the numbers; 1 accepted in 20 lanes trips, 2 in 20 does not; 7 of 10 decided rejected does not trip, 8 of 11 does; both criteria at day 57 are window 2; no ended lane never trips; the notice is needs-decision with id warte-lanes-kill-1, three options and the numbers. tests/lanes.rs: 11 lanes with one accepted confidential finding post nothing before 4 weeks; with the first of 12 lanes ended 29 days ago two checks post one decision, with the 11 lanes of the rolling 4 weeks and without the finding's text, shown in the owner's My actions; 29 days later, with no lane ended in the 4 weeks, nothing posts; lanes and an acceptance inside the next window post one more, once."
     links:
       - type: verifies
         target: REQ-LANE-007

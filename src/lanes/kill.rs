@@ -7,8 +7,9 @@
 //! - rejected findings are more than 70% of the decided ones (accepted +
 //!   rejected).
 //!
-//! The numbers count everything since the first lane. Each 4-week window
-//! since the first lane ended is posted at most once. The decision carries
+//! The numbers are a rolling 4 weeks (owner 2026-12-10): lanes that ended,
+//! and findings accepted or rejected, in the 4 weeks before the check. Each
+//! 4-week window since the first lane ended is posted at most once. The decision carries
 //! the numbers only, never a finding's text.
 
 use serde_json::{json, Value};
@@ -22,13 +23,13 @@ pub const WINDOW_S: i64 = 28 * 86_400;
 /// The fleet's lane numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Totals {
-    /// Lanes that ended done or capped.
+    /// Lanes that ended done or capped in the last 4 weeks.
     pub lanes: i64,
-    /// Findings accepted (and not rejected since).
+    /// Findings accepted in the last 4 weeks (and not rejected since).
     pub accepted: i64,
-    /// Findings rejected as noise.
+    /// Findings rejected as noise in the last 4 weeks.
     pub rejected: i64,
-    /// When the first lane ended.
+    /// When the first lane ended, in any state: the clock's start.
     pub first_end: Option<i64>,
 }
 
@@ -79,7 +80,7 @@ pub fn notice(window: i64, t: &Totals, why: &[String], now: i64) -> Value {
         "title": "Adversarial lanes: the 4-week kill criteria tripped",
         "question": "Keep the adversarial lanes, change them, or stop them?",
         "body": format!(
-            "{}. Fleet numbers since the first lane: {} lanes ended done or capped, {} findings accepted, {} rejected. Window {} (each 4 weeks since the first lane ended).",
+            "{}. Fleet numbers for the last 4 weeks: {} lanes ended done or capped, {} findings accepted, {} rejected. Window {} (each 4 weeks since the first lane ended).",
             why.join("; "),
             t.lanes, t.accepted, t.rejected, window
         ),
@@ -103,7 +104,7 @@ pub fn notice(window: i64, t: &Totals, why: &[String], now: i64) -> Value {
 
 /// Post the decision once for the current window when it trips.
 pub async fn check(state: &crate::server::AppState, store: &super::store::Store, now: i64) {
-    let Some(t) = store.totals().await else {
+    let Some(t) = store.totals(now - WINDOW_S).await else {
         return;
     };
     let Some((window, why)) = flag(&t, now) else {

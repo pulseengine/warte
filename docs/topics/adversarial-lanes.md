@@ -205,7 +205,8 @@ every 4th candidate), and how often a fixed finding was reopened.
 
 Once 4 weeks have passed since the first lane ended, warte checks after
 every scan whether the lanes pay for themselves, with the fleet's numbers
-since the first lane (REQ-LANE-007). It posts one owner decision (Keep,
+for the last 4 weeks: lanes that ended, and findings accepted or rejected,
+in the 4 weeks before the check (REQ-LANE-007). It posts one owner decision (Keep,
 Change or Stop the lanes) when either holds:
 
 - accepted findings are fewer than 1 per 10 lanes that ended `done` or

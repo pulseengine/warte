@@ -12,7 +12,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
   - After each repository's first 4 lanes, an accepted high finding holds `GET /api/admission?kind=release` with the reason "open adversarial finding" and nothing more; `release` is a new admission kind and does not need the ground station; a database error holds. Confidential findings show only to the owner and the repository's session, and the runner's recheck list carries no confidential text.
   - My actions lists an open finding to accept or reject (P2) and an accepted finding that holds a release (P1, with red main), with Accept, Reject or Close for the owner. A confidential finding shows no text there, because My actions is open to anyone signed in (REQ-LANE-006).
   - The Costs view adds one row per repository: lanes run, accepted findings, tokens, tokens per accepted finding, the clean streak with its cadence, and reopened after fixed (REQ-LANE-006).
-  - 4 weeks after the first lane ended, warte posts one owner decision per 4-week window when accepted findings are fewer than 1 per 10 done or capped lanes, or rejected ones are more than 70% of the decided. It carries the numbers only (REQ-LANE-007).
+  - 4 weeks after the first lane ended, warte posts one owner decision per 4-week window when, over the last 4 weeks, accepted findings are fewer than 1 per 10 done or capped lanes, or rejected ones are more than 70% of the decided. It carries the numbers only (REQ-LANE-007).
   - Migration 021 adds the lanes, findings, their changes, the checked heads and the fix-check counter.
   - Migration 022 records which 4-week windows were posted.
 

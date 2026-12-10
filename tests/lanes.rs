@@ -2172,7 +2172,7 @@ async fn the_costs_view_shows_each_repositorys_lanes_tokens_and_cadence() {
 
 // rivet: verifies REQ-LANE-007
 #[tokio::test]
-async fn the_kill_criteria_post_one_decision_per_four_week_window_with_numbers_only() {
+async fn the_kill_criteria_count_a_rolling_four_weeks_and_post_once_per_window_with_numbers_only() {
     let s = start(Opts {
         auth: true,
         ..Default::default()
@@ -2189,7 +2189,8 @@ async fn the_kill_criteria_post_one_decision_per_four_week_window_with_numbers_o
         .unwrap()
         .0
     };
-    // 11 lanes, one finding accepted (1 per 11: fewer than 1 per 10)
+    // 12 lanes, one finding accepted; the first is back-dated below, so the
+    // rolling 4 weeks hold 11 (1 per 11: fewer than 1 per 10)
     let v = run_lane(
         &s,
         &runner,
@@ -2199,7 +2200,7 @@ async fn the_kill_criteria_post_one_decision_per_four_week_window_with_numbers_o
     )
     .await;
     let id = v["findings"][0].as_i64().unwrap();
-    for pr in 2..=11 {
+    for pr in 2..=12 {
         run_lane(&s, &runner, REPO, pr, report(vec![])).await;
     }
     s.store()
@@ -2234,8 +2235,23 @@ async fn the_kill_criteria_post_one_decision_per_four_week_window_with_numbers_o
     let owner = sign_in(&s, "owner").await;
     let html = partial(&s, "/api/dashboard/owner-actions-partial", &owner).await;
     assert!(html.contains("the 4-week kill criteria tripped"), "{html}");
-    // the next window is a new decision, once
-    warte::lanes::kill::check(&s.state, &store, now() + 28 * 86_400).await;
-    warte::lanes::kill::check(&s.state, &store, now() + 28 * 86_400).await;
+    // the numbers are a rolling 4 weeks: 29 days on, no lane ended in the
+    // window, so nothing trips although everything since the first lane would
+    warte::lanes::kill::check(&s.state, &store, now() + 29 * 86_400).await;
+    assert_eq!(count().await, 1);
+    // lanes and the acceptance inside the next window trip it, once
+    let later = now() + 50 * 86_400;
+    sqlx::query("UPDATE lanes SET ended_at = ? WHERE pr >= 2")
+        .bind(later)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE lane_findings SET accepted_at = ?")
+        .bind(later)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    warte::lanes::kill::check(&s.state, &store, now() + 57 * 86_400).await;
+    warte::lanes::kill::check(&s.state, &store, now() + 57 * 86_400).await;
     assert_eq!(count().await, 2);
 }
