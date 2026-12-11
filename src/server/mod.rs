@@ -195,6 +195,9 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
                         std::path::Path::new(&h.data_dir).join("quic-epoch"),
                     ),
                     counts: hub.quic.clone(),
+                    recheck: crate::hub::quic::RECHECK,
+                    max_connections: crate::hub::quic::MAX_CONNECTIONS,
+                    live: Default::default(),
                 });
                 let at = crate::hub::quic::spawn(addr, cfg, listener)?;
                 tracing::info!(quic = %at, "transport v2 listener up");

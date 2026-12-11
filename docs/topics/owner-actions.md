@@ -107,11 +107,42 @@ An `agent_data` row on the posting agent; `warte agent action list` shows it.
 - **The owner** marks an item done in My actions
   (`POST /api/owner-actions/done` with `{"id": …}`): a signed-in owner, from
   this origin, with the session's CSRF token, for an open item only.
+- **The posting agent** withdraws its own item when it no longer applies
+  (since v1.6.81, REQ-OWNERACT-019):
+
+  ```sh
+  warte agent action withdraw oa-1a2b3c --reason "merged it another way"
+  ```
+
+  `POST /api/agents/{name}/owner-actions/withdraw` with `{"id", "reason"}`,
+  with the same rights as posting. The reason is one line, at most 200
+  characters. The item is stored as `"resolved_by": "withdrawn"` with the
+  reason:
+  - it leaves the owner's page and `GET /api/owner-actions` at once and is
+    never notified as ready again;
+  - `warte agent action list` shows it as withdrawn, with the reason;
+  - Recently closed shows it as "its agent withdrew it: <reason>", without
+    Reopen. The agent posts it again if it applies after all.
+
+  Another agent's item is `403` and an unknown id is `404`. An item that is
+  already resolved answers `200` with how it was resolved and changes nothing.
+  A withdrawn item never counts as done: an item with `after: item:<id>` on it
+  stays blocked, waiting on "item:<id>, which its agent withdrew: <reason>".
 
 ## The view
 
 Since v1.6.73 (REQ-OWNERACT-005) My actions shows everything on the owner,
-ranked:
+ranked.
+
+Since v1.6.81 (REQ-OWNERACT-020) it stays current while open. Every 30 s
+while the tab is visible, and on coming back to it, the page checks whether
+the list changed. The check compares a revision over the items and their
+states, never ages. On a change:
+- **idle:** the page updates in place and keeps the tab, the phone filter
+  and the scroll position;
+- **mid-action** (an Undo counting down, a click in flight, a note being
+  typed, text selected or a Details fold open): only a "New or changed
+  items. Show" bar appears, and nothing moves until it is clicked.
 
 - **Decisions** come first: every open needs-decision notice, with its rank,
   the question, and the case against the recommendation. That is the text
@@ -140,6 +171,23 @@ clears:
 - from the review scan, green pull requests in `merge_repos` without the
   auto-merge label and without changes requested (P2 merge), and pull
   requests whose review is requested from the owner (P4).
+
+Since v1.6.81 (REQ-OWNERACT-018) each posted chore links to the GitHub page
+where the owner can do it, for example from a phone. The link opens in a new
+tab. A poster's `url` wins; otherwise warte derives it from the item's
+`done_when` and `after` conditions, on github.com or the configured GHE host:
+
+| Action | Condition it reads | Page |
+|---|---|---|
+| merge, label | `pr-merged:<repo>#<n>` | the pull request |
+| review | `pr-merged:<repo>#<n>` | the pull request's files |
+| rerun | `run-success:<repo>:<run>` | the run (its re-run button) |
+| tag-go | `tag:<repo>:<tag>`, and a 40-hex sha in `workflow-green` or `branch-at` | a new release with the tag and target filled in |
+| setting | `rule:<repo>:...` | the repository's rulesets |
+
+A push has no web equivalent. A push, and any item no page is known for, is
+marked "computer needed". When one is, Chores offers "Only what I can do on
+GitHub from the phone", which hides them.
 
 A posted item and a collected one for the same pull request or run are shown
 once: the posted item, with the better rank. `GET /api/owner-actions` also

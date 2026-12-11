@@ -70,6 +70,20 @@ fn age(s: i64) -> String {
 pub fn text(items: &[Value]) -> String {
     let mut out = String::new();
     for i in items {
+        // REQ-ROUTE-007: no answer; it leaves when a runner takes the jobs
+        if i["kind"] == super::stuck::KIND {
+            out.push_str(&format!(
+                "waiting {} {}: {} job(s) for {} for {}  [{}]\n  {}\n",
+                i["repo"].as_str().unwrap_or(""),
+                i["workflow"].as_str().unwrap_or(""),
+                i["jobs"],
+                i["labels"].as_str().unwrap_or(""),
+                age(i["age_s"].as_i64().unwrap_or(0)),
+                i["id"].as_str().unwrap_or(""),
+                i["url"].as_str().unwrap_or(""),
+            ));
+            continue;
+        }
         if i["kind"] == "flake-report.v1" {
             out.push_str(&format!(
                 "flaky {} for {}{}  [{}]  answer: warte agent ack {} filed <issue>\n",

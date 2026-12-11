@@ -18,6 +18,7 @@
 pub mod client;
 pub mod flaky;
 pub mod run;
+pub mod stuck;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -46,10 +47,18 @@ pub struct RoutingConfig {
     pub escalate_after_h: u32,
     /// The App installation (account) whose read token warte reads with.
     pub account: String,
+    /// A job queued this long for a runner is reported (hours, 1 to 48;
+    /// REQ-ROUTE-007).
+    #[serde(default = "default_stuck_queue_h")]
+    pub stuck_queue_h: u32,
 }
 
 fn default_escalate_after_h() -> u32 {
     24
+}
+
+fn default_stuck_queue_h() -> u32 {
+    3
 }
 
 impl RoutingConfig {
@@ -63,6 +72,9 @@ impl RoutingConfig {
         }
         if !(1..=168).contains(&self.escalate_after_h) {
             return Err("[routing] escalate_after_h: 1 to 168".into());
+        }
+        if !(1..=48).contains(&self.stuck_queue_h) {
+            return Err("[routing] stuck_queue_h: 1 to 48".into());
         }
         Ok(())
     }
@@ -541,7 +553,7 @@ pub fn inbox_id(e: &Entry) -> String {
 }
 
 /// The kinds `warte agent inbox` knows in this release.
-pub const INBOX_KINDS: [&str; 2] = ["ci-red.v1", "flake-report.v1"];
+pub const INBOX_KINDS: [&str; 3] = ["ci-red.v1", "flake-report.v1", stuck::KIND];
 
 /// One agent's open items (REQ-ROUTE-005): the red workflows of the
 /// repositories it owns that are not answered or fixed, newest red first,
@@ -912,11 +924,15 @@ mod tests {
             coordinator: "coord".into(),
             escalate_after_h: 24,
             account: "example-org".into(),
+            stuck_queue_h: 3,
         };
         assert!(c.check().is_ok());
         c.escalate_after_h = 0;
         assert!(c.check().unwrap_err().contains("escalate_after_h"));
         c.escalate_after_h = 24;
+        c.stuck_queue_h = 49;
+        assert!(c.check().unwrap_err().contains("stuck_queue_h"));
+        c.stuck_queue_h = 3;
         c.coordinator = " ".into();
         assert!(c.check().unwrap_err().contains("coordinator"));
     }

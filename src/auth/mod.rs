@@ -243,12 +243,17 @@ pub const RIGHT_LANES_FINDINGS: &str = "lanes:findings";
 /// `agents:data` stays accepted on both routes ([`ALSO_ACCEPTED`]).
 pub const RIGHT_OWNER_ACTIONS: &str = "owner_actions:write";
 
+/// Record a decision the owner answered in chat (REQ-DECIDE-005). Never a
+/// default right: the operator grants it to the coordinator's token.
+pub const RIGHT_DECISIONS_RECORD: &str = "decisions:record";
+
 /// Routes that also accept an older right besides their own: (pattern,
 /// right). The owner-action routes needed `agents:data` before
 /// `owner_actions:write` existed, and tokens minted then keep working.
-pub const ALSO_ACCEPTED: [(&str, &str); 2] = [
+pub const ALSO_ACCEPTED: [(&str, &str); 3] = [
     ("/api/agents/{id}/owner-actions", "agents:data"),
     ("/api/agents/{id}/owner-actions/list", "agents:data"),
+    ("/api/agents/{id}/owner-actions/withdraw", "agents:data"),
 ];
 
 /// Every right that opens `rule`: its own and any [`ALSO_ACCEPTED`].
@@ -367,7 +372,7 @@ pub struct RouteRule {
 /// valid token, so a route added without a row is closed, not open; the
 /// test `every_mutating_route_in_the_router_has_a_right` also fails.
 /// The probe routes (`PROBE_OPEN_PATHS`) authenticate themselves and are not here.
-pub const MUTATING_ROUTES: [RouteRule; 28] = [
+pub const MUTATING_ROUTES: [RouteRule; 30] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/register",
@@ -459,6 +464,20 @@ pub const MUTATING_ROUTES: [RouteRule; 28] = [
         method: "POST",
         pattern: "/api/agents/{id}/owner-actions/list",
         right: RIGHT_OWNER_ACTIONS,
+        binding: Binding::TokenAgent,
+    },
+    // the poster takes its own item back (REQ-OWNERACT-019)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/owner-actions/withdraw",
+        right: RIGHT_OWNER_ACTIONS,
+        binding: Binding::TokenAgent,
+    },
+    // the coordinator records an answer the owner gave in chat (REQ-DECIDE-005)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/decisions/recorded",
+        right: RIGHT_DECISIONS_RECORD,
         binding: Binding::TokenAgent,
     },
     // a session asks warte to re-run its own failed run (REQ-GHTOKEN-009)

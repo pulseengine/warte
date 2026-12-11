@@ -728,6 +728,7 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     let ctx = Ctx {
         red_runs: [("tool".to_string(), 77u64)].into(),
         now: NOW,
+        ..Default::default()
     };
     let chores = warte::owneractions::chores(&f, &names, &ctx, vec![]);
     let got: Vec<(&str, u8)> = chores
@@ -2099,4 +2100,249 @@ fn the_tab_counter_writes_only_changes_and_done_waits_ten_seconds_for_undo() {
     assert!(html.contains("var left = 10") && html.contains(r#"undo.textContent = "Undo""#));
     assert!(html.contains("clearInterval(tick); send();") && html.contains(r#""Not done.""#));
     assert!(html.contains("api/owner-actions/reopen"));
+}
+
+// rivet: verifies REQ-OWNERACT-018
+#[test]
+fn each_step_links_to_the_github_page_that_does_it_and_push_needs_the_computer() {
+    let gh = "";
+    let item = |action: Action, done_when: &str, after: &[&str]| {
+        v3(OwnerAction {
+            action,
+            url: None,
+            done_when: done_when.into(),
+            after: after.iter().map(|s| s.to_string()).collect(),
+            ..good()
+        })
+    };
+    let pr = "pr-merged:example-org/tool#12";
+    let cases = [
+        (
+            item(Action::Merge, pr, &[]),
+            "https://github.com/example-org/tool/pull/12",
+        ),
+        (
+            item(Action::Label, pr, &[]),
+            "https://github.com/example-org/tool/pull/12",
+        ),
+        (
+            item(Action::Review, pr, &[]),
+            "https://github.com/example-org/tool/pull/12/files",
+        ),
+        (
+            item(Action::Rerun, "run-success:example-org/tool:4242", &[]),
+            "https://github.com/example-org/tool/actions/runs/4242",
+        ),
+        (
+            item(
+                Action::TagGo,
+                "tag:example-org/tool:v1.2.3",
+                &[&format!("workflow-green:example-org/tool:ci.yml:{SHA_A}")],
+            ),
+            &format!("https://github.com/example-org/tool/releases/new?tag=v1.2.3&target={SHA_A}"),
+        ),
+        (
+            item(
+                Action::Setting,
+                "rule:example-org/tool:main:merge_queue",
+                &[],
+            ),
+            "https://github.com/example-org/tool/settings/rules",
+        ),
+        // the PR named only in `after`
+        (
+            item(Action::Merge, "manual", &[pr]),
+            "https://github.com/example-org/tool/pull/12",
+        ),
+    ];
+    for (a, want) in &cases {
+        assert!(a.check(None).is_ok(), "{a:?}");
+        assert_eq!(a.web_link(gh).as_deref(), Some(*want), "{:?}", a.action);
+        assert!(!a.needs_computer(gh), "{:?}", a.action);
+    }
+    // a tag-go without a sha in its conditions still prefills the tag
+    let t = item(Action::TagGo, "tag:example-org/tool:v1.2.3", &[]);
+    assert_eq!(
+        t.web_link(gh).as_deref(),
+        Some("https://github.com/example-org/tool/releases/new?tag=v1.2.3")
+    );
+    // a tag name with a character a query needs encoded
+    let t = item(Action::TagGo, "tag:example-org/tool:rel+1", &[]);
+    assert!(t.web_link(gh).unwrap().ends_with("?tag=rel%2B1"));
+    // the GHE host replaces github.com
+    let m = item(Action::Merge, pr, &[]);
+    assert_eq!(
+        m.web_link("tenant.ghe.com").as_deref(),
+        Some("https://tenant.ghe.com/example-org/tool/pull/12")
+    );
+    // the poster's url wins
+    let u = OwnerAction {
+        url: Some("https://github.com/example-org/tool/pull/99".into()),
+        ..item(Action::Merge, pr, &[])
+    };
+    assert_eq!(
+        u.web_link(gh).as_deref(),
+        Some("https://github.com/example-org/tool/pull/99")
+    );
+    // push has no web equivalent, even with a url; confirm and a merge
+    // naming no PR have no page
+    let push = v3(OwnerAction {
+        action: Action::Push,
+        url: None,
+        command: "git push origin HEAD:main".into(),
+        done_when: format!("branch-at:example-org/tool:main:{SHA_B}"),
+        ..good()
+    });
+    assert_eq!(push.web_link(gh), None);
+    assert!(push.needs_computer(gh));
+    assert!(OwnerAction {
+        url: Some("https://github.com/example-org/tool".into()),
+        ..push.clone()
+    }
+    .needs_computer(gh));
+    assert!(item(Action::Confirm, "manual", &[]).needs_computer(gh));
+    assert!(item(Action::Merge, "manual", &[]).needs_computer(gh));
+
+    // the card: the link opens in a new tab, push carries the mark, and the
+    // filter is offered once something needs the computer
+    let rows = vec![
+        (
+            "row-a1".to_string(),
+            stored("i1", "2026-12-03T09:00:00Z", &cases[0].0),
+        ),
+        (
+            "row-a1".to_string(),
+            stored("i2", "2026-12-03T09:01:00Z", &push),
+        ),
+    ];
+    let names = BTreeMap::from([("row-a1".to_string(), "a1".to_string())]);
+    let html = warte::owneractions::view(&fold(&rows, &[], None, NOW), &names, "tok");
+    assert!(
+        html.contains(r#"<a href="https://github.com/example-org/tool/pull/12" rel="noopener noreferrer" target="_blank">open on GitHub ↗</a>"#),
+        "{html}"
+    );
+    assert_eq!(html.matches("computer needed</span>").count(), 1, "{html}");
+    assert_eq!(html.matches(r#" computer" data-id="#).count(), 1, "{html}");
+    assert!(html.contains(r#"type="checkbox" data-phone-only"#));
+    let phone_only = vec![rows[0].clone()];
+    let html = warte::owneractions::view(&fold(&phone_only, &[], None, NOW), &names, "tok");
+    assert!(
+        !html.contains(r#"type="checkbox" data-phone-only"#),
+        "no filter when nothing needs the computer"
+    );
+}
+
+// rivet: verifies REQ-OWNERACT-019
+#[tokio::test]
+async fn the_poster_withdraws_its_own_item_and_what_waits_on_it_stays_blocked() {
+    use std::collections::BTreeSet;
+    use warte::owneractions::{closed_view, reopenable, withdraw, Withdrawal};
+    let dep = v3(OwnerAction {
+        done_when: "manual".into(),
+        after: vec!["item:i0".into()],
+        command: "gh pr merge 13 --squash".into(),
+        ..good()
+    });
+    let rows = vec![
+        (
+            "row-a1".to_string(),
+            stored("i0", "2026-12-03T08:00:00Z", &good()),
+        ),
+        (
+            "row-a1".to_string(),
+            stored("i1", "2026-12-03T09:00:00Z", &dep),
+        ),
+        (
+            "row-b2".to_string(),
+            stored(
+                "i2",
+                "2026-12-03T09:30:00Z",
+                &OwnerAction {
+                    command: "gh pr merge 14 --squash".into(),
+                    done_when: "pr-merged:example-org/tool#14".into(),
+                    ..good()
+                },
+            ),
+        ),
+    ];
+    let f = fold(&rows, &[], None, NOW);
+    let mine: BTreeSet<String> = ["row-a1".to_string()].into();
+    let at = "2026-12-03T11:00:00Z";
+    // a reason is required, one line, at most 200 characters
+    for bad in ["", "two\nlines", &"x".repeat(201)] {
+        assert_eq!(
+            withdraw(&f, &mine, "i0", bad, at).unwrap_err().0,
+            422,
+            "{bad:?}"
+        );
+    }
+    assert!(withdraw(&f, &mine, "i0", &"x".repeat(200), at).is_ok());
+    // unknown is 404; another agent's item is 403, even with a good reason
+    assert_eq!(
+        withdraw(&f, &mine, "nope", "plan changed", at)
+            .unwrap_err()
+            .0,
+        404
+    );
+    assert_eq!(
+        withdraw(&f, &mine, "i2", "plan changed", at).unwrap_err().0,
+        403
+    );
+    let Ok(Withdrawal::Store(row, d)) = withdraw(&f, &mine, "i0", "done another way <b>", at)
+    else {
+        panic!("an open item of its own is withdrawn");
+    };
+    assert_eq!(
+        (row.as_str(), d.resolved_by),
+        ("row-a1", ResolvedBy::Withdrawn)
+    );
+    assert_eq!(d.reason.as_deref(), Some("done another way <b>"));
+    // stored and folded: resolved, never open again
+    let dones = vec![(row.clone(), serde_json::to_value(&d).unwrap())];
+    let f = fold(&rows, &dones, None, NOW);
+    assert!(f.open.iter().all(|i| i.id != "i0"));
+    assert_eq!(f.resolved[0].id, "i0");
+    // idempotent: withdrawing it again changes nothing and says how it closed
+    match withdraw(&f, &mine, "i0", "again", at) {
+        Ok(Withdrawal::Already(i)) => {
+            let r = i.resolved.as_ref().unwrap();
+            assert_eq!(r.resolved_by, ResolvedBy::Withdrawn);
+            assert_eq!(r.reason.as_deref(), Some("done another way <b>"));
+        }
+        other => panic!("{other:?}"),
+    }
+    // an item the owner closed is not withdrawn either
+    let owner_done = vec![("row-a1".to_string(), done("i1", "owner"))];
+    let f2 = fold(&rows, &owner_done, None, NOW);
+    assert!(matches!(
+        withdraw(&f2, &mine, "i1", "late", at),
+        Ok(Withdrawal::Already(_))
+    ));
+    // what waits on it stays blocked, and says that its prerequisite was withdrawn
+    let budget = resolve::Budget::new(120);
+    let mut gh = FakeGh::default();
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &f.resolved).await;
+    let (st, why) = state(&out, "i1");
+    assert_eq!(st, "blocked");
+    assert_eq!(
+        why.as_deref(),
+        Some("item:i0, which its agent withdrew: done another way <b>")
+    );
+    // the owner's Done still makes it ready (control: only withdrawn differs)
+    let f3 = fold(
+        &rows,
+        &[("row-a1".to_string(), done("i0", "owner"))],
+        None,
+        NOW,
+    );
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f3.open, &f3.resolved).await;
+    assert_eq!(state(&out, "i1"), ("ready".into(), None));
+    // Recently closed names it, escaped, and offers no Reopen
+    let html = closed_view(&f, &BTreeMap::new(), NOW, true);
+    assert!(
+        html.contains("its agent withdrew it: done another way &lt;b&gt;"),
+        "{html}"
+    );
+    assert!(!html.contains("data-reopen"), "{html}");
+    assert!(reopenable(&f, "i0", NOW).unwrap_err().contains("withdrew"));
 }

@@ -96,3 +96,82 @@ test.describe("My actions in a browser", () => {
     await expect.poll(async () => (await calls(page))[1]).toBe(true);
   });
 });
+
+// REQ-OWNERACT-020: My actions shows new items without a reload. The page
+// polls itself every 30 s and compares data-rev; the clock is Playwright's,
+// htmx is a stub that counts swaps, and the partial is mocked.
+async function live(page: Page, partial: () => string) {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__swaps = 0;
+    w.htmx = {
+      ajax: (_m: string, url: string, target: string) => {
+        w.__swaps++;
+        return fetch(url).then((r) => r.text()).then((h) => {
+          (document.querySelector(target) as HTMLElement).innerHTML = h;
+        });
+      },
+    };
+  });
+  await open(page, PAGE);
+  await page.route(`${ORIGIN}/api/dashboard/owner-actions-partial`, (route) =>
+    route.fulfill({ contentType: "text/html", body: partial() }),
+  );
+}
+
+const swaps = (page: Page) => page.evaluate(() => (window as any).__swaps as number);
+const REV = PAGE.match(/data-rev="([0-9a-f]+)"/)![1];
+const CHANGED = PAGE.replace(`data-rev="${REV}"`, 'data-rev="00000000000000ff"').replace(
+  "</main>",
+  '<p id="new-item">gh pr merge 99</p></main>',
+);
+
+// rivet: verifies REQ-OWNERACT-020
+test.describe("My actions stays current while open", () => {
+  test("an unchanged list changes nothing", async ({ page }) => {
+    await live(page, () => PAGE);
+    await page.clock.runFor(31_000);
+    await page.waitForTimeout(200);
+    expect(await swaps(page)).toBe(0);
+    await expect(page.locator(".oa-new")).toHaveCount(0);
+  });
+
+  test("a new item shows within 30 s without a reload when the owner is idle", async ({ page }) => {
+    await live(page, () => CHANGED);
+    await page.clock.runFor(31_000);
+    await expect.poll(() => swaps(page)).toBe(1);
+    await expect(page.locator("#new-item")).toHaveText("gh pr merge 99");
+  });
+
+  test("with a fold open it only shows a bar, and Show updates", async ({ page }) => {
+    await live(page, () => CHANGED);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await page.locator(".decision details.d-more summary").first().click();
+    await page.clock.runFor(31_000);
+    await expect(page.locator(".oa-new")).toContainText("New or changed items");
+    expect(await swaps(page)).toBe(0);
+    await page.locator(".oa-new button").click();
+    await expect.poll(() => swaps(page)).toBe(1);
+  });
+
+  test("an Undo counting down is never replaced", async ({ page }) => {
+    await live(page, () => CHANGED);
+    await page.clock.runFor(25_000);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    await page.locator("li.owner-action button[data-done]").first().click();
+    await expect(page.locator("li.owner-action .oa-undo")).toBeVisible();
+    await page.clock.runFor(6_000);
+    await expect(page.locator(".oa-new")).toBeVisible();
+    expect(await swaps(page)).toBe(0);
+    await expect(page.locator("li.owner-action .oa-undo")).toBeVisible();
+  });
+
+  test("the phone filter is kept for the next update", async ({ page }) => {
+    await live(page, () => PAGE);
+    const phone = page.locator("input[data-phone-only]");
+    await phone.check();
+    const stored = await page.evaluate(() => localStorage.getItem("warte.myactions.phone"));
+    expect(stored).toBe("1");
+  });
+});

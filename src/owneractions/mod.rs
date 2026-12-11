@@ -301,6 +301,57 @@ pub fn mark_done(open: &[Item], id: &str, now_rfc3339: &str) -> Result<(String, 
             id: id.to_string(),
             resolved_by: ResolvedBy::Owner,
             at: now_rfc3339.to_string(),
+            reason: None,
+        },
+    ))
+}
+
+/// What withdrawing an item comes to (REQ-OWNERACT-019).
+#[derive(Debug)]
+pub enum Withdrawal<'a> {
+    /// Store this resolution on this agents row.
+    Store(String, Done),
+    /// Already resolved: nothing changes; its current resolution.
+    Already(&'a Item),
+}
+
+/// The posting agent takes back its own item (REQ-OWNERACT-019): `mine` are
+/// the agents rows of the token's agent. Err is (HTTP status, reason): 422
+/// for a bad reason, 404 for an unknown id, 403 for another agent's item.
+pub fn withdraw<'a>(
+    f: &'a Folded,
+    mine: &BTreeSet<String>,
+    id: &str,
+    reason: &str,
+    now_rfc3339: &str,
+) -> Result<Withdrawal<'a>, (u16, String)> {
+    check_reason(reason).map_err(|e| (422, e))?;
+    if id.is_empty() || id.len() > 80 {
+        return Err((404, "id: not an owner action id".into()));
+    }
+    let Some((i, open)) = f
+        .open
+        .iter()
+        .map(|i| (i, true))
+        .chain(f.resolved.iter().map(|i| (i, false)))
+        .find(|(i, _)| i.id == id)
+    else {
+        return Err((404, "id: no owner action".into()));
+    };
+    if !mine.contains(&i.agent_row) {
+        return Err((403, "id: another agent's owner action".into()));
+    }
+    if !open {
+        return Ok(Withdrawal::Already(i));
+    }
+    Ok(Withdrawal::Store(
+        i.agent_row.clone(),
+        Done {
+            schema_version: SCHEMA_VERSION,
+            id: id.to_string(),
+            resolved_by: ResolvedBy::Withdrawn,
+            at: now_rfc3339.to_string(),
+            reason: Some(reason.to_string()),
         },
     ))
 }
@@ -400,8 +451,14 @@ pub fn reopenable<'a>(f: &'a Folded, id: &str, now: i64) -> Result<&'a Item, Str
     let Some(i) = recently_closed(f, now).into_iter().find(|i| i.id == id) else {
         return Err(format!("id: not closed in the last {CLOSED_DAYS} days"));
     };
-    if i.resolved.as_ref().map(|d| d.resolved_by) != Some(ResolvedBy::Owner) {
-        return Err("id: its condition closed it, so it would close again".into());
+    match i.resolved.as_ref().map(|d| d.resolved_by) {
+        Some(ResolvedBy::Owner) => {}
+        Some(ResolvedBy::Withdrawn) => {
+            return Err(
+                "id: its agent withdrew it; the agent posts it again if it still applies".into(),
+            )
+        }
+        _ => return Err("id: its condition closed it, so it would close again".into()),
     }
     if duplicate_of(&f.open, &i.action, &i.done_when).is_some() {
         return Err("id: it is open again already".into());
@@ -431,10 +488,12 @@ pub fn closed_view(
                 .get(&i.agent_row)
                 .map(String::as_str)
                 .unwrap_or(&i.agent_row);
-            let how = if by_owner {
-                "you marked it done"
-            } else {
-                "its condition held"
+            let how = match d.map(|d| (d.resolved_by, d.reason.as_deref())) {
+                Some((ResolvedBy::Owner, _)) => "you marked it done".to_string(),
+                Some((ResolvedBy::Withdrawn, r)) => {
+                    format!("its agent withdrew it: {}", esc(r.unwrap_or("")))
+                }
+                _ => "its condition held".to_string(),
             };
             let reopen = if by_owner && owner {
                 r#" <button type="button" class="btn-small" data-reopen>Reopen</button>"#
@@ -539,16 +598,24 @@ pub fn ranked_view(
                         .iter()
                         .map(|r| format!(r#" <span class="mark red">{r}</span>"#))
                         .collect();
+                    // REQ-OWNERACT-018: the GitHub page that does the step,
+                    // or the mark that it waits for the computer
                     let link = c
                         .url
                         .as_deref()
                         .map(|u| {
                             format!(
-                                r#" · <a href="{}" rel="noopener noreferrer" target="_blank">open</a>"#,
-                                esc(u)
+                                r#" · <a href="{}" rel="noopener noreferrer" target="_blank">{}</a>"#,
+                                esc(u),
+                                if u.starts_with("https://") { "open on GitHub ↗" } else { "open" }
                             )
                         })
                         .unwrap_or_default();
+                    let computer = if c.computer {
+                        r#" <span class="mark computer">computer needed</span>"#
+                    } else {
+                        ""
+                    };
                     let unblocks = match &c.unblocks {
                         Some(u) => esc(u),
                         None => r#"<span class="mark">not said</span>"#.into(),
@@ -558,7 +625,7 @@ pub fn ranked_view(
                         .as_deref()
                         .map(|cmd| {
                             format!(
-                                r#"<pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{marks}</p>"#,
+                                r#"<pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{computer}{marks}</p>"#,
                                 esc(cmd)
                             )
                         })
@@ -584,9 +651,10 @@ pub fn ranked_view(
                         _ => r#"<p class="dim">warte closes it when the condition clears.</p>"#.to_string(),
                     };
                     format!(
-                        r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · <span class="age">posted {}</span>{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
+                        r#"<li class="owner-action p{}{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · <span class="age">posted {}</span>{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
                         c.prio.rank,
                         if c.stale { " stale" } else { "" },
+                        if c.computer { " computer" } else { "" },
                         esc(c.id.as_deref().unwrap_or("")),
                         esc(&c.prio.reason),
                         esc(&c.title),
@@ -611,8 +679,14 @@ pub fn ranked_view(
     let chores_html = if chores.is_empty() {
         r#"<h3>Chores</h3><p class="empty">Nothing waits for you.</p>"#.to_string()
     } else {
+        // REQ-OWNERACT-018: hide what only the computer can do
+        let phone = if chores.iter().any(|c| c.computer) {
+            r#"<p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p>"#
+        } else {
+            ""
+        };
         format!(
-            r#"<h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p>{summary}{groups}"#
+            r#"<h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p>{phone}{summary}{groups}"#
         )
     };
     let blocked = if blocked.is_empty() {
@@ -623,9 +697,19 @@ pub fn ranked_view(
     format!(
         r##"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions">{tabs}</nav><section class="oa-panel" data-tab="decisions" role="tabpanel">{decisions}</section><section class="oa-panel" data-tab="chores" role="tabpanel">{chores_html}{refused}</section><section class="oa-panel" data-tab="blocked" role="tabpanel">{blocked}</section><section class="oa-panel" data-tab="closed" role="tabpanel">{closed}</section><script>
 {TABS_JS}
+{LIVE_JS}
 (function () {{
   var root = document.getElementById("owner-actions");
   if (!root) return;
+  var phone = root.querySelector("input[data-phone-only]");
+  if (phone) {{
+    try {{ phone.checked = localStorage.getItem("warte.myactions.phone") === "1"; }} catch (e) {{}}
+    root.classList.toggle("phone-only", phone.checked);
+    phone.addEventListener("change", function () {{
+      root.classList.toggle("phone-only", phone.checked);
+      try {{ localStorage.setItem("warte.myactions.phone", phone.checked ? "1" : "0"); }} catch (e) {{}}
+    }});
+  }}
   root.querySelectorAll("li.owner-action").forEach(function (li) {{
     var s = li.querySelector(".status");
     var copy = li.querySelector("button[data-copy]");
@@ -688,6 +772,46 @@ pub fn ranked_view(
     )
 }
 
+/// The revision of what My actions lists (REQ-OWNERACT-020): FNV-1a over
+/// the keys, never over the page, whose ages change every minute. The page
+/// polls it and updates when it changes.
+pub fn revision<'a>(keys: impl IntoIterator<Item = &'a str>) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for k in keys {
+        for b in k.bytes().chain([0x1f]) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// The keys of a chore that, when they change, change what the owner sees
+/// in its card: which item, its rank, stale, and computer needed.
+pub fn chore_key(c: &priority::Chore) -> String {
+    format!(
+        "c:{}:{}:{}:{}",
+        c.id.as_deref()
+            .or(c.key.as_deref())
+            .unwrap_or(c.title.as_str()),
+        c.prio.rank,
+        c.stale,
+        c.computer
+    )
+}
+
+/// The My actions page with its revision on the root, for the poll.
+pub fn with_rev(html: &str, rev: &str) -> String {
+    html.replacen(
+        r#"id="owner-actions""#,
+        &format!(
+            r#"id="owner-actions" data-rev="{}""#,
+            crate::dashboard::fleet::esc(rev)
+        ),
+        1,
+    )
+}
+
 /// The sublevel of My actions (owner feedback 2026-12-11): one tab per
 /// section, in this order.
 pub const TABS: [(&str, &str); 4] = [
@@ -739,6 +863,64 @@ const TABS_JS: &str = r##"(function () {
   show(saved && sel[saved] ? saved : (first ? first.dataset.tab : "decisions"));
   tabs.forEach(function (t) { t.addEventListener("click", function () { show(t.dataset.tab); }); });
   if (window.MutationObserver) new MutationObserver(count).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+})();"##;
+
+/// REQ-OWNERACT-020: My actions shows new items without a reload. Every
+/// 30 s while visible (and on coming back to the tab), it fetches the page
+/// and compares `data-rev`. On a change it updates in place when the owner
+/// is idle, keeping tab, phone filter and scroll. Mid-action (an Undo
+/// counting down, a click in flight, a note being typed, text selected, a
+/// fold open) it only shows a bar; nothing moves until the owner clicks it.
+const LIVE_JS: &str = r##"(function () {
+  var root = document.getElementById("owner-actions");
+  if (!root || !root.dataset.rev) return;
+  try {
+    var y = sessionStorage.getItem("warte.myactions.y");
+    if (y !== null) { sessionStorage.removeItem("warte.myactions.y"); window.scrollTo(0, Number(y)); }
+  } catch (e) {}
+  var bar = null, busy = false;
+  function idle() {
+    if (root.querySelector(".oa-undo")) return false;
+    if (root.querySelector("button:disabled")) return false;
+    if (root.querySelector("details[open]")) return false;
+    var a = document.activeElement;
+    if (a && root.contains(a) && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type === "text"))) return false;
+    var s = window.getSelection ? window.getSelection() : null;
+    if (s && !s.isCollapsed && root.contains(s.anchorNode)) return false;
+    return true;
+  }
+  function swap() {
+    try { sessionStorage.setItem("warte.myactions.y", String(window.scrollY)); } catch (e) {}
+    if (window.htmx) htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content");
+  }
+  function check() {
+    if (busy || document.hidden || !document.body.contains(root)) return;
+    busy = true;
+    fetch("api/dashboard/owner-actions-partial", {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) { return r.ok ? r.text() : ""; })
+      .then(function (t) {
+        busy = false;
+        var m = t.match(/data-rev="([0-9a-f]+)"/);
+        if (!m || m[1] === root.dataset.rev) return;
+        if (idle()) { swap(); return; }
+        if (bar) return;
+        bar = document.createElement("p");
+        bar.className = "oa-new";
+        bar.setAttribute("role", "status");
+        bar.textContent = "New or changed items. ";
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "btn-small"; b.textContent = "Show";
+        b.addEventListener("click", swap);
+        bar.appendChild(b);
+        root.insertBefore(bar, root.querySelector(".oa-tabs"));
+      }, function () { busy = false; });
+  }
+  function vis() { if (!document.hidden) check(); }
+  var timer = setInterval(function () {
+    if (!document.body.contains(root)) { clearInterval(timer); document.removeEventListener("visibilitychange", vis); return; }
+    check();
+  }, 30000);
+  document.addEventListener("visibilitychange", vis);
 })();"##;
 
 fn lane_label(action: &str) -> &'static str {

@@ -66,7 +66,9 @@ operator sets `require_quic`.
   a file only its user can read and never logs it; the hub keeps it in its
   database beside the SPI.
 - `warte probe revoke <name>` revokes the certificate, the SPI and `k_id`; a
-  revoked agent's connections are refused from then on.
+  revoked agent's connections are refused from then on, and one already open
+  is closed within 30 seconds ("revoked", code 1). Re-enrolling a host closes
+  its open connection on the old SPI the same way (since v1.6.81).
 
 ### Connection
 
@@ -76,6 +78,8 @@ operator sets `require_quic`.
   pins as `ca.pem`.
 - A client certificate that does not chain to warte's CA, or is revoked, is
   refused and counted `tls_identity`.
+- warte holds at most 64 live connections, handshakes included; one more is
+  closed at once ("busy", code 4) and counted `busy`.
 
 ### relay-sec session
 
@@ -134,7 +138,7 @@ Ledger frames on a stream may be up to the v1 limit.
    is dropped and counted `replayed`.
 5. The CCSDS packet goes to the v1 assembler unchanged.
 
-The counts `tls_identity`, `unknown_spi`, `bad_tag` and `replayed`, the
+The counts `tls_identity`, `unknown_spi`, `bad_tag`, `replayed` and `busy`, the
 number of agents connected over QUIC, and the v1 packets still arriving over
 UDP show on Health.
 

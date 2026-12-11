@@ -35,6 +35,8 @@ pub struct Counts {
     pub replayed: AtomicU64,
     pub connected: AtomicU64,
     pub accepted: AtomicU64,
+    /// Connections closed at once because the listener held its maximum.
+    pub busy: AtomicU64,
 }
 
 impl Counts {
@@ -47,6 +49,7 @@ impl Counts {
             "replayed": g(&self.replayed),
             "connected": g(&self.connected),
             "accepted": g(&self.accepted),
+            "busy": g(&self.busy),
         })
     }
 }
@@ -272,12 +275,114 @@ pub struct Listener {
     pub sas: SaStore,
     pub epoch: EpochFile,
     pub counts: Arc<Counts>,
+    /// How often the sweep checks every live connection's host is neither
+    /// revoked nor re-enrolled (REQ-SEC-004): [`RECHECK`] in the server.
+    pub recheck: std::time::Duration,
+    /// The most live connections, handshakes included ([`MAX_CONNECTIONS`]
+    /// in the server); one more is closed at once as busy.
+    pub max_connections: usize,
+    /// The live connections the sweep checks.
+    pub live: LiveSet,
+}
+
+/// The server's interval for [`Listener::recheck`].
+pub const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The server's [`Listener::max_connections`]: a fleet's ground stations
+/// are a handful, so this leaves room without letting a flood grow memory.
+pub const MAX_CONNECTIONS: usize = 64;
+
+/// Live connections, for one sweep over all of them instead of a timer per
+/// connection (owner, 2026-12-11: memory conscious). Each entry holds the
+/// host, its certificate's issue time, its SPI and the connection handle,
+/// and leaves when the connection ends.
+#[derive(Default)]
+pub struct LiveSet {
+    slots: std::sync::atomic::AtomicUsize,
+    inner: std::sync::Mutex<(u64, std::collections::HashMap<u64, Watched>)>,
+}
+
+struct Watched {
+    host: String,
+    issued_at: i64,
+    spi: u16,
+    conn: quinn::Connection,
+}
+
+/// A held connection slot; dropping it frees the slot.
+pub struct Slot<'a>(&'a LiveSet);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.slots.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl LiveSet {
+    /// A slot, unless `max` are taken.
+    pub fn reserve(&self, max: usize) -> Option<Slot<'_>> {
+        if self.slots.fetch_add(1, Ordering::AcqRel) >= max {
+            self.slots.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Slot(self))
+    }
+
+    /// How many connections are registered for the sweep.
+    pub fn len(&self) -> usize {
+        self.inner.lock().map(|g| g.1.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn insert(&self, host: String, issued_at: i64, spi: u16, conn: quinn::Connection) -> u64 {
+        let Ok(mut g) = self.inner.lock() else {
+            return u64::MAX;
+        };
+        g.0 += 1;
+        let id = g.0;
+        g.1.insert(
+            id,
+            Watched {
+                host,
+                issued_at,
+                spi,
+                conn,
+            },
+        );
+        id
+    }
+
+    fn remove(&self, id: u64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.1.remove(&id);
+        }
+    }
+
+    fn snapshot(&self) -> Vec<(String, i64, u16, quinn::Connection)> {
+        self.inner
+            .lock()
+            .map(|g| {
+                g.1.values()
+                    .map(|w| (w.host.clone(), w.issued_at, w.spi, w.conn.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 impl Listener {
     /// Serve one connection until it closes.
     pub async fn connection(self: Arc<Self>, conn: quinn::Connection) {
         let c = &self.counts;
+        // the slot is held until this returns, handshake included
+        let Some(_slot) = self.live.reserve(self.max_connections) else {
+            c.busy.fetch_add(1, Ordering::Relaxed);
+            conn.close(4u32.into(), b"busy");
+            return;
+        };
         let Some((host, issued_at)) = peer_identity(&conn) else {
             c.tls_identity.fetch_add(1, Ordering::Relaxed);
             conn.close(1u32.into(), b"identity");
@@ -330,10 +435,33 @@ impl Listener {
                 }
             })
         };
+        // A revoke or re-enrolment also ends a connection already open
+        // (REQ-SEC-004): the listener's one sweep checks it with the others.
+        let id = self.live.insert(host, issued_at, sa.spi, conn.clone());
         let _ = conn.closed().await;
+        self.live.remove(id);
         datagrams.abort();
         streams.abort();
         c.connected.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// One pass over the live connections (REQ-SEC-004): each whose host
+    /// is revoked, or whose SA was removed or replaced, is closed as
+    /// revoked. A database error keeps it; the next pass retries.
+    pub async fn sweep(&self) {
+        for (host, issued_at, spi, conn) in self.live.snapshot() {
+            let revoked = crate::probe::enroll::revoked(&self.db, &host, issued_at).await;
+            let current = self.sas.by_host(&host).await;
+            if revoked.is_err() || current.is_err() {
+                continue;
+            }
+            let ok =
+                matches!(revoked, Ok(false)) && matches!(&current, Ok(Some(s)) if s.spi == spi);
+            if !ok {
+                self.counts.tls_identity.fetch_add(1, Ordering::Relaxed);
+                conn.close(1u32.into(), b"revoked");
+            }
+        }
     }
 
     async fn handshake(
@@ -446,6 +574,14 @@ pub fn spawn(
 ) -> anyhow::Result<std::net::SocketAddr> {
     let ep = quinn::Endpoint::server(cfg, addr)?;
     let local = ep.local_addr()?;
+    // one sweep for every live connection (REQ-SEC-004)
+    let sweeper = l.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(sweeper.recheck).await;
+            sweeper.sweep().await;
+        }
+    });
     tokio::spawn(async move {
         while let Some(inc) = ep.accept().await {
             let l = l.clone();

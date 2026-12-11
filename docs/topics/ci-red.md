@@ -12,6 +12,7 @@ agent acts with its own token.
 coordinator = "example-coordinator"   # agent name that gets escalations
 account = "example-org"               # the App installation warte reads with
 escalate_after_h = 24                 # 1 to 168, default 24
+stuck_queue_h = 3                     # 1 to 48, default 3: a job queued this long is reported
 ```
 
 `[routing]` needs `[github_app]`. The read token carries `actions`, `checks`
@@ -106,13 +107,31 @@ warte agent ack <id> not-ours <infra|upstream|other-repo|flaky|config>
   each item has `kind`, `id`, `repo`, `workflow`, `red_kind`, `url`, `jobs`,
   `errors`, `since`, `age_s`, `escalated`. A kind this warte does not know is
   listed in `unsupported`, never an error, so one hook works across releases
-  (`flake-report.v1` is known since v1.6.67).
+  (`flake-report.v1` is known since v1.6.67, `queue-stuck.v1` since v1.6.81).
 - Exit status: **0** when warte answered, **2** when warte could not be
   reached, **1** when it refused (a bad token, an id that is not this agent's).
 - `ack` stores a `ci-red-ack.v1` row on the agent's own row; the next routing
   pass (within five minutes) takes it. The id is the one `inbox` printed.
 - Both are `POST /api/agents/{name}/inbox` and `…/inbox/ack`, bound to the
   token's own agent name, right `agents:data`.
+
+## Waiting for a runner: `queue-stuck.v1`
+
+A job whose runner never comes shows as a long queue, not a failure, and
+the repository's own report job cannot see it: that job runs only after the
+queued one ends. Since v1.6.81 (REQ-ROUTE-007) warte reports, from its queue
+scan, the jobs queued longer than `stuck_queue_h`:
+
+- My actions shows one P3 line across repositories. For each run and runner
+  pool it lists the repository, the workflow, how many jobs, the runner
+  labels and the age.
+- The repository's agent gets a `queue-stuck.v1` item in `warte agent
+  inbox`, with `id`, `repo`, `workflow`, `run`, `url`, `labels`, `jobs`,
+  `since` and `age_s`. It needs no ack: it leaves when a runner takes the
+  jobs.
+
+The age is from each job's `created_at`. Jobs the scan did not list (a
+truncated scan) are not reported.
 
 ## Reading it
 

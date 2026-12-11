@@ -13,6 +13,9 @@ use warte::hub::quic::{self, Listener, SaStore, ALPN, CH_DATAGRAM, CH_LEDGER};
 use warte::hub::telemetry::{encode_snapshot, SeqCounters};
 use warte::hub::{now, Hub};
 
+/// The test station's recheck interval (REQ-SEC-004); the server's is 30 s.
+const RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
 struct Station {
     _dir: tempfile::TempDir,
     hub: Hub,
@@ -20,9 +23,14 @@ struct Station {
     ca: Arc<CertificateAuthority>,
     sas: SaStore,
     addr: std::net::SocketAddr,
+    listener: Arc<Listener>,
 }
 
 async fn station() -> Station {
+    station_with(quic::MAX_CONNECTIONS).await
+}
+
+async fn station_with(max_connections: usize) -> Station {
     let dir = tempfile::tempdir().unwrap();
     let ca = Arc::new(
         CertificateAuthority::load_or_create(
@@ -45,8 +53,11 @@ async fn station() -> Station {
         sas: sas.clone(),
         epoch: quic::EpochFile::new(dir.path().join("quic-epoch")),
         counts: hub.quic.clone(),
+        recheck: RECHECK,
+        max_connections,
+        live: Default::default(),
     });
-    let addr = quic::spawn("127.0.0.1:0".parse().unwrap(), cfg, l).unwrap();
+    let addr = quic::spawn("127.0.0.1:0".parse().unwrap(), cfg, l.clone()).unwrap();
     Station {
         _dir: dir,
         hub,
@@ -54,6 +65,7 @@ async fn station() -> Station {
         ca,
         sas,
         addr,
+        listener: l,
     }
 }
 
@@ -297,6 +309,115 @@ async fn a_foreign_or_revoked_certificate_is_refused_and_v1_can_be_switched_off(
     );
 }
 
+/// An open session for `host`: the connection, after a good handshake.
+async fn open(s: &Station, host: &str) -> quinn::Connection {
+    let (spi, k) = s.sas.issue(host).await.unwrap();
+    let conn = connect(s, client_cert(&s.ca, host).await).await.unwrap();
+    assert!(handshake(&conn, spi, key(&k), 1).await.is_some());
+    // the client is done after sending its confirm; the hub records the
+    // epoch after that, so wait until it has
+    for _ in 0..100 {
+        if s.sas
+            .by_host(host)
+            .await
+            .unwrap()
+            .is_some_and(|sa| sa.last_epoch == 1)
+        {
+            return conn;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the hub never confirmed the session for {host}");
+}
+
+/// Whether the hub closed `conn` as revoked within 50 recheck intervals (headroom under load).
+async fn closed_as_revoked(conn: &quinn::Connection) -> bool {
+    match tokio::time::timeout(RECHECK * 50, conn.closed()).await {
+        Ok(quinn::ConnectionError::ApplicationClosed(c)) => {
+            c.error_code == 1u32.into() && c.reason.as_ref() == b"revoked"
+        }
+        _ => false,
+    }
+}
+
+// rivet: verifies REQ-SEC-004
+#[tokio::test]
+async fn a_revoke_or_re_enrolment_closes_a_connection_already_open() {
+    let s = station().await;
+    // the host's revocation, as `warte probe revoke` writes it
+    let a = open(&s, "agent1").await;
+    let b = open(&s, "agent2").await;
+    warte::probe::enroll::revoke(&s.db, "agent1", now() + 1)
+        .await
+        .unwrap();
+    assert!(
+        closed_as_revoked(&a).await,
+        "a revoked host's session ran on"
+    );
+    assert!(
+        b.close_reason().is_none(),
+        "another host's session was closed"
+    );
+    // its security association deleted, the CLI's second half
+    s.sas.revoke("agent2").await.unwrap();
+    assert!(
+        closed_as_revoked(&b).await,
+        "a session without its SA ran on"
+    );
+    // re-enrolment replaces the SA: the old session ends
+    let c = open(&s, "agent3").await;
+    s.sas.issue("agent3").await.unwrap();
+    assert!(
+        closed_as_revoked(&c).await,
+        "a session on a replaced SA ran on"
+    );
+    // control: nothing changes, the session stays open past many checks
+    let d = open(&s, "agent4").await;
+    tokio::time::sleep(RECHECK * 15).await;
+    assert!(
+        d.close_reason().is_none(),
+        "an unchanged session was closed"
+    );
+    assert_eq!(s.hub.quic.connected.load(Ordering::Relaxed), 1);
+    // the sweep's registry holds only the live one: closed entries left
+    assert!(
+        until(|| s.listener.live.len() == 1).await,
+        "{}",
+        s.listener.live.len()
+    );
+}
+
+/// Whether the hub closed `conn` as busy.
+async fn closed_as_busy(conn: &quinn::Connection) -> bool {
+    match tokio::time::timeout(std::time::Duration::from_secs(10), conn.closed()).await {
+        Ok(quinn::ConnectionError::ApplicationClosed(c)) => {
+            c.error_code == 4u32.into() && c.reason.as_ref() == b"busy"
+        }
+        _ => false,
+    }
+}
+
+// rivet: verifies REQ-SEC-004
+#[tokio::test]
+async fn a_connection_past_the_cap_is_refused_and_a_closed_one_frees_its_slot() {
+    let s = station_with(2).await;
+    let a = open(&s, "agent1").await;
+    let _b = open(&s, "agent2").await;
+    // a third, even from an enrolled host, is closed before its handshake
+    let c = connect(&s, client_cert(&s.ca, "agent3").await)
+        .await
+        .unwrap();
+    assert!(closed_as_busy(&c).await, "a third connection was served");
+    assert_eq!(s.hub.quic.busy.load(Ordering::Relaxed), 1);
+    assert!(a.close_reason().is_none(), "a live session was closed");
+    // control: one closes, and its slot serves the next
+    a.close(0u32.into(), b"done");
+    assert!(until(|| s.listener.live.len() == 1).await);
+    let _d = open(&s, "agent3").await;
+    assert_eq!(s.hub.quic.busy.load(Ordering::Relaxed), 1);
+    assert_eq!(s.listener.live.len(), 2);
+}
+
 // rivet: verifies REQ-SEC-003
 #[tokio::test]
 async fn the_hub_epoch_never_falls_below_the_clock_after_a_restore() {
@@ -311,4 +432,41 @@ async fn the_hub_epoch_never_falls_below_the_clock_after_a_restore() {
     let b = e.next().await.unwrap();
     assert!(b > a, "the epoch went up");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), b.to_string());
+}
+
+/// This process's resident set, in KiB.
+fn rss_kib() -> i64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+}
+
+/// The memory cost of idle sessions (owner, 2026-12-11: memory conscious).
+/// A measurement, not a gate; clients and hub share this process, so read
+/// the difference between builds. Run by hand:
+/// `WARTE_RSS_N=100 cargo test --test quic_transport -- --ignored rss_with_idle_sessions --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn rss_with_idle_sessions() {
+    let n: usize = std::env::var("WARTE_RSS_N")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let s = station_with(n + 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let before = rss_kib();
+    let mut conns = Vec::new();
+    for i in 0..n {
+        conns.push(open(&s, &format!("idle{i}")).await);
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let after = rss_kib();
+    assert_eq!(s.hub.quic.connected.load(Ordering::Relaxed), n as u64);
+    println!(
+        "rss n={n} before_kib={before} after_kib={after} delta_kib={} per_session_kib={}",
+        after - before,
+        (after - before) / n as i64
+    );
 }

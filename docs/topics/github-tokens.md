@@ -144,7 +144,11 @@ host to `/etc/hosts` on the machine the proxy runs on.
 `warte agent github-token --repo your-org/repo-a` narrows to fewer
 repositories; `--json` prints the expiry and permissions too. The git helper
 answers only for https on github.com. Nothing is written to a file; a repeated
-request within the hour gets the same live token back.
+request within the hour gets the same live token back, once GitHub confirms it
+still accepts it (`GET /rate_limit`, which does not count against the rate
+limit). Any other answer, or none within 5 seconds, mints a new one (since
+v1.6.81). The old token is never handed out again, and the next sweep
+revokes it.
 
 ## What warte keeps
 
@@ -159,6 +163,10 @@ Every minute warte revokes the live tokens of an agent whose row was removed
 (`warte agents rm`), whose repositories were narrowed or cleared, or whose
 actions grant was taken back. A restart forgets live tokens; they expire
 within the hour.
+
+`warte agents repos drop <name>` drops an agent's live tokens at once: none
+is handed out again, the next sweep revokes them on GitHub, and the agent's
+next request gets a new one (since v1.6.81).
 
 ## API
 

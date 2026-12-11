@@ -391,13 +391,23 @@ from `--token`/`WARTE_TOKEN` or `--token-file`/`WARTE_TOKEN_FILE`, and write no
 file.
 
 On the host, `warte agents repos list|show|set|clear|grant|revoke` sets which
-repositories each agent's tokens reach (REQ-GHTOKEN-002). See
+repositories each agent's tokens reach (REQ-GHTOKEN-002); `drop` drops an
+agent's live tokens (REQ-GHTOKEN-012). See
 `warte docs github-tokens`.
 
 `warte agent workflow-change submit --repo owner/name --base <sha> --bundle F`
 submits one signed commit that changes workflow files for the owner's
 approval; `warte agent workflow-change status` lists the agent's own
 (REQ-WFPUSH-001). See `warte docs workflow-changes`.
+
+`warte agent action post | list | withdraw <id> --reason <text>` queues,
+lists and takes back the agent's own steps for the owner (REQ-OWNERACT-001,
+REQ-OWNERACT-019). See `warte docs owner-actions`.
+
+`warte agent decision record --id <id> --question <q> --option <o>...
+--answer <a> --decided-at <rfc3339> --readback-session <s>` records a
+decision the owner answered in chat; it needs `decisions:record`
+(REQ-DECIDE-005). See `warte docs api-reference`.
 
 ## warte push-helper
 

@@ -48,6 +48,10 @@ pub struct Chore {
     pub red: Vec<&'static str>,
     pub stale: bool,
     pub done_when: Option<String>,
+    /// A posted step GitHub's web pages can't do (a push, or nothing names
+    /// the page): it waits for the owner's computer (REQ-OWNERACT-018).
+    #[serde(default)]
+    pub computer: bool,
     /// The key a posted item and a collected one share: `pr:<repo>#<n>`,
     /// `run:<name>:<id>`.
     #[serde(skip)]
@@ -71,6 +75,9 @@ pub struct Ctx {
     /// Red default-branch runs: (repository name without owner, lowercase; run id).
     pub red_runs: BTreeSet<(String, u64)>,
     pub now: i64,
+    /// The GitHub web host links go to: the GHE host, or empty for
+    /// github.com (REQ-OWNERACT-018).
+    pub web_host: String,
 }
 
 fn epoch(t: &str) -> Option<i64> {
@@ -170,7 +177,8 @@ pub fn chore(i: &Item, agent: &str, waits: &BTreeMap<String, usize>, ctx: &Ctx) 
         unblocks: a.unblocks.clone(),
         reversible: a.is_reversible(),
         command: Some(a.command.clone()),
-        url: a.url.clone(),
+        url: a.web_link(&ctx.web_host),
+        computer: a.needs_computer(&ctx.web_host),
         from: agent.to_string(),
         posted_by: a.posted_by.clone(),
         at: i.received_at.clone(),
@@ -266,6 +274,7 @@ pub fn red_main(org: &str, r: &crate::briefing::RedRun, now: i64) -> Chore {
         red: vec![],
         stale: false,
         done_when: None,
+        computer: false,
         key: Some(format!("run:{}:{}", r.repo.to_ascii_lowercase(), r.run)),
         lane: None,
     }
@@ -323,8 +332,80 @@ pub fn red_scheduled(reds: &[&crate::briefing::RedRun], now: i64) -> Option<Chor
         red: vec![],
         stale: false,
         done_when: None,
+        computer: false,
         key: Some("red-scheduled".into()),
         lane: None,
+    })
+}
+
+/// Jobs waiting for a runner past the threshold, folded into one P3 chore
+/// across repositories (REQ-ROUTE-007): repository, workflow, runner
+/// labels and age of each. Each repository's agent has its own in its
+/// inbox. `None` when none.
+pub fn stuck_queue(s: &[crate::routing::stuck::Stuck], hours: u32, now: i64) -> Option<Chore> {
+    let first = s.iter().min_by_key(|x| x.since)?;
+    let rfc = |t: i64| {
+        chrono::DateTime::from_timestamp(t, 0)
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_default()
+    };
+    let at = rfc(first.since);
+    let mut repos: Vec<&str> = s.iter().map(|x| x.repo.as_str()).collect();
+    repos.sort_unstable();
+    repos.dedup();
+    let n = repos.len();
+    let jobs: u32 = s.iter().map(|x| x.jobs).sum();
+    let list = s
+        .iter()
+        .map(|x| {
+            format!(
+                "{} {} of {} on {} waiting for {} ({})",
+                x.jobs,
+                if x.jobs == 1 { "job" } else { "jobs" },
+                x.workflow,
+                x.repo,
+                if x.pool.is_empty() {
+                    "a runner"
+                } else {
+                    x.pool.as_str()
+                },
+                age(&rfc(x.since), now)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Chore {
+        id: None,
+        machine: "any".into(),
+        title: format!(
+            "jobs waiting for a runner over {hours} h on {n} {}",
+            if n == 1 { "repo" } else { "repos" }
+        ),
+        why: list,
+        unblocks: Some(
+            "whatever those runs gate; a runner that never comes shows as a long queue, not a failure, and each repo's agent has its own".into(),
+        ),
+        reversible: true,
+        command: None,
+        url: None,
+        from: "warte".into(),
+        posted_by: None,
+        prio: Prio {
+            rank: 3,
+            reason: format!(
+                "P3: {jobs} {} queued over {hours} h, oldest {}",
+                if jobs == 1 { "job" } else { "jobs" },
+                age(&at, now)
+            ),
+            waiting: 0,
+        },
+        at,
+        red: vec![],
+        stale: false,
+        done_when: None,
+        key: Some("stuck-queue".into()),
+        lane: None,
+        computer: false,
     })
 }
 
@@ -357,6 +438,7 @@ pub fn finding(o: &crate::findings::Open, now: i64) -> Chore {
         red: vec![],
         stale: false,
         done_when: None,
+        computer: false,
         key: None,
         lane: None,
     }
@@ -403,6 +485,7 @@ pub fn pull_requests(prs: &[crate::reviews::Pr], rule: &MergeRule, now: i64) -> 
             red: vec![],
             stale: false,
             done_when: None,
+            computer: false,
             key: Some(key.clone()),
             lane: None,
         };

@@ -153,6 +153,8 @@ struct Server {
     reporter: String,
     /// "triage-runner" with alerts:triage only.
     triager: String,
+    /// "coord" with the agent rights and decisions:record (REQ-DECIDE-005).
+    recorder: String,
 }
 
 async fn serve(auth: Option<AuthConfig>) -> Server {
@@ -240,6 +242,7 @@ async fn serve_with(auth: Option<AuthConfig>, requeue_stopped: bool) -> Server {
         read("a2", &[]),
         read("ops", &["agents:any"]),
     );
+    let recorder = read("coord", &["decisions:record"]);
     let reporter = state
         .tokens
         .issue_token("seam-job", vec!["reports:write:seam-check".into()])
@@ -272,6 +275,7 @@ async fn serve_with(auth: Option<AuthConfig>, requeue_stopped: bool) -> Server {
         arch_reader,
         reporter,
         triager,
+        recorder,
     }
 }
 
@@ -1374,6 +1378,131 @@ async fn only_the_owner_answers_a_decision_from_this_page_and_it_reaches_the_age
     );
 }
 
+async fn post_record(s: &Server, agent: &str, bearer: &str, body: &Value) -> (u16, String) {
+    let r = client()
+        .post(format!("{}/api/agents/{agent}/decisions/recorded", s.base))
+        .bearer_auth(bearer)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    (r.status().as_u16(), r.text().await.unwrap())
+}
+
+// rivet: verifies REQ-DECIDE-005
+#[tokio::test]
+async fn a_decision_answered_in_chat_is_recorded_and_shown_as_such_and_answers_nothing() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let a1 = register(&s, "a1", &s.reader).await;
+    register(&s, "coord", &s.recorder).await;
+    // an open decision of a1, which a record must not answer
+    let notice = json!({"schema_version": 2, "id": "n1", "kind": "needs-decision", "revision": 1,
+        "created_at": "2026-11-22T01:00:00Z", "agent": "a1", "title": "Pick the transport",
+        "repo": "pulseengine/relay", "status": "open", "recommended": "quic",
+        "options": [{"id": "quic", "label": "QUIC", "description": "", "pros": [], "cons": []}]});
+    let r = client()
+        .post(format!("{}/api/agents/{a1}/data", s.base))
+        .bearer_auth(&s.reader)
+        .json(&json!({"data_type": "notice.v1", "content": notice.to_string()}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let at = (chrono::Utc::now() - chrono::Duration::hours(2))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let good = json!({"schema_version": 1, "id": "chat-2026-12-11-1",
+        "question": "Split v1.6.81 <smaller>?",
+        "options": ["Keep it whole", "Move the board to v1.6.82"],
+        "answer": "Move the board and local times to v1.6.82",
+        "decided_at": at, "via": "chat (coordinator)",
+        "readback_session": "coordinator-readback-1"});
+    // the generic data route takes neither a record nor an owner-action
+    // resolution; both have their own routes
+    let mut other = good.clone();
+    other["question"] = json!("written through the data route");
+    for (kind, content) in [
+        ("decision-recorded.v1", other.to_string()),
+        (
+            "owner-action-done.v1",
+            json!({"schema_version": 1, "id": "x", "resolved_by": "owner", "at": at}).to_string(),
+        ),
+    ] {
+        let r = client()
+            .post(format!("{}/api/agents/{a1}/data", s.base))
+            .bearer_auth(&s.reader)
+            .json(&json!({"data_type": kind, "content": content}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{kind}");
+    }
+    // planted: without the right, a recorder named in the body, a future
+    // time, a time older than 14 days, another via, a missing answer
+    assert_eq!(post_record(&s, "a1", &s.reader, &good).await.0, 403);
+    let mut named = good.clone();
+    named["recorded_by"] = json!("owner");
+    assert_eq!(post_record(&s, "coord", &s.recorder, &named).await.0, 422);
+    let mut future = good.clone();
+    future["decided_at"] = json!((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
+    let (c, why) = post_record(&s, "coord", &s.recorder, &future).await;
+    assert_eq!((c, why.as_str()), (422, "decided_at: in the future"));
+    let mut old = good.clone();
+    old["decided_at"] = json!((chrono::Utc::now() - chrono::Duration::days(15)).to_rfc3339());
+    assert_eq!(post_record(&s, "coord", &s.recorder, &old).await.0, 422);
+    let mut via = good.clone();
+    via["via"] = json!("warte");
+    assert_eq!(post_record(&s, "coord", &s.recorder, &via).await.0, 422);
+    let mut blank = good.clone();
+    blank["answer"] = json!(" ");
+    assert_eq!(post_record(&s, "coord", &s.recorder, &blank).await.0, 422);
+    // the token's agent only
+    assert_eq!(post_record(&s, "a1", &s.recorder, &good).await.0, 403);
+    // recorded once; the same id again is a duplicate
+    let (c, body) = post_record(&s, "coord", &s.recorder, &good).await;
+    assert_eq!(c, 201, "{body}");
+    let (c, body) = post_record(&s, "coord", &s.recorder, &good).await;
+    assert_eq!(c, 200, "{body}");
+    assert!(body.contains("duplicate"), "{body}");
+
+    let owner = sign_in(&s, &i, "u1", "r1").await;
+    let page = decisions_page(&s, &owner).await;
+    assert!(!page.contains("written through the data route"), "{page}");
+    let (open, answered) = page
+        .split_once("Answered in the last 14 days")
+        .unwrap_or_else(|| panic!("no Answered list: {page}"));
+    // n1 is still open: a record answers nothing
+    assert!(open.contains("Pick the transport"), "{open}");
+    assert!(!answered.contains("Pick the transport"), "{answered}");
+    assert_eq!(
+        answered.matches(r#"<tr class="recorded">"#).count(),
+        1,
+        "{answered}"
+    );
+    assert!(
+        answered.contains("Split v1.6.81 &lt;smaller&gt;?"),
+        "{answered}"
+    );
+    assert!(answered.contains("Move the board and local times to v1.6.82"));
+    assert!(answered.contains("offered: Keep it whole · Move the board to v1.6.82"));
+    assert!(
+        answered.contains(r#"<span class="mark recorded">answered in chat (coordinator), recorded by coord</span>"#),
+        "{answered}"
+    );
+    assert!(answered.contains("2 h ago"), "{answered}");
+    // and in My actions' Decisions tab
+    let mine = client()
+        .get(format!("{}/api/dashboard/owner-actions-partial", s.base))
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(mine.contains("recorded by coord"), "{mine}");
+}
+
 async fn post_queue(
     s: &Server,
     path: &str,
@@ -2409,4 +2538,208 @@ async fn v3_posts_may_hold_100_open_items_and_v1_v2_posts_20() {
         "{v}"
     );
     assert_eq!(list_owner_actions(&s, "a1", &s.reader).await.len(), 100);
+}
+
+async fn post_withdraw(s: &Server, agent: &str, bearer: &str, body: &Value) -> (u16, Value) {
+    let r = client()
+        .post(format!(
+            "{}/api/agents/{agent}/owner-actions/withdraw",
+            s.base
+        ))
+        .bearer_auth(bearer)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let code = r.status().as_u16();
+    let t = r.text().await.unwrap();
+    (code, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+}
+
+// rivet: verifies REQ-OWNERACT-019
+#[tokio::test]
+async fn the_poster_withdraws_its_own_item_and_it_leaves_the_owners_page_at_once() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    register(&s, "a2", &s.reader2).await;
+    let action = |n: u32| {
+        json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+            "machine": "build-host", "command": format!("gh pr merge {n} --squash"),
+            "why": "every check passed", "done_when": format!("pr-merged:example-org/tool#{n}")})
+    };
+    let (_, v) = post_owner_action(&s, "a1", &s.reader, &action(12)).await;
+    let mine = v["id"].as_str().unwrap().to_string();
+    let (_, v) = post_owner_action(&s, "a2", &s.reader2, &action(13)).await;
+    let theirs = v["id"].as_str().unwrap().to_string();
+    let owner = sign_in(&s, &i, "u1", "w1").await;
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(page.contains("gh pr merge 12 --squash"), "{page}");
+
+    // another agent's item, through its own path or through the other's
+    let body = |id: &str, r: &str| json!({"id": id, "reason": r});
+    assert_eq!(
+        post_withdraw(&s, "a1", &s.reader, &body(&theirs, "x"))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        post_withdraw(&s, "a2", &s.reader, &body(&theirs, "x"))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        post_withdraw(&s, "a1", &s.reader, &body("nope", "x"))
+            .await
+            .0,
+        404
+    );
+    // the reason: required, one line, bounded; no other field
+    for bad in [
+        json!({"id": mine}),
+        body(&mine, ""),
+        body(&mine, "a\nb"),
+        body(&mine, &"x".repeat(201)),
+        json!({"id": mine, "reason": "x", "by": "owner"}),
+    ] {
+        assert_eq!(
+            post_withdraw(&s, "a1", &s.reader, &bad).await.0,
+            422,
+            "{bad}"
+        );
+    }
+    let r = client()
+        .post(format!("{}/api/agents/a1/owner-actions/withdraw", s.base))
+        .json(&body(&mine, "x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    // nothing of that changed anything
+    assert!(owner_actions_page(&s, &owner)
+        .await
+        .contains("gh pr merge 12 --squash"));
+
+    let (code, v) = post_withdraw(
+        &s,
+        "a1",
+        &s.reader,
+        &body(&mine, "merged it <b>another</b> way"),
+    )
+    .await;
+    assert_eq!(
+        (code, v["status"].as_str()),
+        (200, Some("withdrawn")),
+        "{v}"
+    );
+    // gone from the owner's page and API at once; the other agent's stays
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(!page.contains("gh pr merge 12 --squash"), "{page}");
+    assert!(page.contains("gh pr merge 13 --squash"), "{page}");
+    let open: Value = client()
+        .get(format!("{}/api/owner-actions", s.base))
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ids: Vec<&str> = open["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec![theirs.as_str()]);
+    // Recently closed names it with the reason, escaped, and no Reopen on it
+    let line = page
+        .split(&format!(r#"data-id="{mine}""#))
+        .nth(1)
+        .unwrap()
+        .split("</li>")
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        line.contains("its agent withdrew it: merged it &lt;b&gt;another&lt;/b&gt; way"),
+        "{line}"
+    );
+    assert!(!line.contains("data-reopen"), "{line}");
+    // the poster's list: resolved, withdrawn, with the reason
+    let list = list_owner_actions(&s, "a1", &s.reader).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["resolved"]["resolved_by"], "withdrawn");
+    assert_eq!(
+        list[0]["resolved"]["reason"],
+        "merged it <b>another</b> way"
+    );
+    // again: its current state, nothing changes
+    let (code, v) = post_withdraw(&s, "a1", &s.reader, &body(&mine, "second")).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        (
+            v["status"].as_str(),
+            v["resolved_by"].as_str(),
+            v["reason"].as_str()
+        ),
+        (
+            Some("resolved"),
+            Some("withdrawn"),
+            Some("merged it <b>another</b> way")
+        )
+    );
+    assert_eq!(
+        list_owner_actions(&s, "a1", &s.reader).await[0]["resolved"]["reason"],
+        "merged it <b>another</b> way"
+    );
+}
+
+fn page_rev(page: &str) -> String {
+    page.split(r#"id="owner-actions" data-rev=""#)
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or_else(|| panic!("no data-rev: {page}"))
+        .to_string()
+}
+
+// rivet: verifies REQ-OWNERACT-020
+#[tokio::test]
+async fn my_actions_carries_a_revision_that_changes_only_with_what_it_lists() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    let owner = sign_in(&s, &i, "u1", "v1").await;
+    let r0 = page_rev(&owner_actions_page(&s, &owner).await);
+    assert_eq!(r0.len(), 16);
+    // nothing changed: the same revision
+    assert_eq!(page_rev(&owner_actions_page(&s, &owner).await), r0);
+    let action = json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+        "machine": "build-host", "command": "gh pr merge 12 --squash",
+        "why": "every check passed", "done_when": "pr-merged:example-org/tool#12"});
+    let (_, v) = post_owner_action(&s, "a1", &s.reader, &action).await;
+    let id = v["id"].as_str().unwrap().to_string();
+    // a new item: a new revision, and it holds while nothing else changes
+    let r1 = page_rev(&owner_actions_page(&s, &owner).await);
+    assert_ne!(r1, r0);
+    assert_eq!(page_rev(&owner_actions_page(&s, &owner).await), r1);
+    // the same post again is a duplicate and changes nothing
+    post_owner_action(&s, "a1", &s.reader, &action).await;
+    assert_eq!(page_rev(&owner_actions_page(&s, &owner).await), r1);
+    // the item leaves: another revision
+    let (code, _) = post_withdraw(
+        &s,
+        "a1",
+        &s.reader,
+        &json!({"id": id, "reason": "plan changed"}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let r2 = page_rev(&owner_actions_page(&s, &owner).await);
+    assert!(r2 != r1 && r2 != r0, "{r0} {r1} {r2}");
+    // the page polls itself only with a revision, and keeps the phone filter
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(page.contains("root.dataset.rev") && page.contains("warte.myactions.phone"));
 }

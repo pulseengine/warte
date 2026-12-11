@@ -22,6 +22,10 @@ pub fn build_routes() -> Router<AppState> {
         .route("/agents/{id}/inbox", post(api_agent_inbox))
         .route("/agents/{id}/inbox/ack", post(api_agent_inbox_ack))
         .route("/agents/{id}/owner-actions", post(api_agent_owner_action))
+        .route(
+            "/agents/{id}/decisions/recorded",
+            post(api_agent_decision_recorded),
+        )
         .route("/agents/{id}/rerun", post(api_agent_rerun))
         .route(
             "/agents/{id}/workflow-changes",
@@ -62,6 +66,10 @@ pub fn build_routes() -> Router<AppState> {
         .route(
             "/agents/{id}/owner-actions/list",
             post(api_agent_owner_actions),
+        )
+        .route(
+            "/agents/{id}/owner-actions/withdraw",
+            post(api_agent_owner_action_withdraw),
         )
         // a repository's session and its adversarial findings (REQ-LANE-004)
         .route(
@@ -1622,6 +1630,14 @@ struct CaptureDataRequest {
     content: String,
 }
 
+/// The agent_data kinds `POST /api/agents/{id}/data` refuses: a chat
+/// decision record (`decisions:record`, REQ-DECIDE-005) and an owner-action
+/// resolution (the owner's Done, warte's own check, or the withdraw route).
+pub const RESERVED_KINDS: [&str; 2] = [
+    crate::decisions::recorded::KIND,
+    crate::owneractions::DONE_KIND,
+];
+
 async fn capture_data(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
@@ -1642,6 +1658,13 @@ async fn capture_data(
                 Json(serde_json::json!({ "error": "internal error" })),
             )
         }
+    }
+    // kinds with their own routes, each behind its own right or the owner
+    if RESERVED_KINDS.contains(&req.data_type.as_str()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "data_type: written only by its own route" })),
+        );
     }
     let id = uuid::Uuid::now_v7().to_string();
     let now = Utc::now();
@@ -2289,6 +2312,39 @@ async fn decision_rows(
     (rows, answers)
 }
 
+/// The decisions answered in the Answered window: those answered in warte
+/// and those answered in chat and recorded afterwards (REQ-DECIDE-005),
+/// newest first.
+async fn answered_all(
+    state: &AppState,
+    rows: &[(String, serde_json::Value)],
+    answers: &[serde_json::Value],
+    now: i64,
+) -> Vec<crate::decisions::Answered> {
+    let mut out = crate::decisions::answered_recent(rows, answers, now);
+    let recorded: Vec<(String, serde_json::Value)> = sqlx::query_as::<_, (String, String)>(
+        "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at ASC LIMIT 5000",
+    )
+    .bind(crate::decisions::recorded::KIND)
+    .fetch_all(state.db.pool())
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
+    .collect();
+    let names = agent_names(state).await;
+    out.extend(crate::decisions::recorded::answered(&recorded, &names, now));
+    let at = |a: &crate::decisions::Answered| {
+        a.answer["answered_at"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp())
+            .unwrap_or(0)
+    };
+    out.sort_by_key(|a| std::cmp::Reverse(at(a)));
+    out
+}
+
 fn always_open(state: &AppState) -> Vec<String> {
     state
         .config
@@ -2314,7 +2370,7 @@ pub async fn decisions_partial(
     let (rows, answers) = decision_rows(&state).await;
     let ds = crate::decisions::open(&rows, &answers, &always_open(&state));
     let now = crate::hub::now();
-    let recent = crate::decisions::answered_recent(&rows, &answers, now);
+    let recent = answered_all(&state, &rows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&rows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
     let csrf = state.tokens.csrf_token(&session);
@@ -2528,6 +2584,104 @@ async fn api_agent_owner_action(
         .into_response()
 }
 
+/// The posting agent withdraws its own item, with a reason
+/// (REQ-OWNERACT-019): body `{"id", "reason"}`. 200 `{"id", "status":
+/// "withdrawn"}`; an item resolved already answers its current resolution
+/// and changes nothing; 403 another agent's, 404 unknown, 422 bad reason.
+async fn api_agent_owner_action_withdraw(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::owneractions as oa;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        id: String,
+        reason: String,
+    }
+    let Ok(b) = serde_json::from_slice::<Body>(&body) else {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, "not {\"id\", \"reason\"}");
+    };
+    let (_, mine) = inbox_scope(&state, &name).await;
+    let f = oa::resolve::folded(&state).await;
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    match oa::withdraw(&f, &mine, &b.id, &b.reason, &now) {
+        Err((code, why)) => plain(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY),
+            &why,
+        ),
+        Ok(oa::Withdrawal::Already(i)) => {
+            let d = i.resolved.as_ref();
+            Json(serde_json::json!({
+                "id": i.id,
+                "status": "resolved",
+                "resolved_by": d.map(|d| d.resolved_by),
+                "reason": d.and_then(|d| d.reason.clone()),
+            }))
+            .into_response()
+        }
+        Ok(oa::Withdrawal::Store(row, done)) => {
+            let content = serde_json::to_value(&done).unwrap_or(serde_json::Value::Null);
+            if !oa::resolve::put(&state, &row, oa::DONE_KIND, &content).await {
+                return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+            }
+            tracing::info!(agent = %name, id = %done.id, "owner action withdrawn");
+            Json(serde_json::json!({"id": done.id, "status": "withdrawn"})).into_response()
+        }
+    }
+}
+
+/// An agent records a decision the owner answered in chat (REQ-DECIDE-005):
+/// needs `decisions:record`, bound to the token's agent, which is the
+/// recorder; the body cannot name one. A record with an id this agent used
+/// before is stored once. It opens, answers and changes no decision.
+async fn api_agent_decision_recorded(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::decisions::recorded::{Record, KIND};
+    let Ok(r) = serde_json::from_slice::<Record>(&body) else {
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not a decision record (schema_version 1, no unknown fields)",
+        );
+    };
+    if let Err(e) = r.check(crate::hub::now()) {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
+    }
+    let (_, mine) = inbox_scope(&state, &name).await;
+    let Some(agent_row) = mine.iter().next().cloned() else {
+        return plain(StatusCode::CONFLICT, "register the agent first");
+    };
+    let before: Vec<(String,)> =
+        sqlx::query_as("SELECT content FROM agent_data WHERE data_type = ? AND agent_id = ?")
+            .bind(KIND)
+            .bind(&agent_row)
+            .fetch_all(state.db.pool())
+            .await
+            .unwrap_or_default();
+    let used = before.iter().any(|(c,)| {
+        serde_json::from_str::<serde_json::Value>(c)
+            .ok()
+            .is_some_and(|v| v["id"] == serde_json::json!(r.id))
+    });
+    if used {
+        return Json(serde_json::json!({"id": r.id, "status": "duplicate"})).into_response();
+    }
+    let content = serde_json::to_value(&r).unwrap_or(serde_json::Value::Null);
+    if !crate::owneractions::resolve::put(&state, &agent_row, KIND, &content).await {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+    }
+    tracing::info!(agent = %name, id = %r.id, "decision recorded");
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({"id": r.id, "status": "recorded"})),
+    )
+        .into_response()
+}
+
 /// A session asks warte to re-run a failed or cancelled run
 /// (REQ-GHTOKEN-009): bound to the token's agent by the middleware; the
 /// broker checks the grant, the cap and GitHub's answer. Each re-run is a
@@ -2660,7 +2814,7 @@ pub async fn owner_actions_partial(
     let mut ds = crate::decisions::open(&drows, &answers, &always_open(&state));
     ds.sort_by_key(|d| crate::decisions::prio(d).0);
     let now = crate::hub::now();
-    let recent = crate::decisions::answered_recent(&drows, &answers, now);
+    let recent = answered_all(&state, &drows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&drows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
     let decisions = crate::decisions::view(&crate::decisions::Board {
@@ -2671,13 +2825,30 @@ pub async fn owner_actions_partial(
         csrf: &csrf,
         now_s: now,
     });
+    // REQ-OWNERACT-020: what the page lists, for its poll; no ages in it
+    let mut keys: Vec<String> = ds.iter().map(|d| format!("d:{}", d.notice)).collect();
+    keys.extend(
+        recent
+            .iter()
+            .map(|a| format!("a:{}:{}", a.notice["id"], a.answer)),
+    );
+    keys.extend(
+        closed
+            .iter()
+            .map(|c| format!("x:{}:{}", c.notice["id"], c.at)),
+    );
+    keys.extend(chores.iter().map(oa::chore_key));
+    keys.extend(f.open.iter().map(|i| format!("o:{}:{}", i.id, i.state)));
+    keys.extend(f.resolved.iter().map(|i| format!("r:{}", i.id)));
+    keys.extend(f.refused.iter().map(|(r, n)| format!("f:{r}:{n}")));
+    let rev = oa::revision(keys.iter().map(String::as_str));
     let owner = who.role == crate::login::Role::Owner;
     let blocked = oa::blocked_view(&f, &names);
     let closed = oa::closed_view(&f, &names, now, owner);
-    axum::response::Html(oa::ranked_view(
+    let html = oa::ranked_view(
         &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
-    ))
-    .into_response()
+    );
+    axum::response::Html(oa::with_rev(&html, &rev)).into_response()
 }
 
 /// Every chore on the owner, ranked (REQ-OWNERACT-005): the open posted
@@ -2703,6 +2874,7 @@ async fn ranked_chores(
             .map(|r| (r.repo.to_ascii_lowercase(), r.run))
             .collect(),
         now,
+        web_host: owner_ghe(state).unwrap_or_default(),
     };
     // REQ-OWNERACT-014: a red run on the default branch gates merges (P1);
     // red scheduled runs fold into one P3 line
@@ -2712,6 +2884,13 @@ async fn ranked_chores(
         .map(|r| oa::priority::red_main(&org, r, now))
         .collect();
     collected.extend(oa::priority::red_scheduled(&sched, now));
+    // REQ-ROUTE-007: jobs waiting for a runner too long, one P3 line
+    let hours = state.config.routing.as_ref().map_or(3, |r| r.stuck_queue_h);
+    collected.extend(oa::priority::stuck_queue(
+        &stuck_jobs(state, now),
+        hours,
+        now,
+    ));
     collected.extend(
         crate::findings::Store::new(state.db.pool().clone())
             .open()
@@ -3550,12 +3729,31 @@ async fn api_agent_inbox(
     if kinds.iter().any(|k| k == "flake-report.v1") {
         items.extend(crate::routing::flaky::inbox(&st.flake, &owners, &mine, now));
     }
+    // REQ-ROUTE-007: jobs of its repositories waiting for a runner too long
+    if kinds.iter().any(|k| k == crate::routing::stuck::KIND) {
+        let s = stuck_jobs(&state, now);
+        let org = crate::routing::run::org_of(&state);
+        items.extend(crate::routing::stuck::inbox(&s, &org, &owners, &mine, now));
+    }
     (
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({"items": items, "unsupported": unsupported, "routing": true})),
     )
         .into_response()
+}
+
+/// The queue scan's jobs past `[routing] stuck_queue_h` (default 3 h),
+/// oldest first (REQ-ROUTE-007).
+fn stuck_jobs(state: &AppState, now: i64) -> Vec<crate::routing::stuck::Stuck> {
+    let hours = state.config.routing.as_ref().map_or(3, |r| r.stuck_queue_h);
+    state
+        .hub
+        .as_ref()
+        .and_then(|h| h.snapshot())
+        .and_then(|(s, _)| s.queue)
+        .map(|q| crate::routing::stuck::stuck(&q, now, hours))
+        .unwrap_or_default()
 }
 
 #[derive(Deserialize)]

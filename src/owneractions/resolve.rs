@@ -466,7 +466,21 @@ pub async fn evaluate(
     fresh: impl Fn(&Item) -> bool,
 ) -> Outcome {
     let mut out = Outcome::default();
-    let mut done: BTreeSet<String> = resolved.iter().map(|i| i.id.clone()).collect();
+    // a withdrawn item never counts as done: what waits on it stays blocked
+    // and says why (REQ-OWNERACT-019)
+    let withdrawn: BTreeMap<String, String> = resolved
+        .iter()
+        .filter_map(|i| {
+            let d = i.resolved.as_ref()?;
+            (d.resolved_by == ResolvedBy::Withdrawn)
+                .then(|| (i.id.clone(), d.reason.clone().unwrap_or_default()))
+        })
+        .collect();
+    let mut done: BTreeSet<String> = resolved
+        .iter()
+        .filter(|i| !withdrawn.contains_key(&i.id))
+        .map(|i| i.id.clone())
+        .collect();
     // 1. done_when
     for i in open {
         p.charge_to(&i.agent_row);
@@ -497,8 +511,13 @@ pub async fn evaluate(
         item_state(p, i, &done, &pushes, fresh_i).await;
     }
     for i in still {
-        let st = item_state(p, i, &done, &pushes, false).await;
-        out.states.insert(i.id.clone(), st);
+        let (st, mut waiting) = item_state(p, i, &done, &pushes, false).await;
+        if let Some(w) = &waiting {
+            if let Some(r) = w.strip_prefix("item:").and_then(|id| withdrawn.get(id)) {
+                waiting = Some(format!("{w}, which its agent withdrew: {r}"));
+            }
+        }
+        out.states.insert(i.id.clone(), (st, waiting));
     }
     out
 }
@@ -626,6 +645,7 @@ fn done_row(id: &str) -> Value {
         id: id.to_string(),
         resolved_by: ResolvedBy::Warte,
         at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        reason: None,
     })
     .unwrap_or(Value::Null)
 }

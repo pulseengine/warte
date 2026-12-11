@@ -397,6 +397,9 @@ pub enum ReposCommands {
     },
     /// Remove an agent's repositories; its live tokens are revoked within a minute
     Clear { name: String },
+    /// Drop an agent's live tokens: none is handed out again, they are
+    /// revoked within a minute, and the next request gets a new one
+    Drop { name: String },
     /// Grant a per-agent permission: actions:write, or read-only
     /// (contents:read only; excludes actions:write). workflows:write is
     /// withdrawn and refused
@@ -501,6 +504,11 @@ pub enum AgentClientCommands {
         #[command(flatten)]
         conn: AgentConn,
     },
+    /// Decisions the owner answered outside warte (REQ-DECIDE-005)
+    Decision {
+        #[command(subcommand)]
+        action: DecisionCommands,
+    },
     /// Adversarial findings of this agent's repositories (REQ-LANE-004):
     /// list them (confidential ones included), accept one, or mark one fixed
     /// with the evidence warte checks on GitHub. Needs lanes:findings
@@ -517,6 +525,37 @@ pub enum AgentClientCommands {
         action: String,
         /// The PR number (fix-pr), the issue number (filed) or reason code (not-ours: infra, upstream, other-repo, flaky, config)
         arg: Option<String>,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+}
+
+/// `warte agent decision`.
+#[derive(Subcommand)]
+pub enum DecisionCommands {
+    /// Record an answer the owner gave in chat and confirmed in a readback,
+    /// so it shows under Answered marked as such. It answers no decision in
+    /// warte. Needs decisions:record. Exit 0 recorded or already recorded,
+    /// 1 refused, 2 warte unreachable
+    Record {
+        /// Your own id for this record; the same id again is stored once
+        #[arg(long)]
+        id: String,
+        /// The question the owner answered
+        #[arg(long)]
+        question: String,
+        /// An option the owner was offered (repeatable)
+        #[arg(long = "option", value_name = "OPTION")]
+        options: Vec<String>,
+        /// The owner's answer, in the owner's words
+        #[arg(long)]
+        answer: String,
+        /// When the owner answered (RFC 3339), at most 14 days ago
+        #[arg(long)]
+        decided_at: String,
+        /// The session that read the answer back to the owner
+        #[arg(long)]
+        readback_session: String,
         #[command(flatten)]
         conn: AgentConn,
     },
@@ -627,6 +666,19 @@ pub enum OwnerActionCommands {
         /// text or json
         #[arg(long, default_value = "text", value_parser = ["text", "json"])]
         format: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// Take back one of this agent's own items that no longer applies: it
+    /// leaves the owner's page at once. Exit 0 (also when it was resolved
+    /// already; its state is printed), 1 when warte refuses, 2 when warte
+    /// cannot be reached
+    Withdraw {
+        /// The item's id, from `post` or `list`
+        id: String,
+        /// Why it no longer applies, one line, at most 200 characters
+        #[arg(long)]
+        reason: String,
         #[command(flatten)]
         conn: AgentConn,
     },

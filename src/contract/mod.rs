@@ -247,6 +247,22 @@ pub fn current_contract() -> AgentContract {
                 auth_required: true,
                 required_right: right_for("/api/agents/{id}/owner-actions"),
             },
+            ContractOperation {
+                name: "withdraw_owner_action".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{ id, reason } (reason one line, at most 200 characters): the poster takes back its own item (REQ-OWNERACT-019); agents:data is also accepted".to_string(),
+                response_type: "{ id, status: withdrawn }, or { id, status: resolved, resolved_by, reason } when it was resolved already; 403 another agent's item; 404 unknown; 422 bad reason".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/owner-actions/withdraw"),
+            },
+            ContractOperation {
+                name: "record_decision".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "decision-recorded.v1 { schema_version, id, question, options, answer, decided_at, via: \"chat (coordinator)\", readback_session }: an answer the owner gave in chat; it answers no decision (REQ-DECIDE-005)".to_string(),
+                response_type: "{ id, status: recorded|duplicate }; 422 refused with the reason".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/decisions/recorded"),
+            },
         ],
         data_types: vec![
             ContractDataType {
@@ -296,7 +312,7 @@ mod tests {
     fn test_agent_contract() {
         let contract = current_contract();
         assert_eq!(contract.version, "0.1.0");
-        assert_eq!(contract.operations.len(), 19);
+        assert_eq!(contract.operations.len(), 21);
         assert_eq!(contract.data_types.len(), 3);
 
         // Every operation requires auth; every mutating route's right is listed.

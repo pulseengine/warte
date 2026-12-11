@@ -65,6 +65,25 @@ pub async fn run(cmd: OwnerActionCommands) -> i32 {
             post_one(conn, &a).await
         }
         OwnerActionCommands::List { format, conn } => list(conn, &format).await,
+        OwnerActionCommands::Withdraw { id, reason, conn } => {
+            let body = serde_json::json!({"id": id, "reason": reason});
+            match post(conn, "owner-actions/withdraw", body).await {
+                Ok(v) => {
+                    let by = v["resolved_by"].as_str().map(|b| format!(" by {b}"));
+                    println!(
+                        "{} {}{}",
+                        v["id"].as_str().unwrap_or(""),
+                        v["status"].as_str().unwrap_or(""),
+                        by.unwrap_or_default()
+                    );
+                    0
+                }
+                Err((code, why)) => {
+                    eprintln!("warte agent action withdraw: {why}");
+                    code
+                }
+            }
+        }
     }
 }
 
@@ -103,6 +122,11 @@ pub fn text(items: &[Value]) -> String {
     let mut out = String::new();
     for i in items {
         let state = match i["resolved"]["resolved_by"].as_str() {
+            Some("withdrawn") => format!(
+                "withdrawn at {}: {}",
+                i["resolved"]["at"].as_str().unwrap_or(""),
+                i["resolved"]["reason"].as_str().unwrap_or("")
+            ),
             Some(by) => format!(
                 "done by {by} at {}",
                 i["resolved"]["at"].as_str().unwrap_or("")

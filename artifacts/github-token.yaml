@@ -409,3 +409,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T10:00:00Z
+
+  - id: REQ-GHTOKEN-012
+    type: requirement
+    title: "A cached token GitHub no longer accepts is never handed out, and the operator drops an agent's tokens on demand"
+    status: verified
+    release: v1.6.81
+    description: "warte#281. Before handing out a cached token again, warte SHALL ask GitHub with that token (`GET /rate_limit`, free against the rate limit) and reuse it only on a 200. Any other answer (401, 403 or else) or none within 5 s SHALL never hand it out again and mint a new one, the next sweep SHALL revoke it on GitHub, and the audit SHALL record the drop without the token. `warte agents repos drop <name>` (host CLI, operator only) SHALL record a drop time (migration 024, unix milliseconds); no token issued at or before it SHALL be handed out again, and the minute sweep SHALL revoke those on GitHub. Other agents' tokens and the agent's tokens minted after the drop SHALL be untouched."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T19:00:00Z
+
+  - id: TEST-GHTOKEN-009
+    type: verification
+    title: A refused, silent or dropped cached token is never served again
+    status: verified
+    release: v1.6.81
+    description: "tests/github_token.rs, against a mock GitHub. A token whose recheck failed (401, or no answer) is revoked by the next sweep, once, and no other is. a_token_github_no_longer_accepts_is_never_handed_out_again: (a) /rate_limit answers 401 for the cached token; three later requests never return it, GitHub minted exactly one new token, the first /rate_limit call carried the old token, and the audit names the drop but not the token. (d) 403 also mints new. Control: a 200 reuses after one check. no_answer_from_github_mints_a_new_token_rather_than_reuse: (c) /rate_limit hangs past 5 s; a new token is minted. the_operator_drops_an_agents_tokens_and_none_comes_back: (b) after drop_tokens, three requests never return the old token, the sweep revokes only the old token, the other agent keeps its token, the token minted after the drop survives a second sweep, and an agent without repositories has nothing to drop. Mutations: an always-accepting recheck fails (a) and (c), and removing the drop filter fails (b)."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-012
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T19:00:00Z
