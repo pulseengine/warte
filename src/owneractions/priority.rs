@@ -271,6 +271,63 @@ pub fn red_main(org: &str, r: &crate::briefing::RedRun, now: i64) -> Chore {
     }
 }
 
+/// Red scheduled runs folded into one P3 chore (REQ-OWNERACT-014): a red
+/// scheduled run blocks no merge, and routing already sends each to its
+/// repository's agent and, unclaimed, to the coordinator. `None` when none.
+pub fn red_scheduled(reds: &[&crate::briefing::RedRun], now: i64) -> Option<Chore> {
+    let first = reds.iter().min_by_key(|r| r.at)?;
+    let at = chrono::DateTime::from_timestamp(first.at, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default();
+    let mut repos: Vec<&str> = reds.iter().map(|r| r.repo.as_str()).collect();
+    repos.sort_unstable();
+    repos.dedup();
+    let n = repos.len();
+    let list = reds
+        .iter()
+        .map(|r| {
+            let t = chrono::DateTime::from_timestamp(r.at, 0)
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_default();
+            format!("{} on {} ({})", r.workflow, r.repo, age(&t, now))
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Chore {
+        id: None,
+        machine: "any".into(),
+        title: format!(
+            "scheduled runs red on {n} {}",
+            if n == 1 { "repo" } else { "repos" }
+        ),
+        why: list,
+        unblocks: Some(
+            "nothing waits on these; each repo's agent has them, and the coordinator gets the ones nobody claims".into(),
+        ),
+        reversible: true,
+        command: None,
+        url: None,
+        from: "warte".into(),
+        posted_by: None,
+        prio: Prio {
+            rank: 3,
+            reason: format!(
+                "P3: {} scheduled {} red, oldest {}",
+                reds.len(),
+                if reds.len() == 1 { "run" } else { "runs" },
+                age(&at, now)
+            ),
+            waiting: 0,
+        },
+        at,
+        red: vec![],
+        stale: false,
+        done_when: None,
+        key: Some("red-scheduled".into()),
+        lane: None,
+    })
+}
+
 /// A critical security finding as a chore (P1), grouped under its host.
 pub fn finding(o: &crate::findings::Open, now: i64) -> Chore {
     let f = &o.finding;

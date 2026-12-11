@@ -4,6 +4,10 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- My actions no longer freezes on the first Done or answer: v1.6.79's tab counter rewrote its counts on every change it observed, and each rewrite was a change; it now writes only what differs (REQ-OWNERACT-017).
+- A red scheduled run no longer sits at P1: red scheduled runs fold into one P3 line, "scheduled runs red on N repos", since each already goes to its repository's agent; a red run on the default branch stays P1 (REQ-OWNERACT-014).
+- Decisions are answered in one place, the Decisions tab of My actions; the separate Decisions page is gone from the menu. Re-runs by agents moved from My actions to Health, signed-in only (REQ-OWNERACT-015).
+- Done waits 10 s with an Undo, and a Recently closed tab lists the last 7 days, where the owner reopens an item they closed by mistake; the copy is a new item, since a done item stays done (REQ-OWNERACT-016).
 - The GitHub ETag cache holds at most 32 MiB of response bytes per client, dropping the oldest scans' answers first; `/api/health` reports `github_cache_bytes` and `github_cache_evictions` (REQ-GHSRC-006). The cache was already bounded by two scans; the cap also bounds it in bytes, so its share of memory no longer grows with the size of the org.
 
 ## v1.6.79 — 2026-12-11

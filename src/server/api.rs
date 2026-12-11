@@ -195,6 +195,10 @@ pub fn build_routes() -> Router<AppState> {
             axum::routing::post(api_owner_action_done),
         )
         .route(
+            "/owner-actions/reopen",
+            axum::routing::post(api_owner_action_reopen),
+        )
+        .route(
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
         )
@@ -2667,11 +2671,11 @@ pub async fn owner_actions_partial(
         csrf: &csrf,
         now_s: now,
     });
-    let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
     let owner = who.role == crate::login::Role::Owner;
     let blocked = oa::blocked_view(&f, &names);
+    let closed = oa::closed_view(&f, &names, now, owner);
     axum::response::Html(oa::ranked_view(
-        &decisions, &chores, &blocked, &f.refused, &reruns, &csrf, owner,
+        &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
     ))
     .into_response()
 }
@@ -2700,10 +2704,14 @@ async fn ranked_chores(
             .collect(),
         now,
     };
-    let mut collected: Vec<oa::priority::Chore> = red
+    // REQ-OWNERACT-014: a red run on the default branch gates merges (P1);
+    // red scheduled runs fold into one P3 line
+    let (sched, gating): (Vec<_>, Vec<_>) = red.iter().partition(|r| r.kind == "schedule");
+    let mut collected: Vec<oa::priority::Chore> = gating
         .iter()
         .map(|r| oa::priority::red_main(&org, r, now))
         .collect();
+    collected.extend(oa::priority::red_scheduled(&sched, now));
     collected.extend(
         crate::findings::Store::new(state.db.pool().clone())
             .open()
@@ -2793,6 +2801,62 @@ async fn api_owner_action_done(
     oa::resolve::refresh(&state).await;
     tracing::info!(user = %who.name, id = %req.id, "owner action done");
     (StatusCode::CREATED, Json(content)).into_response()
+}
+
+/// The owner reopens an item they marked done by mistake (REQ-OWNERACT-016):
+/// owner role, this origin, the session's CSRF token, closed by the owner
+/// within 7 days. Done absorbs, so the copy is a new item on the same agent.
+async fn api_owner_action_reopen(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::owneractions as oa;
+    let Some(login) = state.login.as_ref() else {
+        return plain(StatusCode::UNAUTHORIZED, "reopening needs [auth]");
+    };
+    let Some((session, who)) = login.identity_of(&headers, crate::hub::now()) else {
+        return plain(StatusCode::UNAUTHORIZED, "sign in first");
+    };
+    let csrf = headers.get("x-warte-csrf").and_then(|v| v.to_str().ok());
+    if !same_origin(&headers) || csrf != Some(state.tokens.csrf_token(&session).as_str()) {
+        return plain(StatusCode::FORBIDDEN, "not from this page");
+    }
+    if who.role != crate::login::Role::Owner {
+        return plain(
+            StatusCode::FORBIDDEN,
+            "only the owner reopens owner actions",
+        );
+    }
+    let Ok(req) = serde_json::from_slice::<OwnerActionDoneRequest>(&body) else {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a reopen request");
+    };
+    let f = oa::resolve::folded(&state).await;
+    let i = match oa::reopenable(&f, &req.id, crate::hub::now()) {
+        Ok(i) => i,
+        Err(e) => return plain(StatusCode::CONFLICT, &e),
+    };
+    let id = uuid::Uuid::now_v7().to_string();
+    let stored = oa::Stored {
+        id: id.clone(),
+        received_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        item: i.action.clone(),
+    };
+    let content = serde_json::to_value(&stored).unwrap_or(serde_json::Value::Null);
+    if !oa::resolve::put(&state, &i.agent_row, oa::KIND, &content).await {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+    }
+    let status = if oa::resolve::at_intake(&state, &i.agent_row, &id).await {
+        "resolved"
+    } else {
+        "open"
+    };
+    tracing::info!(user = %who.name, from = %req.id, id = %id, status, "owner action reopened");
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({"id": id, "reopened_from": req.id, "status": status})),
+    )
+        .into_response()
 }
 
 /// A producer posts its report (REQ-REPORTS-001): the token's right is

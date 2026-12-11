@@ -368,6 +368,98 @@ pub fn blocked_view(f: &Folded, agent_names: &BTreeMap<String, String>) -> Strin
     )
 }
 
+/// How long a closed item stays in Recently closed (REQ-OWNERACT-016).
+pub const CLOSED_DAYS: i64 = 7;
+
+/// Items closed in the last [`CLOSED_DAYS`], newest first.
+pub fn recently_closed(f: &Folded, now: i64) -> Vec<&Item> {
+    let mut v: Vec<&Item> = f
+        .resolved
+        .iter()
+        .filter(|i| {
+            i.resolved
+                .as_ref()
+                .and_then(|d| epoch(&d.at))
+                .is_some_and(|t| now - t <= CLOSED_DAYS * 86_400)
+        })
+        .collect();
+    v.sort_by(|a, b| {
+        let at = |i: &Item| i.resolved.as_ref().map(|d| d.at.clone());
+        at(b).cmp(&at(a))
+    });
+    v
+}
+
+/// The closed item the owner may reopen: closed by the owner (not by its
+/// condition) within [`CLOSED_DAYS`], with no open item for the same action.
+/// Done absorbs, so reopening posts a copy as a new item (REQ-OWNERACT-016).
+pub fn reopenable<'a>(f: &'a Folded, id: &str, now: i64) -> Result<&'a Item, String> {
+    if id.is_empty() || id.len() > 80 {
+        return Err("id: not an owner action id".into());
+    }
+    let Some(i) = recently_closed(f, now).into_iter().find(|i| i.id == id) else {
+        return Err(format!("id: not closed in the last {CLOSED_DAYS} days"));
+    };
+    if i.resolved.as_ref().map(|d| d.resolved_by) != Some(ResolvedBy::Owner) {
+        return Err("id: its condition closed it, so it would close again".into());
+    }
+    if duplicate_of(&f.open, &i.action, &i.done_when).is_some() {
+        return Err("id: it is open again already".into());
+    }
+    Ok(i)
+}
+
+/// The Recently closed tab: what closed, how and when; the owner's own Done
+/// can be reopened.
+pub fn closed_view(
+    f: &Folded,
+    agent_names: &BTreeMap<String, String>,
+    now: i64,
+    owner: bool,
+) -> String {
+    let esc = crate::dashboard::fleet::esc;
+    let items = recently_closed(f, now);
+    if items.is_empty() {
+        return format!(r#"<p class="empty">Nothing closed in the last {CLOSED_DAYS} days.</p>"#);
+    }
+    let lines: String = items
+        .iter()
+        .map(|i| {
+            let d = i.resolved.as_ref();
+            let by_owner = d.map(|d| d.resolved_by) == Some(ResolvedBy::Owner);
+            let agent = agent_names
+                .get(&i.agent_row)
+                .map(String::as_str)
+                .unwrap_or(&i.agent_row);
+            let how = if by_owner {
+                "you marked it done"
+            } else {
+                "its condition held"
+            };
+            let reopen = if by_owner && owner {
+                r#" <button type="button" class="btn-small" data-reopen>Reopen</button>"#
+            } else {
+                ""
+            };
+            format!(
+                r#"<li class="owner-action-closed" data-id="{}"><b>{} {}</b> — {} · from {} · {how}, {}{reopen}<span class="status" role="status"></span></li>"#,
+                esc(&i.id),
+                esc(i.action.action.as_str()),
+                esc(&i.action.repo),
+                esc(&i.action.why),
+                esc(agent),
+                esc(&crate::decisions::ago(
+                    d.map(|d| d.at.as_str()).unwrap_or(""),
+                    now
+                )),
+            )
+        })
+        .collect();
+    format!(
+        r#"<p class="dim">Closed in the last {CLOSED_DAYS} days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed">{lines}</ul>"#
+    )
+}
+
 /// The posted items as ranked chores, merged with the collected ones.
 pub fn chores(
     f: &Folded,
@@ -400,7 +492,7 @@ pub fn ranked_view(
     chores: &[priority::Chore],
     blocked: &str,
     refused: &BTreeMap<String, usize>,
-    reruns: &str,
+    closed: &str,
     csrf: &str,
     owner: bool,
 ) -> String {
@@ -528,13 +620,8 @@ pub fn ranked_view(
     } else {
         blocked
     };
-    let reruns = if reruns.is_empty() {
-        r#"<p class="empty">No re-runs in the last 7 days.</p>"#
-    } else {
-        reruns
-    };
     format!(
-        r#"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions">{tabs}</nav><section class="oa-panel" data-tab="decisions" role="tabpanel">{decisions}</section><section class="oa-panel" data-tab="chores" role="tabpanel">{chores_html}{refused}</section><section class="oa-panel" data-tab="blocked" role="tabpanel">{blocked}</section><section class="oa-panel" data-tab="reruns" role="tabpanel">{reruns}</section><script>
+        r##"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions">{tabs}</nav><section class="oa-panel" data-tab="decisions" role="tabpanel">{decisions}</section><section class="oa-panel" data-tab="chores" role="tabpanel">{chores_html}{refused}</section><section class="oa-panel" data-tab="blocked" role="tabpanel">{blocked}</section><section class="oa-panel" data-tab="closed" role="tabpanel">{closed}</section><script>
 {TABS_JS}
 (function () {{
   var root = document.getElementById("owner-actions");
@@ -550,7 +637,21 @@ pub fn ranked_view(
     if (done) done.addEventListener("click", function () {{
       var btns = li.querySelectorAll("button");
       btns.forEach(function (x) {{ x.disabled = true; }});
-      s.className = "status"; s.textContent = "sending…";
+      // REQ-OWNERACT-016: nothing is sent for 10 s; Undo cancels
+      var left = 10, undo = document.createElement("button");
+      undo.type = "button"; undo.textContent = "Undo"; undo.className = "btn-small oa-undo";
+      s.className = "status"; s.textContent = "Done in " + left + " s ";
+      s.appendChild(undo);
+      var tick = setInterval(function () {{
+        left -= 1;
+        if (left > 0) {{ s.firstChild.textContent = "Done in " + left + " s "; return; }}
+        clearInterval(tick); send();
+      }}, 1000);
+      undo.addEventListener("click", function () {{
+        clearInterval(tick); s.textContent = "Not done."; btns.forEach(function (x) {{ x.disabled = false; }});
+      }});
+      function send() {{
+      s.textContent = "sending…";
       fetch("api/owner-actions/done", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify({{id: li.dataset.id}})}})
         .then(function (r) {{ return r.text().then(function (t) {{
           if (!r.ok) {{ s.className = "status err"; s.textContent = t; btns.forEach(function (x) {{ x.disabled = false; }}); return; }}
@@ -558,10 +659,24 @@ pub fn ranked_view(
           setTimeout(function () {{ li.style.opacity = "0"; setTimeout(function () {{ li.remove(); }}, 400); }}, 2000);
         }}); }})
         .catch(function () {{ s.className = "status err"; s.textContent = "Could not reach warte."; btns.forEach(function (x) {{ x.disabled = false; }}); }});
+      }}
     }});
 {lane_js}  }});
+  root.querySelectorAll("li.owner-action-closed button[data-reopen]").forEach(function (b) {{
+    var li = b.closest("li"), s = li.querySelector(".status");
+    b.addEventListener("click", function () {{
+      b.disabled = true; s.className = "status"; s.textContent = " sending…";
+      fetch("api/owner-actions/reopen", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify({{id: li.dataset.id}})}})
+        .then(function (r) {{ return r.text().then(function (t) {{
+          if (!r.ok) {{ s.className = "status err"; s.textContent = " " + t; b.disabled = false; return; }}
+          s.className = "status ok"; s.textContent = " ✓ Reopened: back under Chores";
+          setTimeout(function () {{ if (window.htmx) htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content"); }}, 1500);
+        }}); }})
+        .catch(function () {{ s.className = "status err"; s.textContent = " Could not reach warte."; b.disabled = false; }});
+    }});
+  }});
 }})();
-</script></div>"#,
+</script></div>"##,
         csrf = esc(csrf),
         lane_js = if owner { LANE_JS } else { "" },
         tabs = TABS
@@ -579,7 +694,7 @@ pub const TABS: [(&str, &str); 4] = [
     ("decisions", "Decisions"),
     ("chores", "Chores"),
     ("blocked", "Blocked"),
-    ("reruns", "Re-runs"),
+    ("closed", "Recently closed"),
 ];
 
 /// The tabs: each counts what is still open in its section and shows a red
@@ -593,17 +708,21 @@ const TABS_JS: &str = r##"(function () {
     decisions: [".decisions > .decision:not(.done)", ".decisions > .decision.urgent:not(.done)"],
     chores: ["li.owner-action:not(.done)", "li.owner-action.p1:not(.done)"],
     blocked: ["li.owner-action-blocked", null],
-    reruns: ["#agent-reruns li", null]
+    closed: ["li.owner-action-closed", null]
   };
   var tabs = root.querySelectorAll(".oa-tab");
   function panel(k) { return root.querySelector('.oa-panel[data-tab="' + k + '"]'); }
+  // writes only what changed: each write is itself a mutation, and an
+  // unconditional one fed the observer below forever (REQ-OWNERACT-017)
   function count() {
     tabs.forEach(function (t) {
       var k = t.dataset.tab, p = panel(k), q = sel[k];
       var n = p ? p.querySelectorAll(q[0]).length : 0;
-      t.querySelector(".n").textContent = "(" + n + ")";
-      t.dataset.n = n;
-      t.querySelector(".p1").hidden = !(q[1] && p && p.querySelector(q[1]));
+      var el = t.querySelector(".n"), txt = "(" + n + ")";
+      if (el.textContent !== txt) el.textContent = txt;
+      if (t.dataset.n !== String(n)) t.dataset.n = n;
+      var mark = t.querySelector(".p1"), hide = !(q[1] && p && p.querySelector(q[1]));
+      if (mark.hidden !== hide) mark.hidden = hide;
     });
   }
   function show(k) {
