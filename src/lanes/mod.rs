@@ -333,7 +333,7 @@ pub fn skip_reason(
 // ---------- cadence, shadow, blocking ----------
 
 /// How a lane ended, or where it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Status {
     Queued,
@@ -451,7 +451,7 @@ impl Severity {
 }
 
 /// A finding's state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FindingStatus {
     Open,
@@ -490,7 +490,7 @@ pub fn blocks(status: FindingStatus, severity: &str, in_shadow: bool) -> bool {
 }
 
 /// What a finding may become, and who may do it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     Accept,
     Reject,

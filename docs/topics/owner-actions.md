@@ -229,7 +229,9 @@ reading GitHub. Each distinct condition is read once per pass however many
 items share it. At most 120 condition reads are made an hour, and at most 40
 of them for the items of one agent, so one session cannot use up the hour
 for all; beyond that, the last stored answer stands, and a condition with no stored answer is
-unknown. Migration 023 stores the states (`owner_action_state`), the answer
+unknown. A pass makes all its reads first and then decides every item, so an
+item never stays ready on an answer that a later read in the same pass
+replaced (since v1.6.78). Migration 023 stores the states (`owner_action_state`), the answer
 for each condition (`owner_action_conditions`) and the notices sent
 (`owner_action_notices`).
 

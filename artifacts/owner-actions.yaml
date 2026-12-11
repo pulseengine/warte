@@ -260,7 +260,7 @@ artifacts:
     title: "Blocked to ready, stale by supersede and by a foreign branch head, one read per condition and the hourly cap, the fold and the caps"
     status: verified
     release: v1.6.77
-    description: "tests/owner_actions.rs with a table GitHub reader: an_item_is_blocked_until_its_after_conditions_hold_then_ready (blocked on a running workflow, then on an item, then ready; unknown and another account's repository stay blocked; v1 is ready); a_newer_push_for_the_same_branch_from_any_agent_makes_the_older_stale (the same expect_sha does not supersede; the shared branch check read once; a newer push already resolved still supersedes); a_push_whose_branch_moved_elsewhere_is_stale (identical and ahead ready, diverged and behind stale, 404 not stale); each_condition_is_read_once_per_pass_and_at_most_120_an_hour (three items, one read; with 2 reads allowed the third uses the stored answer, the next pass reads nothing and an item without a stored answer is blocked; an hour later reads resume; items not read now keep stored answers); my_actions_shows_ready_items_folds_the_blocked_and_hides_the_stale (the fold names the condition, escaped, no command, one Done button, the stale item absent but serialized with state and reason for its poster); v3_may_hold_100_open_items_and_v1_v2_twenty; one_agent_cannot_spend_the_hours_reads_for_all (with 2 reads per agent, an agent with 4 conditions gets 2 read and 2 blocked, never ready; another agent's condition is still read, and so is a condition the first agent was refused when another agent's item needs it). tests/auth.rs: blocked in the poster's list, the owner's API and the page without its command; the owner's Done makes it ready with its command; a newer push from another agent hides the older from the owner's page and API and the poster lists it stale with the reason; v3_posts_may_hold_100_open_items_and_v1_v2_posts_20 (the 21st v2 post and the 101st v3 post are 429)."
+    description: "tests/owner_actions.rs with a table GitHub reader: an_item_is_blocked_until_its_after_conditions_hold_then_ready (blocked on a running workflow, then on an item, then ready; unknown and another account's repository stay blocked; v1 is ready); a_newer_push_for_the_same_branch_from_any_agent_makes_the_older_stale (the same expect_sha does not supersede; the shared branch check read once; a newer push already resolved still supersedes); a_push_whose_branch_moved_elsewhere_is_stale (identical and ahead ready, diverged and behind stale, 404 not stale); each_condition_is_read_once_per_pass_and_at_most_120_an_hour (three items, one read; with 2 reads allowed the third uses the stored answer, the next pass reads nothing and an item without a stored answer is blocked; an hour later reads resume; items not read now keep stored answers); my_actions_shows_ready_items_folds_the_blocked_and_hides_the_stale (the fold names the condition, escaped, no command, one Done button, the stale item absent but serialized with state and reason for its poster); v3_may_hold_100_open_items_and_v1_v2_twenty; one_agent_cannot_spend_the_hours_reads_for_all (with 2 reads per agent, an agent with 4 conditions gets 2 read; of the 2 refused, one stays blocked and the other is ready on another agent's read of it later in the same pass; another agent's condition is still read). tests/auth.rs: blocked in the poster's list, the owner's API and the page without its command; the owner's Done makes it ready with its command; a newer push from another agent hides the older from the owner's page and API and the poster lists it stale with the reason; v3_posts_may_hold_100_open_items_and_v1_v2_posts_20 (the 21st v2 post and the 101st v3 post are 429)."
     links:
       - type: verifies
         target: REQ-OWNERACT-007
@@ -296,3 +296,53 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-10T12:00:00Z
+
+  - id: REQ-OWNERACT-010
+    type: requirement
+    title: "Each pass decides every item from the newest answers it read, after all its reads"
+    status: verified
+    release: v1.6.78
+    description: "Found by the owner-action model (REQ-OWNERACT-011): with per-agent read shares, an item whose read was refused for its agent could be ready on an older stored answer that another agent's read replaced later in the same pass, until the next pass. The pass SHALL first make every read it is allowed, each charged to the item's agent, and then decide every open item's state from the answers read in this pass where there is one, else the stored answer. The read budget SHALL be unchanged."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: REQ-OWNERACT-011
+    type: requirement
+    title: "The owner-action states are model-checked against the real pass"
+    status: verified
+    release: v1.6.78
+    description: "A Stateright model SHALL run the real fold and resolve::evaluate on every step against a table GitHub (two agents, two tag conditions answering true, false or nothing, an item waiting on another, two pushes for one branch, the owner's Done, a read share of 2 per agent and pass) and check exhaustively: an item is ready only when every condition's newest answer held; a superseded push is never ready; a done item never reappears; an agent with share left gets its read even when another agent's share is spent. Each property SHALL have a planted bug at the model's edge that the checker catches, the model SHALL fail when fold refuses its items, and the state count SHALL be pinned."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: TEST-OWNERACT-008
+    type: verification
+    title: "The owner-action model holds four properties over 252 states, and catches four planted bugs"
+    status: verified
+    release: v1.6.78
+    description: "tests/model_owner_actions.rs the_owner_action_model_holds_its_four_properties (252 states, pinned) and each_planted_owner_action_bug_is_caught: blocked shown as ready, stale shown as ready, the owner's Done ignored, and every read charged to one agent are each caught by their own property. Before REQ-OWNERACT-010 the clean model failed 'ready only when every condition last held' in 7 steps. tests/owner_actions.rs one_agent_cannot_spend_the_hours_reads_for_all checks the same case directly."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-010
+      - type: verifies
+        target: REQ-OWNERACT-011
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z

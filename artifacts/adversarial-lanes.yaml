@@ -247,3 +247,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-10T12:00:00Z
+
+  - id: REQ-LANE-008
+    type: requirement
+    title: "The lanes protocol is model-checked, with a planted bug per property and a drift test"
+    status: verified
+    release: v1.6.78
+    description: "Owner decision 2026-12-10 (via the coordinator). A Stateright model of the lanes SHALL mirror the store's guards for the lane lifecycle, call the real warte::lanes::Action::next for finding moves and warte::lanes::blocks for the release hold, and check exhaustively: (1) at most one lane runs; (2) an ended lane never runs again; (3) a release hold lifts only after the owner closes or rejects the finding, or after fixed with red-to-green evidence; (4) a store error answers hold; (5) every started lane ends, assuming the pass runs the sweep on every tick (fairness), including when its runner dies and never reports. Each property SHALL have a planted bug the checker catches, the state count SHALL be pinned, and a drift test SHALL fail when the code gains a lane or finding status the model does not reach, both ways."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-LANE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
+  - id: TEST-LANE-008
+    type: verification
+    title: "The lanes model holds five properties over 136,032 states, catches five planted bugs, and covers every status"
+    status: verified
+    release: v1.6.78
+    description: "tests/model_lanes.rs the_lanes_model_holds_all_five_properties (136,032 states, pinned); each_planted_bug_is_caught_by_its_own_property: start ignoring a running lane, start from an ended lane, fixed without evidence, a store error answering open, and a sweep skipping running lanes; the_model_reaches_every_lane_and_finding_status_the_code_has: exhaustive matches over Status and FindingStatus (a new variant stops compiling), each round-trips through parse, and the statuses the model reaches equal the code's, 7 and 5."
+    links:
+      - type: verifies
+        target: REQ-LANE-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
