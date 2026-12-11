@@ -2869,6 +2869,13 @@ async fn ranked_chores(
         .map(|r| oa::priority::red_main(&org, r, now))
         .collect();
     collected.extend(oa::priority::red_scheduled(&sched, now));
+    // REQ-ROUTE-007: jobs waiting for a runner too long, one P3 line
+    let hours = state.config.routing.as_ref().map_or(3, |r| r.stuck_queue_h);
+    collected.extend(oa::priority::stuck_queue(
+        &stuck_jobs(state, now),
+        hours,
+        now,
+    ));
     collected.extend(
         crate::findings::Store::new(state.db.pool().clone())
             .open()
@@ -3707,12 +3714,31 @@ async fn api_agent_inbox(
     if kinds.iter().any(|k| k == "flake-report.v1") {
         items.extend(crate::routing::flaky::inbox(&st.flake, &owners, &mine, now));
     }
+    // REQ-ROUTE-007: jobs of its repositories waiting for a runner too long
+    if kinds.iter().any(|k| k == crate::routing::stuck::KIND) {
+        let s = stuck_jobs(&state, now);
+        let org = crate::routing::run::org_of(&state);
+        items.extend(crate::routing::stuck::inbox(&s, &org, &owners, &mine, now));
+    }
     (
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({"items": items, "unsupported": unsupported, "routing": true})),
     )
         .into_response()
+}
+
+/// The queue scan's jobs past `[routing] stuck_queue_h` (default 3 h),
+/// oldest first (REQ-ROUTE-007).
+fn stuck_jobs(state: &AppState, now: i64) -> Vec<crate::routing::stuck::Stuck> {
+    let hours = state.config.routing.as_ref().map_or(3, |r| r.stuck_queue_h);
+    state
+        .hub
+        .as_ref()
+        .and_then(|h| h.snapshot())
+        .and_then(|(s, _)| s.queue)
+        .map(|q| crate::routing::stuck::stuck(&q, now, hours))
+        .unwrap_or_default()
 }
 
 #[derive(Deserialize)]

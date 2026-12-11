@@ -338,6 +338,77 @@ pub fn red_scheduled(reds: &[&crate::briefing::RedRun], now: i64) -> Option<Chor
     })
 }
 
+/// Jobs waiting for a runner past the threshold, folded into one P3 chore
+/// across repositories (REQ-ROUTE-007): repository, workflow, runner
+/// labels and age of each. Each repository's agent has its own in its
+/// inbox. `None` when none.
+pub fn stuck_queue(s: &[crate::routing::stuck::Stuck], hours: u32, now: i64) -> Option<Chore> {
+    let first = s.iter().min_by_key(|x| x.since)?;
+    let rfc = |t: i64| {
+        chrono::DateTime::from_timestamp(t, 0)
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+            .unwrap_or_default()
+    };
+    let at = rfc(first.since);
+    let mut repos: Vec<&str> = s.iter().map(|x| x.repo.as_str()).collect();
+    repos.sort_unstable();
+    repos.dedup();
+    let n = repos.len();
+    let jobs: u32 = s.iter().map(|x| x.jobs).sum();
+    let list = s
+        .iter()
+        .map(|x| {
+            format!(
+                "{} {} of {} on {} waiting for {} ({})",
+                x.jobs,
+                if x.jobs == 1 { "job" } else { "jobs" },
+                x.workflow,
+                x.repo,
+                if x.pool.is_empty() {
+                    "a runner"
+                } else {
+                    x.pool.as_str()
+                },
+                age(&rfc(x.since), now)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Chore {
+        id: None,
+        machine: "any".into(),
+        title: format!(
+            "jobs waiting for a runner over {hours} h on {n} {}",
+            if n == 1 { "repo" } else { "repos" }
+        ),
+        why: list,
+        unblocks: Some(
+            "whatever those runs gate; a runner that never comes shows as a long queue, not a failure, and each repo's agent has its own".into(),
+        ),
+        reversible: true,
+        command: None,
+        url: None,
+        from: "warte".into(),
+        posted_by: None,
+        prio: Prio {
+            rank: 3,
+            reason: format!(
+                "P3: {jobs} {} queued over {hours} h, oldest {}",
+                if jobs == 1 { "job" } else { "jobs" },
+                age(&at, now)
+            ),
+            waiting: 0,
+        },
+        at,
+        red: vec![],
+        stale: false,
+        done_when: None,
+        key: Some("stuck-queue".into()),
+        lane: None,
+        computer: false,
+    })
+}
+
 /// A critical security finding as a chore (P1), grouped under its host.
 pub fn finding(o: &crate::findings::Open, now: i64) -> Chore {
     let f = &o.finding;

@@ -228,3 +228,76 @@ fn the_inbox_text_shows_a_flake_report_and_how_to_answer_it() {
         "flaky kiln for 25 h  [flake-kiln]  answer: warte agent ack flake-kiln filed <issue>\n  CI / test: 3 flips in 600 runs\n"
     );
 }
+
+// rivet: verifies REQ-ROUTE-007
+#[test]
+fn a_job_waiting_past_the_threshold_is_reported_and_one_under_it_is_not() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use warte::hub::model::{Queue, QueuedEntry};
+    use warte::routing::stuck::{inbox, stuck, KIND};
+    let now: i64 = 1_796_385_600; // 2026-12-03T12:00:00Z
+    let entry = |repo: &str, run: u64, pool: &str, age_s: i64| QueuedEntry {
+        repo: repo.into(),
+        run_id: run,
+        workflow: "CI".into(),
+        pool: pool.into(),
+        jobs: 2,
+        since: now - age_s,
+        ..Default::default()
+    };
+    let q = Queue {
+        queued: vec![
+            entry("tool", 11, "self-hosted,linux,big", 3 * 3600 + 60),
+            entry("tool", 12, "ubuntu-latest", 3 * 3600 - 60),
+            entry("other", 13, "macos-latest", 5 * 3600),
+        ],
+        ..Default::default()
+    };
+    let s = stuck(&q, now, 3);
+    let runs: Vec<u64> = s.iter().map(|x| x.run_id).collect();
+    // past 3 h: in, oldest first; 2 h 59 min: out
+    assert_eq!(runs, vec![13, 11]);
+    // a 6 h threshold leaves both out; none stuck is no line at all
+    assert!(stuck(&q, now, 6).is_empty());
+    assert!(warte::owneractions::priority::stuck_queue(&[], 3, now).is_none());
+
+    // one P3 line across repositories: repository, workflow, labels, age
+    let c = warte::owneractions::priority::stuck_queue(&s, 3, now).unwrap();
+    assert_eq!(c.prio.rank, 3);
+    assert_eq!(c.key.as_deref(), Some("stuck-queue"));
+    assert!(c.title.contains("over 3 h on 2 repos"), "{}", c.title);
+    assert!(
+        c.why
+            .contains("2 jobs of CI on tool waiting for self-hosted,linux,big")
+            && c.why
+                .contains("2 jobs of CI on other waiting for macos-latest"),
+        "{}",
+        c.why
+    );
+    assert!(!c.why.contains("ubuntu-latest"), "{}", c.why);
+    assert!(c
+        .prio
+        .reason
+        .starts_with("P3: 4 jobs queued over 3 h, oldest"));
+
+    // each repository's agent gets its own, and only its own
+    let owners = BTreeMap::from([
+        ("tool".to_string(), "row-tool".to_string()),
+        ("other".to_string(), "row-other".to_string()),
+    ]);
+    let mine = BTreeSet::from(["row-tool".to_string()]);
+    let items = inbox(&s, "example-org", &owners, &mine, now);
+    assert_eq!(items.len(), 1, "{items:?}");
+    let i = &items[0];
+    assert_eq!(i["kind"], KIND);
+    assert_eq!(i["run"], 11);
+    assert_eq!(i["labels"], "self-hosted,linux,big");
+    assert_eq!(i["age_s"], 3 * 3600 + 60);
+    assert_eq!(
+        i["url"],
+        "https://github.com/example-org/tool/actions/runs/11"
+    );
+    // an agent owning nothing gets nothing
+    assert!(inbox(&s, "example-org", &owners, &BTreeSet::new(), now).is_empty());
+    assert!(warte::routing::INBOX_KINDS.contains(&KIND));
+}
