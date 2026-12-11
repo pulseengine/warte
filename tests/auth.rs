@@ -2518,3 +2518,160 @@ async fn v3_posts_may_hold_100_open_items_and_v1_v2_posts_20() {
     );
     assert_eq!(list_owner_actions(&s, "a1", &s.reader).await.len(), 100);
 }
+
+async fn post_withdraw(s: &Server, agent: &str, bearer: &str, body: &Value) -> (u16, Value) {
+    let r = client()
+        .post(format!(
+            "{}/api/agents/{agent}/owner-actions/withdraw",
+            s.base
+        ))
+        .bearer_auth(bearer)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let code = r.status().as_u16();
+    let t = r.text().await.unwrap();
+    (code, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+}
+
+// rivet: verifies REQ-OWNERACT-019
+#[tokio::test]
+async fn the_poster_withdraws_its_own_item_and_it_leaves_the_owners_page_at_once() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    register(&s, "a2", &s.reader2).await;
+    let action = |n: u32| {
+        json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+            "machine": "build-host", "command": format!("gh pr merge {n} --squash"),
+            "why": "every check passed", "done_when": format!("pr-merged:example-org/tool#{n}")})
+    };
+    let (_, v) = post_owner_action(&s, "a1", &s.reader, &action(12)).await;
+    let mine = v["id"].as_str().unwrap().to_string();
+    let (_, v) = post_owner_action(&s, "a2", &s.reader2, &action(13)).await;
+    let theirs = v["id"].as_str().unwrap().to_string();
+    let owner = sign_in(&s, &i, "u1", "w1").await;
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(page.contains("gh pr merge 12 --squash"), "{page}");
+
+    // another agent's item, through its own path or through the other's
+    let body = |id: &str, r: &str| json!({"id": id, "reason": r});
+    assert_eq!(
+        post_withdraw(&s, "a1", &s.reader, &body(&theirs, "x"))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        post_withdraw(&s, "a2", &s.reader, &body(&theirs, "x"))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        post_withdraw(&s, "a1", &s.reader, &body("nope", "x"))
+            .await
+            .0,
+        404
+    );
+    // the reason: required, one line, bounded; no other field
+    for bad in [
+        json!({"id": mine}),
+        body(&mine, ""),
+        body(&mine, "a\nb"),
+        body(&mine, &"x".repeat(201)),
+        json!({"id": mine, "reason": "x", "by": "owner"}),
+    ] {
+        assert_eq!(
+            post_withdraw(&s, "a1", &s.reader, &bad).await.0,
+            422,
+            "{bad}"
+        );
+    }
+    let r = client()
+        .post(format!("{}/api/agents/a1/owner-actions/withdraw", s.base))
+        .json(&body(&mine, "x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    // nothing of that changed anything
+    assert!(owner_actions_page(&s, &owner)
+        .await
+        .contains("gh pr merge 12 --squash"));
+
+    let (code, v) = post_withdraw(
+        &s,
+        "a1",
+        &s.reader,
+        &body(&mine, "merged it <b>another</b> way"),
+    )
+    .await;
+    assert_eq!(
+        (code, v["status"].as_str()),
+        (200, Some("withdrawn")),
+        "{v}"
+    );
+    // gone from the owner's page and API at once; the other agent's stays
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(!page.contains("gh pr merge 12 --squash"), "{page}");
+    assert!(page.contains("gh pr merge 13 --squash"), "{page}");
+    let open: Value = client()
+        .get(format!("{}/api/owner-actions", s.base))
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ids: Vec<&str> = open["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec![theirs.as_str()]);
+    // Recently closed names it with the reason, escaped, and no Reopen on it
+    let line = page
+        .split(&format!(r#"data-id="{mine}""#))
+        .nth(1)
+        .unwrap()
+        .split("</li>")
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(
+        line.contains("its agent withdrew it: merged it &lt;b&gt;another&lt;/b&gt; way"),
+        "{line}"
+    );
+    assert!(!line.contains("data-reopen"), "{line}");
+    // the poster's list: resolved, withdrawn, with the reason
+    let list = list_owner_actions(&s, "a1", &s.reader).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["resolved"]["resolved_by"], "withdrawn");
+    assert_eq!(
+        list[0]["resolved"]["reason"],
+        "merged it <b>another</b> way"
+    );
+    // again: its current state, nothing changes
+    let (code, v) = post_withdraw(&s, "a1", &s.reader, &body(&mine, "second")).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        (
+            v["status"].as_str(),
+            v["resolved_by"].as_str(),
+            v["reason"].as_str()
+        ),
+        (
+            Some("resolved"),
+            Some("withdrawn"),
+            Some("merged it <b>another</b> way")
+        )
+    );
+    assert_eq!(
+        list_owner_actions(&s, "a1", &s.reader).await[0]["resolved"]["reason"],
+        "merged it <b>another</b> way"
+    );
+}

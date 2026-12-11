@@ -507,3 +507,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T20:00:00Z
+
+  - id: REQ-OWNERACT-019
+    type: requirement
+    title: The posting agent withdraws its own item, with a reason, and it leaves the owner's page at once
+    status: implemented
+    release: v1.6.81
+    description: "warte#277: when a step became obsolete, its poster could only ask the owner to skip it, leaving a command on the owner's page that no longer applies. POST /api/agents/{name}/owner-actions/withdraw {id, reason} (owner_actions:write or agents:data, bound to the token's agent) and warte agent action withdraw SHALL resolve the agent's own open item as resolved_by withdrawn, storing the reason. The reason SHALL be one line of 1 to 200 characters, and no other field is accepted. The item SHALL leave My actions and GET /api/owner-actions at once and never be notified as ready again. The poster's list SHALL show it as withdrawn with the reason. Recently closed SHALL name it with the reason, escaped, without Reopen. Another agent's item SHALL be 403, an unknown id 404. A resolved item SHALL answer 200 with its resolution and change nothing. A withdrawn item SHALL never count as done: an item with after item:<id> on it SHALL stay blocked, saying its prerequisite was withdrawn and why."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T21:30:00Z
+
+  - id: TEST-OWNERACT-019
+    type: verification
+    title: Only the poster withdraws its open item; it leaves the owner's view, its dependant stays blocked, and the model holds
+    status: implemented
+    release: v1.6.81
+    description: "tests/auth.rs the_poster_withdraws_its_own_item_and_it_leaves_the_owners_page_at_once, through the real router: another agent's item 403 (by either path), unknown 404, no token 401; a missing, blank, two-line or 201-character reason and an extra field 422, with nothing changed. A withdrawal 200: the item leaves the owner's page and API while the other agent's stays; Recently closed shows the escaped reason without Reopen; the poster's list shows withdrawn with the reason; a second withdrawal answers its resolution and changes nothing. tests/owner_actions.rs the_poster_withdraws_its_own_item_and_what_waits_on_it_stays_blocked: the rules on withdraw(), the dependant blocked with the reason against a control the owner's Done makes ready, and reopenable refusing it. Mutations: dropping the ownership check fails the router test; letting a withdrawn item count as done fails the dependant. tests/model_owner_actions.rs adds Withdraw (405 states): done absorbs withdrawn too, and a planted WithdrawnAsDone is caught by 'ready only when every condition last held'."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-019
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T21:30:00Z

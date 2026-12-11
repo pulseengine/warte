@@ -67,6 +67,10 @@ pub fn build_routes() -> Router<AppState> {
             "/agents/{id}/owner-actions/list",
             post(api_agent_owner_actions),
         )
+        .route(
+            "/agents/{id}/owner-actions/withdraw",
+            post(api_agent_owner_action_withdraw),
+        )
         // a repository's session and its adversarial findings (REQ-LANE-004)
         .route(
             "/agents/{id}/findings",
@@ -2563,6 +2567,54 @@ async fn api_agent_owner_action(
         Json(serde_json::json!({"id": id, "status": status})),
     )
         .into_response()
+}
+
+/// The posting agent withdraws its own item, with a reason
+/// (REQ-OWNERACT-019): body `{"id", "reason"}`. 200 `{"id", "status":
+/// "withdrawn"}`; an item resolved already answers its current resolution
+/// and changes nothing; 403 another agent's, 404 unknown, 422 bad reason.
+async fn api_agent_owner_action_withdraw(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::owneractions as oa;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        id: String,
+        reason: String,
+    }
+    let Ok(b) = serde_json::from_slice::<Body>(&body) else {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, "not {\"id\", \"reason\"}");
+    };
+    let (_, mine) = inbox_scope(&state, &name).await;
+    let f = oa::resolve::folded(&state).await;
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    match oa::withdraw(&f, &mine, &b.id, &b.reason, &now) {
+        Err((code, why)) => plain(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY),
+            &why,
+        ),
+        Ok(oa::Withdrawal::Already(i)) => {
+            let d = i.resolved.as_ref();
+            Json(serde_json::json!({
+                "id": i.id,
+                "status": "resolved",
+                "resolved_by": d.map(|d| d.resolved_by),
+                "reason": d.and_then(|d| d.reason.clone()),
+            }))
+            .into_response()
+        }
+        Ok(oa::Withdrawal::Store(row, done)) => {
+            let content = serde_json::to_value(&done).unwrap_or(serde_json::Value::Null);
+            if !oa::resolve::put(&state, &row, oa::DONE_KIND, &content).await {
+                return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+            }
+            tracing::info!(agent = %name, id = %done.id, "owner action withdrawn");
+            Json(serde_json::json!({"id": done.id, "status": "withdrawn"})).into_response()
+        }
+    }
 }
 
 /// An agent records a decision the owner answered in chat (REQ-DECIDE-005):

@@ -107,6 +107,27 @@ An `agent_data` row on the posting agent; `warte agent action list` shows it.
 - **The owner** marks an item done in My actions
   (`POST /api/owner-actions/done` with `{"id": …}`): a signed-in owner, from
   this origin, with the session's CSRF token, for an open item only.
+- **The posting agent** withdraws its own item when it no longer applies
+  (since v1.6.81, REQ-OWNERACT-019):
+
+  ```sh
+  warte agent action withdraw oa-1a2b3c --reason "merged it another way"
+  ```
+
+  `POST /api/agents/{name}/owner-actions/withdraw` with `{"id", "reason"}`,
+  with the same rights as posting. The reason is one line, at most 200
+  characters. The item is stored as `"resolved_by": "withdrawn"` with the
+  reason:
+  - it leaves the owner's page and `GET /api/owner-actions` at once and is
+    never notified as ready again;
+  - `warte agent action list` shows it as withdrawn, with the reason;
+  - Recently closed shows it as "its agent withdrew it: <reason>", without
+    Reopen. The agent posts it again if it applies after all.
+
+  Another agent's item is `403` and an unknown id is `404`. An item that is
+  already resolved answers `200` with how it was resolved and changes nothing.
+  A withdrawn item never counts as done: an item with `after: item:<id>` on it
+  stays blocked, waiting on "item:<id>, which its agent withdrew: <reason>".
 
 ## The view
 

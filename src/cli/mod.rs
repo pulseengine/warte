@@ -669,6 +669,19 @@ pub enum OwnerActionCommands {
         #[command(flatten)]
         conn: AgentConn,
     },
+    /// Take back one of this agent's own items that no longer applies: it
+    /// leaves the owner's page at once. Exit 0 (also when it was resolved
+    /// already; its state is printed), 1 when warte refuses, 2 when warte
+    /// cannot be reached
+    Withdraw {
+        /// The item's id, from `post` or `list`
+        id: String,
+        /// Why it no longer applies, one line, at most 200 characters
+        #[arg(long)]
+        reason: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
 }
 
 /// How the client reaches warte and proves which agent it is.

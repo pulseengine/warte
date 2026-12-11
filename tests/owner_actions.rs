@@ -2231,3 +2231,118 @@ fn each_step_links_to_the_github_page_that_does_it_and_push_needs_the_computer()
         "no filter when nothing needs the computer"
     );
 }
+
+// rivet: verifies REQ-OWNERACT-019
+#[tokio::test]
+async fn the_poster_withdraws_its_own_item_and_what_waits_on_it_stays_blocked() {
+    use std::collections::BTreeSet;
+    use warte::owneractions::{closed_view, reopenable, withdraw, Withdrawal};
+    let dep = v3(OwnerAction {
+        done_when: "manual".into(),
+        after: vec!["item:i0".into()],
+        command: "gh pr merge 13 --squash".into(),
+        ..good()
+    });
+    let rows = vec![
+        (
+            "row-a1".to_string(),
+            stored("i0", "2026-12-03T08:00:00Z", &good()),
+        ),
+        (
+            "row-a1".to_string(),
+            stored("i1", "2026-12-03T09:00:00Z", &dep),
+        ),
+        (
+            "row-b2".to_string(),
+            stored(
+                "i2",
+                "2026-12-03T09:30:00Z",
+                &OwnerAction {
+                    command: "gh pr merge 14 --squash".into(),
+                    done_when: "pr-merged:example-org/tool#14".into(),
+                    ..good()
+                },
+            ),
+        ),
+    ];
+    let f = fold(&rows, &[], None, NOW);
+    let mine: BTreeSet<String> = ["row-a1".to_string()].into();
+    let at = "2026-12-03T11:00:00Z";
+    // a reason is required, one line, at most 200 characters
+    for bad in ["", "two\nlines", &"x".repeat(201)] {
+        assert_eq!(
+            withdraw(&f, &mine, "i0", bad, at).unwrap_err().0,
+            422,
+            "{bad:?}"
+        );
+    }
+    assert!(withdraw(&f, &mine, "i0", &"x".repeat(200), at).is_ok());
+    // unknown is 404; another agent's item is 403, even with a good reason
+    assert_eq!(
+        withdraw(&f, &mine, "nope", "plan changed", at)
+            .unwrap_err()
+            .0,
+        404
+    );
+    assert_eq!(
+        withdraw(&f, &mine, "i2", "plan changed", at).unwrap_err().0,
+        403
+    );
+    let Ok(Withdrawal::Store(row, d)) = withdraw(&f, &mine, "i0", "done another way <b>", at)
+    else {
+        panic!("an open item of its own is withdrawn");
+    };
+    assert_eq!(
+        (row.as_str(), d.resolved_by),
+        ("row-a1", ResolvedBy::Withdrawn)
+    );
+    assert_eq!(d.reason.as_deref(), Some("done another way <b>"));
+    // stored and folded: resolved, never open again
+    let dones = vec![(row.clone(), serde_json::to_value(&d).unwrap())];
+    let f = fold(&rows, &dones, None, NOW);
+    assert!(f.open.iter().all(|i| i.id != "i0"));
+    assert_eq!(f.resolved[0].id, "i0");
+    // idempotent: withdrawing it again changes nothing and says how it closed
+    match withdraw(&f, &mine, "i0", "again", at) {
+        Ok(Withdrawal::Already(i)) => {
+            let r = i.resolved.as_ref().unwrap();
+            assert_eq!(r.resolved_by, ResolvedBy::Withdrawn);
+            assert_eq!(r.reason.as_deref(), Some("done another way <b>"));
+        }
+        other => panic!("{other:?}"),
+    }
+    // an item the owner closed is not withdrawn either
+    let owner_done = vec![("row-a1".to_string(), done("i1", "owner"))];
+    let f2 = fold(&rows, &owner_done, None, NOW);
+    assert!(matches!(
+        withdraw(&f2, &mine, "i1", "late", at),
+        Ok(Withdrawal::Already(_))
+    ));
+    // what waits on it stays blocked, and says that its prerequisite was withdrawn
+    let budget = resolve::Budget::new(120);
+    let mut gh = FakeGh::default();
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &f.resolved).await;
+    let (st, why) = state(&out, "i1");
+    assert_eq!(st, "blocked");
+    assert_eq!(
+        why.as_deref(),
+        Some("item:i0, which its agent withdrew: done another way <b>")
+    );
+    // the owner's Done still makes it ready (control: only withdrawn differs)
+    let f3 = fold(
+        &rows,
+        &[("row-a1".to_string(), done("i0", "owner"))],
+        None,
+        NOW,
+    );
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f3.open, &f3.resolved).await;
+    assert_eq!(state(&out, "i1"), ("ready".into(), None));
+    // Recently closed names it, escaped, and offers no Reopen
+    let html = closed_view(&f, &BTreeMap::new(), NOW, true);
+    assert!(
+        html.contains("its agent withdrew it: done another way &lt;b&gt;"),
+        "{html}"
+    );
+    assert!(!html.contains("data-reopen"), "{html}");
+    assert!(reopenable(&f, "i0", NOW).unwrap_err().contains("withdrew"));
+}

@@ -301,6 +301,57 @@ pub fn mark_done(open: &[Item], id: &str, now_rfc3339: &str) -> Result<(String, 
             id: id.to_string(),
             resolved_by: ResolvedBy::Owner,
             at: now_rfc3339.to_string(),
+            reason: None,
+        },
+    ))
+}
+
+/// What withdrawing an item comes to (REQ-OWNERACT-019).
+#[derive(Debug)]
+pub enum Withdrawal<'a> {
+    /// Store this resolution on this agents row.
+    Store(String, Done),
+    /// Already resolved: nothing changes; its current resolution.
+    Already(&'a Item),
+}
+
+/// The posting agent takes back its own item (REQ-OWNERACT-019): `mine` are
+/// the agents rows of the token's agent. Err is (HTTP status, reason): 422
+/// for a bad reason, 404 for an unknown id, 403 for another agent's item.
+pub fn withdraw<'a>(
+    f: &'a Folded,
+    mine: &BTreeSet<String>,
+    id: &str,
+    reason: &str,
+    now_rfc3339: &str,
+) -> Result<Withdrawal<'a>, (u16, String)> {
+    check_reason(reason).map_err(|e| (422, e))?;
+    if id.is_empty() || id.len() > 80 {
+        return Err((404, "id: not an owner action id".into()));
+    }
+    let Some((i, open)) = f
+        .open
+        .iter()
+        .map(|i| (i, true))
+        .chain(f.resolved.iter().map(|i| (i, false)))
+        .find(|(i, _)| i.id == id)
+    else {
+        return Err((404, "id: no owner action".into()));
+    };
+    if !mine.contains(&i.agent_row) {
+        return Err((403, "id: another agent's owner action".into()));
+    }
+    if !open {
+        return Ok(Withdrawal::Already(i));
+    }
+    Ok(Withdrawal::Store(
+        i.agent_row.clone(),
+        Done {
+            schema_version: SCHEMA_VERSION,
+            id: id.to_string(),
+            resolved_by: ResolvedBy::Withdrawn,
+            at: now_rfc3339.to_string(),
+            reason: Some(reason.to_string()),
         },
     ))
 }
@@ -400,8 +451,14 @@ pub fn reopenable<'a>(f: &'a Folded, id: &str, now: i64) -> Result<&'a Item, Str
     let Some(i) = recently_closed(f, now).into_iter().find(|i| i.id == id) else {
         return Err(format!("id: not closed in the last {CLOSED_DAYS} days"));
     };
-    if i.resolved.as_ref().map(|d| d.resolved_by) != Some(ResolvedBy::Owner) {
-        return Err("id: its condition closed it, so it would close again".into());
+    match i.resolved.as_ref().map(|d| d.resolved_by) {
+        Some(ResolvedBy::Owner) => {}
+        Some(ResolvedBy::Withdrawn) => {
+            return Err(
+                "id: its agent withdrew it; the agent posts it again if it still applies".into(),
+            )
+        }
+        _ => return Err("id: its condition closed it, so it would close again".into()),
     }
     if duplicate_of(&f.open, &i.action, &i.done_when).is_some() {
         return Err("id: it is open again already".into());
@@ -431,10 +488,12 @@ pub fn closed_view(
                 .get(&i.agent_row)
                 .map(String::as_str)
                 .unwrap_or(&i.agent_row);
-            let how = if by_owner {
-                "you marked it done"
-            } else {
-                "its condition held"
+            let how = match d.map(|d| (d.resolved_by, d.reason.as_deref())) {
+                Some((ResolvedBy::Owner, _)) => "you marked it done".to_string(),
+                Some((ResolvedBy::Withdrawn, r)) => {
+                    format!("its agent withdrew it: {}", esc(r.unwrap_or("")))
+                }
+                _ => "its condition held".to_string(),
             };
             let reopen = if by_owner && owner {
                 r#" <button type="button" class="btn-small" data-reopen>Reopen</button>"#

@@ -2,6 +2,7 @@
 //! runs the real `fold` and `resolve::evaluate` against a table GitHub: two
 //! agents, two tag conditions that each answer true, false or nothing, an
 //! item waiting on another item, two pushes for one branch, the owner's Done,
+//! its agent withdrawing that item instead (a withdrawn item never counts as done),
 //! and a read share of 2 per agent and pass (a push spends one on its branch). Planted bugs sit at the model's
 //! edge (wrappers around the real code), since a test cannot mutate it.
 
@@ -20,6 +21,7 @@ enum Bug {
     StaleAsReady,
     DoneIgnored,
     OneShareForAll,
+    WithdrawnAsDone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +30,7 @@ struct S {
     cached: BTreeMap<String, Option<bool>>,
     states: BTreeMap<String, String>,
     x2_done: bool,
+    x2_withdrawn: bool,
     just_read: bool,
 }
 
@@ -36,6 +39,7 @@ enum A {
     GitHub(usize, Option<bool>),
     Pass,
     OwnerDone,
+    Withdraw,
 }
 
 struct Gh([Option<bool>; 2]);
@@ -104,6 +108,17 @@ impl Owner {
                 a("row-a2"),
                 json!({"schema_version": 1, "id": "x2", "resolved_by": "owner", "at": "2026-12-03T10:00:00Z"}),
             )]
+        } else if s.x2_withdrawn {
+            // the planted bug stores the withdrawal as an ordinary Done
+            let by = if self.0 == Bug::WithdrawnAsDone {
+                "owner"
+            } else {
+                "withdrawn"
+            };
+            vec![(
+                a("row-a2"),
+                json!({"schema_version": 1, "id": "x2", "resolved_by": by, "at": "2026-12-03T10:00:00Z", "reason": "plan changed"}),
+            )]
         } else {
             vec![]
         };
@@ -149,6 +164,7 @@ impl Model for Owner {
             cached: BTreeMap::new(),
             states: BTreeMap::new(),
             x2_done: false,
+            x2_withdrawn: false,
             just_read: false,
         };
         self.run(&mut s, false);
@@ -164,8 +180,9 @@ impl Model for Owner {
             }
         }
         out.push(A::Pass);
-        if !s.x2_done {
+        if !s.x2_done && !s.x2_withdrawn {
             out.push(A::OwnerDone);
+            out.push(A::Withdraw);
         }
     }
 
@@ -180,6 +197,11 @@ impl Model for Owner {
             // the owner's Done recomputes the states without reading GitHub
             A::OwnerDone => {
                 n.x2_done = true;
+                self.run(&mut n, false);
+            }
+            // its agent withdraws x2 (REQ-OWNERACT-019), also without reading GitHub
+            A::Withdraw => {
+                n.x2_withdrawn = true;
                 self.run(&mut n, false);
             }
         }
@@ -199,13 +221,14 @@ impl Model for Owner {
                 s.states.get("p_old").map(String::as_str) != Some("ready")
             }),
             Property::always("done absorbs", |_, s: &S| {
-                !s.x2_done || !s.states.contains_key("x2")
+                !(s.x2_done || s.x2_withdrawn) || !s.states.contains_key("x2")
             }),
             Property::always("an agent with share left gets its read", |_, s: &S| {
                 // a1 spends its two reads on its push and v1, so v2 is refused for a1; a2
                 // still reads v2 for its own item
                 !s.just_read
                     || s.x2_done
+                    || s.x2_withdrawn
                     || s.github[1].is_none()
                     || s.cached.get(TAGS[1]) == Some(&s.github[1])
             }),
@@ -214,6 +237,7 @@ impl Model for Owner {
 }
 
 // rivet: verifies REQ-OWNERACT-010
+// rivet: verifies REQ-OWNERACT-019
 // rivet: verifies REQ-OWNERACT-011
 #[test]
 fn the_owner_action_model_holds_its_four_properties() {
@@ -222,11 +246,12 @@ fn the_owner_action_model_holds_its_four_properties() {
     let n = c.unique_state_count();
     eprintln!("owner-action model: {n} states");
     assert_eq!(
-        n, 252,
+        n, 405,
         "the state space changed size: check the model still covers the protocol"
     );
 }
 
+// rivet: verifies REQ-OWNERACT-019
 // rivet: verifies REQ-OWNERACT-011
 #[test]
 fn each_planted_owner_action_bug_is_caught() {
@@ -240,6 +265,10 @@ fn each_planted_owner_action_bug_is_caught() {
         (
             Bug::OneShareForAll,
             "an agent with share left gets its read",
+        ),
+        (
+            Bug::WithdrawnAsDone,
+            "ready only when every condition last held",
         ),
     ] {
         let c = Owner(bug).checker().spawn_bfs().join();

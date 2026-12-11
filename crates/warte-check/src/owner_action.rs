@@ -687,6 +687,8 @@ pub struct Stored {
 pub enum ResolvedBy {
     Warte,
     Owner,
+    /// The posting agent took it back (REQ-OWNERACT-019).
+    Withdrawn,
 }
 
 /// `owner-action-done.v1`, on the posting agent.
@@ -697,6 +699,17 @@ pub struct Done {
     pub id: String,
     pub resolved_by: ResolvedBy,
     pub at: String,
+    /// Why the agent withdrew it; withdrawn only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The longest withdraw reason.
+pub const WITHDRAW_REASON_MAX: usize = 200;
+
+/// A withdraw reason: one line, 1 to [`WITHDRAW_REASON_MAX`] characters.
+pub fn check_reason(r: &str) -> Result<(), String> {
+    one_line("reason", r, WITHDRAW_REASON_MAX)
 }
 
 /// Red marks for a command: a pipe into a shell, eval, more than 2 chained

@@ -139,11 +139,12 @@ revision replaced by a newer one.
 ```
 POST /api/agents/{name}/owner-actions        # right owner_actions:write (or agents:data); owner-action.v1, v2 or v3
 POST /api/agents/{name}/owner-actions/list   # right owner_actions:write (or agents:data); its own items, stale ones included
+POST /api/agents/{name}/owner-actions/withdraw  {"id", "reason"}  # same rights; its own item only (REQ-OWNERACT-019)
 GET  /api/owner-actions                      # signed-in; open items with state and waiting_on, stale ones left out
 POST /api/owner-actions/done  {"id": "..."}  # the owner, this origin, the session's CSRF token
 ```
 
-Both agent routes are bound to the token's own agent name. See
+The agent routes are bound to the token's own agent name. See
 `warte docs owner-actions` for the shapes, the conditions and the states.
 
 ## Decisions answered in chat (REQ-DECIDE-005)

@@ -251,7 +251,7 @@ const ALL_RIGHTS: [&str; 19] = [
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 29] = [
+const ROUTES: [(&str, &str); 30] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -267,6 +267,10 @@ const ROUTES: [(&str, &str); 29] = [
     ("/api/agents/{id}/inbox/ack", "agents:data"),
     ("/api/agents/{id}/owner-actions", "owner_actions:write"),
     ("/api/agents/{id}/owner-actions/list", "owner_actions:write"),
+    (
+        "/api/agents/{id}/owner-actions/withdraw",
+        "owner_actions:write",
+    ),
     ("/api/agents/{id}/decisions/recorded", "decisions:record"),
     ("/api/agents/{id}/rerun", "github:token"),
     ("/api/agents/{id}/workflow-changes", "github:token"),
@@ -303,6 +307,8 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
         serde_json::json!({"schema_version": 1, "action": "rerun", "repo": "example-org/tool",
                            "machine": "any", "command": "gh run rerun 9", "why": "red",
                            "done_when": "manual"})
+    } else if path.ends_with("/owner-actions/withdraw") {
+        serde_json::json!({"id": "oa-none", "reason": "plan changed"})
     } else if path.ends_with("/decisions/recorded") {
         serde_json::json!({"schema_version": 1, "id": "r1", "question": "q", "options": [],
                            "answer": "a", "decided_at": chrono::Utc::now().to_rfc3339(),
@@ -369,6 +375,8 @@ async fn every_route_accepts_a_token_with_its_right() {
             && !path.ends_with("/rerun")
             && !path.contains("/workflow-")
             && !path.ends_with("/inbox/ack")
+            // an unknown item: 404
+            && !path.ends_with("/owner-actions/withdraw")
             && !path.ends_with("/skill-usage")
             && !path.ends_with("/briefing")
             && !path.ends_with("/triage/done")
@@ -392,11 +400,18 @@ async fn owner_action_routes_take_owner_actions_write_and_still_agents_data() {
     for path in [
         "/api/agents/{id}/owner-actions",
         "/api/agents/{id}/owner-actions/list",
+        "/api/agents/{id}/owner-actions/withdraw",
     ] {
         for right in ["owner_actions:write", "agents:data"] {
             let t = token_with(&s, "a1", &[right]);
             let got = post_as(&s, path, "a1", Some(&t)).await;
-            assert!(got < 300, "{path} with only {right}: {got}");
+            // withdraw names an unknown item: 404, past the right
+            let want = if path.ends_with("/withdraw") {
+                got == 404
+            } else {
+                got < 300
+            };
+            assert!(want, "{path} with only {right}: {got}");
             // bound to the token's own agent
             assert_eq!(post_as(&s, path, "b2", Some(&t)).await, 403, "{path}");
         }
