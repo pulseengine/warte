@@ -1877,6 +1877,11 @@ async fn one_agent_cannot_spend_the_hours_reads_for_all() {
         "row-a2".to_string(),
         stored("b1", "2026-12-03T09:09:00Z", &tag(9)),
     ));
+    // a2 also waits on v4, which a1 was refused: a2 still reads it
+    rows.push((
+        "row-a2".to_string(),
+        stored("b2", "2026-12-03T09:10:00Z", &tag(4)),
+    ));
     let f = fold(&rows, &[], None, NOW);
     let mut gh = FakeGh::default();
     for n in [1, 2, 3, 4, 9] {
@@ -1890,11 +1895,16 @@ async fn one_agent_cannot_spend_the_hours_reads_for_all() {
     let mut p = resolve::Pass::new(&mut gh, "example-org", NOW, global.clone(), BTreeMap::new())
         .with_agents(agents.clone());
     let out = resolve::evaluate(&mut p, &f.open, &[], |_| true).await;
-    assert_eq!(p.reads, 3, "2 for a1, 1 for a2");
+    assert_eq!(p.reads, 4, "2 for a1, 2 for a2");
     assert_eq!(
         state(&out, "b1").0,
         "ready",
         "a2's read is not starved by a1"
+    );
+    assert_eq!(
+        state(&out, "b2").0,
+        "ready",
+        "a refusal for a1's share is not kept for a2's item"
     );
     let ready_a1 = ["a1", "a2", "a3", "a4"]
         .iter()
@@ -1904,7 +1914,7 @@ async fn one_agent_cannot_spend_the_hours_reads_for_all() {
         ready_a1, 2,
         "a1's other items wait, blocked, never falsely ready"
     );
-    assert_eq!(global.used(NOW), 3);
+    assert_eq!(global.used(NOW), 4);
     // the default pass without per-agent shares is unchanged
     assert_eq!(resolve::AGENT_CHECKS_PER_HOUR * 3, resolve::CHECKS_PER_HOUR);
 }

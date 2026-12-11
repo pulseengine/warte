@@ -421,9 +421,14 @@ impl<'a> Pass<'a> {
         let (perm, path) = c.request()?;
         let share = self.agents.as_ref().and_then(|a| a.get(&self.charge));
         let share_left = share.as_ref().is_none_or(|b| b.allows(self.now));
-        if !share_left || !self.budget.take(self.now) {
-            // past the hour's reads, or this agent's share of them: the last
-            // answer stands, or unknown
+        if !share_left {
+            // past this agent's share: the last answer stands, or unknown.
+            // Not kept for the pass: another agent's item needing the same
+            // condition may still read it from its own share.
+            return stored;
+        }
+        if !self.budget.take(self.now) {
+            // past the hour's reads: the last answer stands, or unknown
             self.seen.insert(key, stored);
             return stored;
         }
