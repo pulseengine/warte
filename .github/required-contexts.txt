@@ -1,5 +1,6 @@
-# Mirrors the required status checks of main's branch protection, one
-# context per line; the two change together. sieve reads every other
+# Mirrors the required status checks on main, one context per line. They
+# are set by a repository ruleset (branch protection no longer carries
+# them); the file and the ruleset change together. sieve reads every other
 # non-empty line as a context.
 Build
 Clippy

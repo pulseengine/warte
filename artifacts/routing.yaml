@@ -177,7 +177,7 @@ artifacts:
   - id: REQ-ROUTE-007
     type: requirement
     title: Jobs waiting for a runner past stuck_queue_h show as one P3 line and reach each repository's agent
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "warte#282: a job whose runner never comes shows as a long queue, not a failure, and the repository's own report job cannot see it, because that job runs only after the queued one ends. From the queue scan, jobs queued for stuck_queue_h or longer ([routing], 1 to 48, default 3) SHALL show in My actions as one P3 line across repositories. For each run and runner pool, the line SHALL list repository, workflow, job count, runner labels and age. They SHALL also reach the repository's agent as queue-stuck.v1 items in warte agent inbox, its own repositories only. A job under the threshold SHALL not show in either. With none past the threshold there SHALL be no line."
     fields:
@@ -194,7 +194,7 @@ artifacts:
   - id: TEST-ROUTE-007
     type: verification
     title: A job queued 3 h 1 min is in the line and the agent's inbox; one at 2 h 59 min is not
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "tests/routing.rs a_job_waiting_past_the_threshold_is_reported_and_one_under_it_is_not, against a planted queue. Runs at 3 h 1 min, 2 h 59 min and 5 h: the first and last are reported, oldest first, and the 2 h 59 min run is in neither the P3 line nor the inbox. A 6 h threshold reports none, and none stuck is no line. The line is rank 3, key stuck-queue, '2 repos', with workflow, repository and labels per run. The tool agent's inbox has its one run with kind, labels, age_s and run URL; the other repository's run is not in it, and an agent owning nothing gets nothing. Mutation: a threshold of 0 s fails the test."
     links:

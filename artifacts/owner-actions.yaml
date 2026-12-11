@@ -480,7 +480,7 @@ artifacts:
   - id: REQ-OWNERACT-018
     type: requirement
     title: "Each chore links to the GitHub page that does it; what needs the computer is marked"
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "Owner request 2026-12-11, via the coordinator (CONFIRMED readback): act away from the computer. Each posted chore SHALL link, in a new tab, to the page that does the step: the poster's url if given; else, from done_when then after, on the GHE host or github.com: merge and label to /pull/N, review to /pull/N/files, rerun to /actions/runs/ID, tag-go to /releases/new?tag=T (percent-encoded) plus &target=SHA when a 40-hex sha is in workflow-green or branch-at, and setting with a rule condition to /settings/rules. A push, which has no web equivalent, and any item with no known page SHALL carry a \"computer needed\" mark. When one does, Chores SHALL offer a filter that hides them."
     fields:
@@ -497,7 +497,7 @@ artifacts:
   - id: TEST-OWNERACT-018
     type: verification
     title: Every action's derived page, the poster's url, GHE, and the computer mark
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "tests/owner_actions.rs each_step_links_to_the_github_page_that_does_it_and_push_needs_the_computer: merge, label, review, rerun, tag-go with a workflow-green sha, setting with a merge-queue rule, and a merge whose PR is named only in after each give their exact URL and no computer mark. A tag-go without a sha prefills the tag only, and rel+1 is encoded as rel%2B1. A GHE host replaces github.com, and a poster's url wins. Push (even with a url), confirm and a merge naming no PR need the computer. On the card the link reads \"open on GitHub ↗\" with target=_blank and noopener; one push gives exactly one mark; the phone filter is offered with a push and absent without one."
     links:
@@ -511,7 +511,7 @@ artifacts:
   - id: REQ-OWNERACT-019
     type: requirement
     title: The posting agent withdraws its own item, with a reason, and it leaves the owner's page at once
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "warte#277: when a step became obsolete, its poster could only ask the owner to skip it, leaving a command on the owner's page that no longer applies. POST /api/agents/{name}/owner-actions/withdraw {id, reason} (owner_actions:write or agents:data, bound to the token's agent) and warte agent action withdraw SHALL resolve the agent's own open item as resolved_by withdrawn, storing the reason. The reason SHALL be one line of 1 to 200 characters, and no other field is accepted. The item SHALL leave My actions and GET /api/owner-actions at once and never be notified as ready again. The poster's list SHALL show it as withdrawn with the reason. Recently closed SHALL name it with the reason, escaped, without Reopen. Another agent's item SHALL be 403, an unknown id 404. A resolved item SHALL answer 200 with its resolution and change nothing. A withdrawn item SHALL never count as done: an item with after item:<id> on it SHALL stay blocked, saying its prerequisite was withdrawn and why."
     fields:
@@ -528,7 +528,7 @@ artifacts:
   - id: TEST-OWNERACT-019
     type: verification
     title: Only the poster withdraws its open item; it leaves the owner's view, its dependant stays blocked, and the model holds
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "tests/auth.rs the_poster_withdraws_its_own_item_and_it_leaves_the_owners_page_at_once, through the real router: another agent's item 403 (by either path), unknown 404, no token 401; a missing, blank, two-line or 201-character reason and an extra field 422, with nothing changed. A withdrawal 200: the item leaves the owner's page and API while the other agent's stays; Recently closed shows the escaped reason without Reopen; the poster's list shows withdrawn with the reason; a second withdrawal answers its resolution and changes nothing. tests/owner_actions.rs the_poster_withdraws_its_own_item_and_what_waits_on_it_stays_blocked: the rules on withdraw(), the dependant blocked with the reason against a control the owner's Done makes ready, and reopenable refusing it. Mutations: dropping the ownership check fails the router test; letting a withdrawn item count as done fails the dependant. tests/model_owner_actions.rs adds Withdraw (405 states): done absorbs withdrawn too, and a planted WithdrawnAsDone is caught by 'ready only when every condition last held'."
     links:
@@ -542,7 +542,7 @@ artifacts:
   - id: REQ-OWNERACT-020
     type: requirement
     title: My actions shows new and changed items while open, without a reload, and never moves under the owner's hand
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "Owner feedback 2026-12-11: 'In myactions I need to reload to see new items.' My actions is excluded from the dashboard's 30 s refresh, because a full swap would wipe a running Undo or an open fold. The page SHALL carry a revision over what it lists: open decisions, answered and closed decisions, chores by id or key with rank, stale and computer, item ids with their states, and refusal counts. It SHALL never include ages. While visible, every 30 s and on becoming visible again, the page SHALL fetch itself and compare revisions. On a change while the owner is idle it SHALL update in place, keeping the tab, the phone filter and the scroll position. While an Undo counts down, a click is in flight, a note is typed, text is selected or a fold is open, it SHALL only show a 'New or changed items. Show' bar and change nothing until the owner clicks it. An unchanged revision SHALL change nothing."
     fields:
@@ -559,7 +559,7 @@ artifacts:
   - id: TEST-OWNERACT-020
     type: verification
     title: The revision changes only with the list; the page updates when idle and only offers a bar mid-action
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "tests/auth.rs my_actions_carries_a_revision_that_changes_only_with_what_it_lists: a 16-hex revision, the same on a second fetch; a new item changes it, and it then holds; a duplicate post leaves it; a withdrawal changes it again. tests/playwright/my-actions.spec.ts 'My actions stays current while open', on the rendered fixture with Playwright's clock and a counting htmx stub: an unchanged list swaps nothing and shows no bar; a changed list swaps once within 30 s and the new item appears; with a Details fold open only the bar shows and Show swaps; a Done whose Undo is counting down when the poll lands is never replaced and the bar shows; the phone filter is stored for the next update."
     links:

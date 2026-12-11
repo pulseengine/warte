@@ -37,7 +37,7 @@ artifacts:
   - id: REQ-SEC-004
     type: requirement
     title: "A revoke or re-enrolment closes the host's open transport v2 connection"
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "While a transport v2 connection is open, the hub SHALL check every 30 s (Listener::recheck, RECHECK) that its host is not revoked after the certificate was issued and that the host's current security association is still the one the session was opened on. If either fails, the hub SHALL close the connection with code 1 and reason \"revoked\" and count it under tls_identity. A database error SHALL close nothing; the next check retries. Other hosts' connections SHALL be untouched."
     fields:
@@ -54,7 +54,7 @@ artifacts:
   - id: TEST-SEC-004
     type: verification
     title: Revoke, SA removal and re-enrolment each close an open session; an unchanged one stays
-    status: implemented
+    status: verified
     release: v1.6.81
     description: "tests/quic_transport.rs a_revoke_or_re_enrolment_closes_a_connection_already_open, with a 100 ms recheck: a session whose host is revoked closes as \"revoked\" (code 1) within 50 intervals; open() waits until the hub recorded the session epoch while another host's session stays open; deleting a host's SA closes its session; issuing a new SA for a host closes the session on the old one; an untouched session is still open after 15 intervals and is the only one connected. Mutation: a watch that never closes fails the test."
     links:
