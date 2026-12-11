@@ -8,7 +8,9 @@
 //! blocked on the first `after` condition that does not hold, or stale when a
 //! newer push supersedes it or its branch moved elsewhere. Each distinct
 //! condition is read once per pass, and at most [`CHECKS_PER_HOUR`] reads are
-//! made an hour; past that the last answer stands, or unknown.
+//! made an hour; past that the last answer stands, or unknown. Each agent
+//! may spend at most [`AGENT_CHECKS_PER_HOUR`] of them, charged to the agent
+//! whose item needed the read, so one agent cannot spend the hour for all.
 
 use super::{fold, Done, DoneWhen, Folded, Item, ResolvedBy, DONE_KIND, KIND, SCHEMA_VERSION};
 use crate::server::AppState;
@@ -20,6 +22,8 @@ use std::sync::{Arc, Mutex};
 pub const INTERVAL_S: u64 = 600;
 /// Condition reads on GitHub an hour, across passes and intake.
 pub const CHECKS_PER_HOUR: usize = 120;
+/// Of those, the most one agent's items may use an hour.
+pub const AGENT_CHECKS_PER_HOUR: usize = 40;
 
 /// Every stored action and resolution, (agents row id, content).
 pub async fn load(state: &AppState) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
@@ -280,6 +284,11 @@ impl Budget {
         }
     }
 
+    /// Whether one more read at `now` fits, without counting it.
+    pub fn allows(&self, now: i64) -> bool {
+        self.used(now) < self.cap
+    }
+
     /// Count one read at `now`; false when the hour's reads are spent.
     pub fn take(&self, now: i64) -> bool {
         let Ok(mut l) = self.log.lock() else {
@@ -310,6 +319,37 @@ fn budget() -> &'static Budget {
     B.get_or_init(|| Budget::new(CHECKS_PER_HOUR))
 }
 
+/// One read budget per agent row, all with the same cap.
+#[derive(Clone)]
+pub struct AgentBudgets {
+    per: Arc<Mutex<BTreeMap<String, Budget>>>,
+    cap: usize,
+}
+
+impl AgentBudgets {
+    pub fn new(cap: usize) -> AgentBudgets {
+        AgentBudgets {
+            per: Arc::new(Mutex::new(BTreeMap::new())),
+            cap,
+        }
+    }
+
+    fn get(&self, agent: &str) -> Option<Budget> {
+        let mut m = self.per.lock().ok()?;
+        Some(
+            m.entry(agent.to_string())
+                .or_insert_with(|| Budget::new(self.cap))
+                .clone(),
+        )
+    }
+}
+
+/// warte's per-agent budgets, one set per process.
+fn agent_budgets() -> &'static AgentBudgets {
+    static B: std::sync::OnceLock<AgentBudgets> = std::sync::OnceLock::new();
+    B.get_or_init(|| AgentBudgets::new(AGENT_CHECKS_PER_HOUR))
+}
+
 /// One pass over the open items: the answers read so far and those kept
 /// from earlier passes.
 pub struct Pass<'a> {
@@ -317,6 +357,10 @@ pub struct Pass<'a> {
     account: String,
     now: i64,
     budget: Budget,
+    /// Each agent's share of the reads; unlimited unless set.
+    agents: Option<AgentBudgets>,
+    /// The agent row the next reads are charged to.
+    charge: String,
     /// The last stored answer per condition key (NULL: unknown).
     cached: BTreeMap<String, Option<bool>>,
     seen: BTreeMap<String, Option<bool>>,
@@ -339,11 +383,24 @@ impl<'a> Pass<'a> {
             account: account.to_string(),
             now,
             budget,
+            agents: None,
+            charge: String::new(),
             cached,
             seen: BTreeMap::new(),
             checked: vec![],
             reads: 0,
         }
+    }
+
+    /// Limit each agent's reads with `agents` (warte's own pass does).
+    pub fn with_agents(mut self, agents: AgentBudgets) -> Self {
+        self.agents = Some(agents);
+        self
+    }
+
+    /// Charge the next reads to `agent_row`'s share.
+    pub fn charge_to(&mut self, agent_row: &str) {
+        self.charge = agent_row.to_string();
     }
 
     /// Whether `c` holds: read once per pass when `fresh` and the hour's
@@ -362,10 +419,16 @@ impl<'a> Pass<'a> {
             return None;
         }
         let (perm, path) = c.request()?;
-        if !self.budget.take(self.now) {
-            // past the hour's reads: the last answer stands, or unknown
+        let share = self.agents.as_ref().and_then(|a| a.get(&self.charge));
+        let share_left = share.as_ref().is_none_or(|b| b.allows(self.now));
+        if !share_left || !self.budget.take(self.now) {
+            // past the hour's reads, or this agent's share of them: the last
+            // answer stands, or unknown
             self.seen.insert(key, stored);
             return stored;
+        }
+        if let Some(b) = share {
+            b.take(self.now);
         }
         self.reads += 1;
         let v = match self.gh.get(perm, &path).await {
@@ -401,6 +464,7 @@ pub async fn evaluate(
     let mut done: BTreeSet<String> = resolved.iter().map(|i| i.id.clone()).collect();
     // 1. done_when
     for i in open {
+        p.charge_to(&i.agent_row);
         if fresh(i)
             && i.done_when != DoneWhen::Manual
             && p.value(&Check::Cond(i.done_when.clone()), true).await == Some(true)
@@ -418,6 +482,7 @@ pub async fn evaluate(
         .filter_map(|i| i.action.push_branch().map(|b| (i, b)))
         .collect();
     for i in still {
+        p.charge_to(&i.agent_row);
         let fresh_i = fresh(i);
         if let Some((repo, branch, sha)) = i.action.push_branch() {
             let newer = pushes.iter().find(|(o, (r, b, s))| {
@@ -657,7 +722,8 @@ async fn run(state: &AppState, reads: Reads<'_>) -> Outcome {
         Some(r) => r,
         None => &mut none,
     };
-    let mut p = Pass::new(gh, &account, now, budget().clone(), conditions(state).await);
+    let mut p = Pass::new(gh, &account, now, budget().clone(), conditions(state).await)
+        .with_agents(agent_budgets().clone());
     let full = matches!(reads, Reads::All);
     let out = evaluate(&mut p, &f.open, &f.resolved, |i| match reads {
         Reads::All => true,

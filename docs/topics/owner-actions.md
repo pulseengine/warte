@@ -226,8 +226,9 @@ Each open item is in one state:
 warte computes the states at intake (reading only the new item's conditions)
 and in the 10-minute pass. The owner's Done recomputes them at once, without
 reading GitHub. Each distinct condition is read once per pass however many
-items share it. At most 120 condition reads are made an hour; beyond that,
-the last stored answer stands, and a condition with no stored answer is
+items share it. At most 120 condition reads are made an hour, and at most 40
+of them for the items of one agent, so one session cannot use up the hour
+for all; beyond that, the last stored answer stands, and a condition with no stored answer is
 unknown. Migration 023 stores the states (`owner_action_state`), the answer
 for each condition (`owner_action_conditions`) and the notices sent
 (`owner_action_notices`).

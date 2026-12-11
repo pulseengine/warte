@@ -14,7 +14,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
     - `rule:<repo>:<branch>:merge_queue` and `rule:<repo>:<branch>:context=<name>`: from the branch's active rulesets. Classic branch protection is not read, so keep those items `manual`;
     - `item:<id>`: that owner action is resolved.
   - Each open item is **ready**, **blocked** (with the condition it waits on) or **stale**. A push is stale when a newer push for the same branch carries another `expect_sha`, or when the branch is neither at `expect_sha` nor after it.
-  - warte computes the states at intake and every 10 minutes. It reads each distinct condition once per pass, and makes at most 120 reads an hour; past that the last answer stands.
+  - warte computes the states at intake and every 10 minutes. It reads each distinct condition once per pass, and makes at most 120 reads an hour, at most 40 of them for one agent's items; past that the last answer stands.
   - My actions ranks only ready items. Below them, a folded "N blocked" lists one line per blocked item with what it waits on, and no command. Stale items show only to their poster, in `warte agent action list`.
   - `GET /api/owner-actions` gives `state` and `waiting_on` per item.
   - An agent may hold 100 open items for a v3 post; v1 and v2 posts keep the limit of 20.

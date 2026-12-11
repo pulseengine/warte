@@ -1849,3 +1849,62 @@ fn the_notice_is_one_per_window_never_twice_none_outside_and_numbers_only() {
     assert_eq!(kinds(&f.open[0], &red), ["rerun", "red-main"]);
     assert_eq!(kinds(&f.open[0], &BTreeSet::new()), ["rerun"]);
 }
+
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn one_agent_cannot_spend_the_hours_reads_for_all() {
+    // agent a1 waits on 4 tags, agent a2 on 1; each agent may read 2 an hour
+    let tag = |n: u32| {
+        v3(OwnerAction {
+            done_when: "manual".into(),
+            after: vec![format!("tag:example-org/tool:v{n}")],
+            ..good()
+        })
+    };
+    let mut rows: Vec<(String, Value)> = (1..=4)
+        .map(|n| {
+            (
+                "row-a1".to_string(),
+                stored(
+                    &format!("a{n}"),
+                    &format!("2026-12-03T09:0{n}:00Z"),
+                    &tag(n),
+                ),
+            )
+        })
+        .collect();
+    rows.push((
+        "row-a2".to_string(),
+        stored("b1", "2026-12-03T09:09:00Z", &tag(9)),
+    ));
+    let f = fold(&rows, &[], None, NOW);
+    let mut gh = FakeGh::default();
+    for n in [1, 2, 3, 4, 9] {
+        gh.answers.insert(
+            format!("/repos/example-org/tool/git/ref/tags/v{n}"),
+            (200, json!({"ref": format!("refs/tags/v{n}")})),
+        );
+    }
+    let global = resolve::Budget::new(120);
+    let agents = resolve::AgentBudgets::new(2);
+    let mut p = resolve::Pass::new(&mut gh, "example-org", NOW, global.clone(), BTreeMap::new())
+        .with_agents(agents.clone());
+    let out = resolve::evaluate(&mut p, &f.open, &[], |_| true).await;
+    assert_eq!(p.reads, 3, "2 for a1, 1 for a2");
+    assert_eq!(
+        state(&out, "b1").0,
+        "ready",
+        "a2's read is not starved by a1"
+    );
+    let ready_a1 = ["a1", "a2", "a3", "a4"]
+        .iter()
+        .filter(|id| state(&out, id).0 == "ready")
+        .count();
+    assert_eq!(
+        ready_a1, 2,
+        "a1's other items wait, blocked, never falsely ready"
+    );
+    assert_eq!(global.used(NOW), 3);
+    // the default pass without per-agent shares is unchanged
+    assert_eq!(resolve::AGENT_CHECKS_PER_HOUR * 3, resolve::CHECKS_PER_HOUR);
+}
