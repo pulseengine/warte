@@ -2424,8 +2424,7 @@ async fn api_agent_owner_action(
     let Some(agent_row) = mine.iter().next().cloned() else {
         return plain(StatusCode::CONFLICT, "register the agent first");
     };
-    let (rows, dones) = oa::resolve::load(&state).await;
-    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    let f = oa::resolve::folded(&state).await;
     if let Some(d) = oa::duplicate_of(&f.open, &a, &dw) {
         return Json(serde_json::json!({"id": d.id, "status": "duplicate"})).into_response();
     }
@@ -2443,13 +2442,27 @@ async fn api_agent_owner_action(
             ),
         );
     }
-    // a capped queue per agent (MAX_OPEN_PER_AGENT); a duplicate above still answers
+    // item:<id> names an owner action, open or resolved (REQ-OWNERACT-006)
+    let known = |id: &str| f.open.iter().chain(f.resolved.iter()).any(|i| i.id == id);
+    for c in a.after_conds().unwrap_or_default() {
+        if let oa::DoneWhen::Item { id } = &c {
+            if !known(id) {
+                return plain(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &format!("after: item:{id} is not an owner action"),
+                );
+            }
+        }
+    }
+    // a capped queue per agent: 20 open for v1 and v2, 100 for v3
+    // (REQ-OWNERACT-007); a stale item no longer counts, and a duplicate
+    // above still answers
     let open_mine = f
         .open
         .iter()
-        .filter(|i| mine.contains(&i.agent_row))
+        .filter(|i| mine.contains(&i.agent_row) && !i.is_stale())
         .count();
-    if open_mine >= oa::MAX_OPEN_PER_AGENT {
+    if open_mine >= oa::open_cap(a.schema_version) {
         return plain(
             StatusCode::TOO_MANY_REQUESTS,
             &format!(
@@ -2468,7 +2481,7 @@ async fn api_agent_owner_action(
     if !oa::resolve::put(&state, &agent_row, oa::KIND, &content).await {
         return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
     }
-    let status = if oa::resolve::at_intake(&state, &agent_row, &id, &dw).await {
+    let status = if oa::resolve::at_intake(&state, &agent_row, &id).await {
         "resolved"
     } else {
         "open"
@@ -2553,9 +2566,8 @@ async fn api_agent_owner_actions(
 ) -> axum::response::Response {
     use crate::owneractions as oa;
     let (_, mine) = inbox_scope(&state, &name).await;
-    let (rows, dones) = oa::resolve::load(&state).await;
-    let ghe = owner_ghe(&state);
-    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    // the poster sees its stale items too (REQ-OWNERACT-007)
+    let f = oa::resolve::folded(&state).await;
     let items: Vec<&oa::Item> = f
         .open
         .iter()
@@ -2566,12 +2578,14 @@ async fn api_agent_owner_actions(
 }
 
 /// The open owner actions (REQ-OWNERACT-002), signed-in only: each with the
-/// posting agent's name, and the refused rows counted by reason.
+/// posting agent's name, its state and what it waits on, and the refused
+/// rows counted by reason. Stale items are the poster's only (REQ-OWNERACT-007).
 async fn api_owner_actions(State(state): State<AppState>) -> axum::response::Response {
     let (f, chores, names) = ranked_chores(&state).await;
     let open: Vec<serde_json::Value> = f
         .open
         .iter()
+        .filter(|i| !i.is_stale())
         .map(|i| {
             let mut v = serde_json::to_value(i).unwrap_or(serde_json::Value::Null);
             v["agent"] = names.get(&i.agent_row).cloned().unwrap_or_default().into();
@@ -2606,8 +2620,11 @@ pub async fn owner_actions_partial(
     };
     let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
     let owner = who.role == crate::login::Role::Owner;
-    axum::response::Html(oa::ranked_view(&decisions, &chores, &f.refused, &csrf, owner) + &reruns)
-        .into_response()
+    let blocked = oa::blocked_view(&f, &names);
+    axum::response::Html(
+        oa::ranked_view(&decisions, &chores, &blocked, &f.refused, &csrf, owner) + &reruns,
+    )
+    .into_response()
 }
 
 /// Every chore on the owner, ranked (REQ-OWNERACT-005): the open posted
@@ -2623,9 +2640,7 @@ async fn ranked_chores(
 ) {
     use crate::owneractions as oa;
     let now = crate::hub::now();
-    let (rows, dones) = oa::resolve::load(state).await;
-    let ghe = owner_ghe(state);
-    let f = oa::fold(&rows, &dones, ghe.as_deref(), now);
+    let f = oa::resolve::folded(state).await;
     let names = agent_names(state).await;
     let red = crate::dashboard::red_runs_within(state, now, 14).await;
     let org = crate::routing::run::org_of(state);
@@ -2715,9 +2730,7 @@ async fn api_owner_action_done(
     let Ok(req) = serde_json::from_slice::<OwnerActionDoneRequest>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a done request");
     };
-    let (rows, dones) = oa::resolve::load(&state).await;
-    let ghe = owner_ghe(&state);
-    let f = oa::fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
+    let f = oa::resolve::folded(&state).await;
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let (agent_row, done) = match oa::mark_done(&f.open, &req.id, &now) {
         Ok(x) => x,
@@ -2727,6 +2740,8 @@ async fn api_owner_action_done(
     if !oa::resolve::put(&state, &agent_row, oa::DONE_KIND, &content).await {
         return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
     }
+    // an item waiting on this one is ready now (REQ-OWNERACT-007)
+    oa::resolve::refresh(&state).await;
     tracing::info!(user = %who.name, id = %req.id, "owner action done");
     (StatusCode::CREATED, Json(content)).into_response()
 }

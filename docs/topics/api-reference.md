@@ -127,6 +127,18 @@ context, when it was asked, and every option with its pros and cons. Below
 them it lists the decisions answered in the last 14 days: the answer, when,
 and how it was given.
 
+## Owner actions (REQ-OWNERACT-001..009)
+
+```
+POST /api/agents/{name}/owner-actions        # right owner_actions:write (or agents:data); owner-action.v1, v2 or v3
+POST /api/agents/{name}/owner-actions/list   # right owner_actions:write (or agents:data); its own items, stale ones included
+GET  /api/owner-actions                      # signed-in; open items with state and waiting_on, stale ones left out
+POST /api/owner-actions/done  {"id": "..."}  # the owner, this origin, the session's CSRF token
+```
+
+Both agent routes are bound to the token's own agent name. See
+`warte docs owner-actions` for the shapes, the conditions and the states.
+
 ## Reviews (REQ-PRREVIEW-001)
 
 ```

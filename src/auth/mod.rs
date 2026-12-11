@@ -237,6 +237,30 @@ pub const RIGHT_LANES_RUN: &str = "lanes:run";
 /// findings of the repositories assigned to its agent. Never a default right.
 pub const RIGHT_LANES_FINDINGS: &str = "lanes:findings";
 
+/// A session posts and lists its own owner actions (REQ-OWNERACT-009).
+/// `agents:data` stays accepted on both routes ([`ALSO_ACCEPTED`]).
+pub const RIGHT_OWNER_ACTIONS: &str = "owner_actions:write";
+
+/// Routes that also accept an older right besides their own: (pattern,
+/// right). The owner-action routes needed `agents:data` before
+/// `owner_actions:write` existed, and tokens minted then keep working.
+pub const ALSO_ACCEPTED: [(&str, &str); 2] = [
+    ("/api/agents/{id}/owner-actions", "agents:data"),
+    ("/api/agents/{id}/owner-actions/list", "agents:data"),
+];
+
+/// Every right that opens `rule`: its own and any [`ALSO_ACCEPTED`].
+pub fn rights_for(rule: &RouteRule) -> Vec<&'static str> {
+    let mut v = vec![rule.right];
+    v.extend(
+        ALSO_ACCEPTED
+            .iter()
+            .filter(|(p, _)| *p == rule.pattern)
+            .map(|(_, r)| *r),
+    );
+    v
+}
+
 /// The read routes `agents:read` opens, and whose id each names.
 pub const AGENT_READ_ROUTES: [(&str, Binding); 3] = [
     ("/api/agents", Binding::None),
@@ -421,17 +445,18 @@ pub const MUTATING_ROUTES: [RouteRule; 28] = [
         right: "agents:data",
         binding: Binding::TokenAgent,
     },
-    // a session queues an action for the owner and reads its own (REQ-OWNERACT-001)
+    // a session queues an action for the owner and reads its own
+    // (REQ-OWNERACT-001, -009); agents:data is also accepted (ALSO_ACCEPTED)
     RouteRule {
         method: "POST",
         pattern: "/api/agents/{id}/owner-actions",
-        right: "agents:data",
+        right: RIGHT_OWNER_ACTIONS,
         binding: Binding::TokenAgent,
     },
     RouteRule {
         method: "POST",
         pattern: "/api/agents/{id}/owner-actions/list",
-        right: "agents:data",
+        right: RIGHT_OWNER_ACTIONS,
         binding: Binding::TokenAgent,
     },
     // a session asks warte to re-run its own failed run (REQ-GHTOKEN-009)
@@ -670,7 +695,7 @@ fn authorize(
     body_name: Option<&str>,
 ) -> bool {
     let has = |r: &str| info.rights.iter().any(|x| x == r);
-    if !has(rule.right) {
+    if !rights_for(rule).into_iter().any(has) {
         return false;
     }
     let named = match rule.binding {

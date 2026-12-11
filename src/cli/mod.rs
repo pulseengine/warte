@@ -472,8 +472,9 @@ pub enum AgentClientCommands {
     /// Owner actions (REQ-OWNERACT-001): ask the owner for something only the
     /// owner can do, and see what became of it
     Action {
+        // boxed: the v3 post's arguments make it the largest variant
         #[command(subcommand)]
-        action: OwnerActionCommands,
+        action: Box<OwnerActionCommands>,
     },
     /// Submit or list workflow changes (REQ-WFPUSH-001): a signed commit
     /// that changes workflow files goes to the owner for approval in warte
@@ -564,8 +565,8 @@ pub enum OwnerActionCommands {
     /// Queue an action for the owner: exit 0 with its id, 1 when warte refuses
     /// it (the reason on stderr), 2 when warte cannot be reached
     Post {
-        /// push, merge, rerun, review, setting or confirm
-        #[arg(long, value_parser = ["push", "merge", "rerun", "review", "setting", "confirm"])]
+        /// push, merge, rerun, review, setting or confirm; label or tag-go (v3)
+        #[arg(long, value_parser = ["push", "merge", "rerun", "review", "setting", "confirm", "label", "tag-go"])]
         action: String,
         /// The repository, owner/name
         #[arg(long)]
@@ -583,7 +584,8 @@ pub enum OwnerActionCommands {
         #[arg(long)]
         why: String,
         /// pr-merged:<owner/name>#<n>, run-success:<owner/name>:<run-id>,
-        /// branch-at:<owner/name>:<branch>:<sha> or manual
+        /// branch-at:<owner/name>:<branch>:<sha> or manual; with v3 also any
+        /// condition --after takes
         #[arg(long)]
         done_when: String,
         /// What happens when it is done, and what stays stuck if not (one
@@ -599,6 +601,19 @@ pub enum OwnerActionCommands {
         /// (repeatable); v2
         #[arg(long = "waits-on", value_name = "ID")]
         waits_on: Vec<String>,
+        /// A condition that must hold before the item is shown to the owner
+        /// (repeatable, at most 10): pr-merged, run-success, branch-at,
+        /// workflow-green:<owner/name>:<file>:<sha|branch>,
+        /// tag:<owner/name>:<tag>, rule:<owner/name>:<branch>:merge_queue,
+        /// rule:<owner/name>:<branch>:context=<name> or item:<id>. With it
+        /// the post is v3 (REQ-OWNERACT-006) and needs --unblocks
+        #[arg(long = "after", value_name = "COND")]
+        after: Vec<String>,
+        /// Push only: the branch head (40 hex) the push was prepared against;
+        /// the item is stale once the branch is elsewhere. v3, with
+        /// --done-when branch-at
+        #[arg(long = "expect-sha", value_name = "SHA")]
+        expect_sha: Option<String>,
         #[command(flatten)]
         conn: AgentConn,
     },

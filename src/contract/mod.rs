@@ -239,6 +239,14 @@ pub fn current_contract() -> AgentContract {
                 auth_required: true,
                 required_right: right_for("/api/agents/{id}/findings/fixed"),
             },
+            ContractOperation {
+                name: "post_owner_action".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "owner-action.v1 | v2 | v3 (schema_version 1..3; v3 adds after, expect_sha, label, tag-go); agents:data is also accepted".to_string(),
+                response_type: "{ id, status: open|resolved|duplicate }; 422 refused with the reason; 429 too many open".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/owner-actions"),
+            },
         ],
         data_types: vec![
             ContractDataType {
@@ -288,7 +296,7 @@ mod tests {
     fn test_agent_contract() {
         let contract = current_contract();
         assert_eq!(contract.version, "0.1.0");
-        assert_eq!(contract.operations.len(), 18);
+        assert_eq!(contract.operations.len(), 19);
         assert_eq!(contract.data_types.len(), 3);
 
         // Every operation requires auth; every mutating route's right is listed.

@@ -1537,7 +1537,7 @@ pub mod cli {
                 format,
             } => return crate::routing::client::inbox(conn, kinds, &format).await,
             AgentClientCommands::Action { action } => {
-                return crate::owneractions::client::run(action).await
+                return crate::owneractions::client::run(*action).await
             }
             AgentClientCommands::WorkflowChange { action } => {
                 return match action {

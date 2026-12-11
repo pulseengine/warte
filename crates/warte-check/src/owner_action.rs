@@ -11,8 +11,16 @@ use std::fmt;
 /// action warte reads; a change is a new version, announced on the seam first.
 pub const SCHEMA_VERSION: u32 = 1;
 /// The newest action version: v2 adds `unblocks`, `reversible` and
-/// `waits_on` (REQ-OWNERACT-005). v1 posts keep working.
-pub const ACTION_SCHEMA_MAX: u32 = 2;
+/// `waits_on` (REQ-OWNERACT-005); v3 adds `after`, `expect_sha` and the
+/// actions `label` and `tag-go` (REQ-OWNERACT-006). v1 and v2 posts keep
+/// working.
+pub const ACTION_SCHEMA_MAX: u32 = 3;
+/// At most this many conditions in `after`.
+pub const AFTER_MAX: usize = 10;
+/// A status-check context name in `rule:…:context=<name>`, at most this long.
+pub const CONTEXT_MAX: usize = 100;
+/// A workflow file name in `workflow-green`, at most this long.
+pub const WORKFLOW_MAX: usize = 100;
 /// `unblocks`: one line, short enough for a phone (owner, 2026-12-03).
 pub const UNBLOCKS_MAX: usize = 160;
 /// At most this many other items one item waits on.
@@ -31,6 +39,9 @@ pub const POSTED_BY_MAX: usize = 80;
 /// Open items one agent may have at a time: more is refused, so one
 /// misbehaving session cannot flood the owner's queue.
 pub const MAX_OPEN_PER_AGENT: usize = 20;
+/// The same for a v3 post (REQ-OWNERACT-007): a v3 item waits until its
+/// conditions hold, so an agent may queue more of them ahead.
+pub const MAX_OPEN_PER_AGENT_V3: usize = 100;
 /// Days after which an open item is marked stale.
 pub const STALE_DAYS: i64 = 7;
 
@@ -43,16 +54,23 @@ pub enum Action {
     Review,
     Setting,
     Confirm,
+    /// v3: put a label on a pull request or issue.
+    Label,
+    /// v3: the owner's go for a release tag.
+    #[serde(rename = "tag-go")]
+    TagGo,
 }
 
 impl Action {
-    pub const ALL: [Action; 6] = [
+    pub const ALL: [Action; 8] = [
         Action::Push,
         Action::Merge,
         Action::Rerun,
         Action::Review,
         Action::Setting,
         Action::Confirm,
+        Action::Label,
+        Action::TagGo,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -63,6 +81,8 @@ impl Action {
             Action::Review => "review",
             Action::Setting => "setting",
             Action::Confirm => "confirm",
+            Action::Label => "label",
+            Action::TagGo => "tag-go",
         }
     }
 
@@ -71,7 +91,9 @@ impl Action {
     }
 }
 
-/// When an item is done without the owner saying so.
+/// A condition (conditions v1): when an item is done without the owner
+/// saying so (`done_when`), and since v3 what must hold before it is ready
+/// (`after`). v1 and v2 posts know the first four forms only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoneWhen {
     PrMerged {
@@ -88,6 +110,47 @@ pub enum DoneWhen {
         sha: String,
     },
     Manual,
+    /// v3: the latest run of the workflow file on the head sha or branch
+    /// completed with conclusion success.
+    WorkflowGreen {
+        repo: String,
+        workflow: String,
+        /// A 40-hex sha (lowercase) or a branch name.
+        at: String,
+    },
+    /// v3: the tag exists.
+    Tag {
+        repo: String,
+        tag: String,
+    },
+    /// v3: an active ruleset on the branch requires a merge queue.
+    RuleMergeQueue {
+        repo: String,
+        branch: String,
+    },
+    /// v3: an active ruleset on the branch requires this status check.
+    RuleContext {
+        repo: String,
+        branch: String,
+        context: String,
+    },
+    /// v3: that owner action is resolved.
+    Item {
+        id: String,
+    },
+}
+
+fn sha40(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn workflow_ok(w: &str) -> bool {
+    (w.ends_with(".yml") || w.ends_with(".yaml"))
+        && w.len() > 4
+        && w.len() <= WORKFLOW_MAX
+        && !w.starts_with('.')
+        && w.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 impl DoneWhen {
@@ -133,7 +196,7 @@ impl DoneWhen {
             if !branch_ok(branch) {
                 return bad("branch-at: not a branch name");
             }
-            if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !sha40(sha) {
                 return bad("branch-at needs a 40-character commit sha");
             }
             return Ok(DoneWhen::BranchAt {
@@ -145,13 +208,114 @@ impl DoneWhen {
         bad("not pr-merged, run-success, branch-at or manual")
     }
 
-    /// The repository warte reads to resolve it; none for `manual`.
+    /// Conditions v1 (REQ-OWNERACT-006): the four forms of [`DoneWhen::parse`]
+    /// and `workflow-green:<repo>:<file>:<sha|branch>`, `tag:<repo>:<tag>`,
+    /// `rule:<repo>:<branch>:merge_queue`,
+    /// `rule:<repo>:<branch>:context=<name>` and `item:<id>`. `field` heads
+    /// the error; `manual` is accepted only when `manual_ok` (done_when).
+    pub fn parse_cond(field: &str, s: &str, manual_ok: bool) -> Result<DoneWhen, String> {
+        let bad = |why: &str| Err(format!("{field}: {why}"));
+        let repo_ok = |r: &str| check_repo(r).map_err(|e| format!("{field}: {e}"));
+        if s == "manual" {
+            return if manual_ok {
+                Ok(DoneWhen::Manual)
+            } else {
+                bad("manual is for done_when only")
+            };
+        }
+        if s.starts_with("pr-merged:")
+            || s.starts_with("run-success:")
+            || s.starts_with("branch-at:")
+        {
+            return DoneWhen::parse(s)
+                .map_err(|e| format!("{field}: {}", e.strip_prefix("done_when: ").unwrap_or(&e)));
+        }
+        if let Some(rest) = s.strip_prefix("workflow-green:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            let [repo, wf, at] = parts[..] else {
+                return bad("workflow-green needs <owner/name>:<workflow file>:<sha or branch>");
+            };
+            repo_ok(repo)?;
+            if !workflow_ok(wf) {
+                return bad("workflow-green: not a workflow file name (.yml or .yaml)");
+            }
+            let at = if sha40(at) {
+                at.to_ascii_lowercase()
+            } else if branch_ok(at) {
+                at.to_string()
+            } else {
+                return bad("workflow-green: not a 40-character sha or a branch name");
+            };
+            return Ok(DoneWhen::WorkflowGreen {
+                repo: repo.to_string(),
+                workflow: wf.to_string(),
+                at,
+            });
+        }
+        if let Some(rest) = s.strip_prefix("tag:") {
+            let Some((repo, tag)) = rest.split_once(':') else {
+                return bad("tag needs <owner/name>:<tag>");
+            };
+            repo_ok(repo)?;
+            if !branch_ok(tag) || tag.len() > 100 {
+                return bad("tag: not a tag name");
+            }
+            return Ok(DoneWhen::Tag {
+                repo: repo.to_string(),
+                tag: tag.to_string(),
+            });
+        }
+        if let Some(rest) = s.strip_prefix("rule:") {
+            let mut it = rest.splitn(3, ':');
+            let (Some(repo), Some(branch), Some(what)) = (it.next(), it.next(), it.next()) else {
+                return bad("rule needs <owner/name>:<branch>:merge_queue or :context=<name>");
+            };
+            repo_ok(repo)?;
+            if !branch_ok(branch) {
+                return bad("rule: not a branch name");
+            }
+            if what == "merge_queue" {
+                return Ok(DoneWhen::RuleMergeQueue {
+                    repo: repo.to_string(),
+                    branch: branch.to_string(),
+                });
+            }
+            let Some(ctx) = what.strip_prefix("context=") else {
+                return bad("rule: merge_queue or context=<name>");
+            };
+            if ctx.trim().is_empty()
+                || ctx.trim() != ctx
+                || ctx.chars().count() > CONTEXT_MAX
+                || ctx.chars().any(char::is_control)
+            {
+                return bad("rule: context is 1 to 100 characters, no control characters");
+            }
+            return Ok(DoneWhen::RuleContext {
+                repo: repo.to_string(),
+                branch: branch.to_string(),
+                context: ctx.to_string(),
+            });
+        }
+        if let Some(id) = s.strip_prefix("item:") {
+            if !id_ok(id) {
+                return bad("item needs an owner-action id");
+            }
+            return Ok(DoneWhen::Item { id: id.to_string() });
+        }
+        bad("not pr-merged, run-success, branch-at, workflow-green, tag, rule, item or manual")
+    }
+
+    /// The repository warte reads to resolve it; none for `manual` and `item`.
     pub fn repo(&self) -> Option<&str> {
         match self {
             DoneWhen::PrMerged { repo, .. }
             | DoneWhen::RunSuccess { repo, .. }
-            | DoneWhen::BranchAt { repo, .. } => Some(repo),
-            DoneWhen::Manual => None,
+            | DoneWhen::BranchAt { repo, .. }
+            | DoneWhen::WorkflowGreen { repo, .. }
+            | DoneWhen::Tag { repo, .. }
+            | DoneWhen::RuleMergeQueue { repo, .. }
+            | DoneWhen::RuleContext { repo, .. } => Some(repo),
+            DoneWhen::Manual | DoneWhen::Item { .. } => None,
         }
     }
 }
@@ -165,6 +329,19 @@ impl fmt::Display for DoneWhen {
                 write!(f, "branch-at:{repo}:{branch}:{sha}")
             }
             DoneWhen::Manual => f.write_str("manual"),
+            DoneWhen::WorkflowGreen { repo, workflow, at } => {
+                write!(f, "workflow-green:{repo}:{workflow}:{at}")
+            }
+            DoneWhen::Tag { repo, tag } => write!(f, "tag:{repo}:{tag}"),
+            DoneWhen::RuleMergeQueue { repo, branch } => {
+                write!(f, "rule:{repo}:{branch}:merge_queue")
+            }
+            DoneWhen::RuleContext {
+                repo,
+                branch,
+                context,
+            } => write!(f, "rule:{repo}:{branch}:context={context}"),
+            DoneWhen::Item { id } => write!(f, "item:{id}"),
         }
     }
 }
@@ -258,6 +435,13 @@ pub struct OwnerAction {
     /// v2: ids of other open owner actions this one needs first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits_on: Vec<String>,
+    /// v3: conditions that must all hold before the item is ready.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    /// v3, push only: the branch head (40 hex) the push was prepared
+    /// against. The item is stale once the branch is elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_sha: Option<String>,
 }
 
 /// An id as warte hands it out: letters, digits and `-`.
@@ -268,6 +452,14 @@ pub fn id_ok(s: &str) -> bool {
 impl OwnerAction {
     /// The intake rules; the parsed `done_when` when the action passes.
     pub fn check(&self, ghe_host: Option<&str>) -> Result<DoneWhen, String> {
+        let v3_only = !self.after.is_empty()
+            || self.expect_sha.is_some()
+            || matches!(self.action, Action::Label | Action::TagGo);
+        if self.schema_version < 3 && v3_only {
+            return Err(
+                "schema_version: after, expect_sha, label and tag-go need schema_version 3".into(),
+            );
+        }
         match self.schema_version {
             1 => {
                 if self.unblocks.is_some() || self.reversible.is_some() || !self.waits_on.is_empty()
@@ -278,7 +470,7 @@ impl OwnerAction {
                     );
                 }
             }
-            2 => {
+            2 | 3 => {
                 one_line(
                     "unblocks",
                     self.unblocks.as_deref().unwrap_or(""),
@@ -319,20 +511,72 @@ impl OwnerAction {
         if let Some(p) = &self.posted_by {
             one_line("posted_by", p, POSTED_BY_MAX)?;
         }
-        DoneWhen::parse(&self.done_when)
+        if self.schema_version < 3 {
+            return DoneWhen::parse(&self.done_when);
+        }
+        let done = DoneWhen::parse_cond("done_when", &self.done_when, true)?;
+        self.after_conds()?;
+        if let Some(sha) = &self.expect_sha {
+            if self.action != Action::Push {
+                return Err("expect_sha: push items only".into());
+            }
+            if !sha40(sha) {
+                return Err("expect_sha: a 40-character commit sha".into());
+            }
+            let same_repo = matches!(&done, DoneWhen::BranchAt { repo, .. } if repo.eq_ignore_ascii_case(&self.repo));
+            if !same_repo {
+                return Err(
+                    "expect_sha: needs done_when branch-at:<repo>:<branch>:<sha> on the item's repo"
+                        .into(),
+                );
+            }
+        }
+        Ok(done)
+    }
+
+    /// The parsed `after` conditions (v3), or the first broken one.
+    pub fn after_conds(&self) -> Result<Vec<DoneWhen>, String> {
+        if self.after.len() > AFTER_MAX {
+            return Err(format!("after: at most {AFTER_MAX} conditions"));
+        }
+        self.after
+            .iter()
+            .map(|c| DoneWhen::parse_cond("after", c, false))
+            .collect()
+    }
+
+    /// The branch a push with `expect_sha` goes to: its done_when's branch.
+    pub fn push_branch(&self) -> Option<(String, String, String)> {
+        let sha = self.expect_sha.as_ref()?;
+        match DoneWhen::parse(&self.done_when).ok()? {
+            DoneWhen::BranchAt { repo, branch, .. } => {
+                Some((repo, branch, sha.to_ascii_lowercase()))
+            }
+            _ => None,
+        }
     }
 
     /// Whether the step can be undone: as posted, else by the action (rerun,
-    /// review and push can; merge, setting and confirm cannot).
+    /// review, push and label can; merge, setting, confirm and tag-go cannot).
     pub fn is_reversible(&self) -> bool {
         self.reversible.unwrap_or(matches!(
             self.action,
-            Action::Rerun | Action::Review | Action::Push
+            Action::Rerun | Action::Review | Action::Push | Action::Label
         ))
     }
 
-    /// Two actions with the same key are one item.
+    /// Two actions with the same key are one item. A v3 push's expect_sha
+    /// is part of it: a push prepared against another head is a new item,
+    /// which supersedes the older one.
     pub fn dedup_key(&self, done: &DoneWhen) -> String {
+        let key = self.dedup_base(done);
+        match &self.expect_sha {
+            Some(sha) => format!("{key}\u{1f}expect\u{1f}{}", sha.to_ascii_lowercase()),
+            None => key,
+        }
+    }
+
+    fn dedup_base(&self, done: &DoneWhen) -> String {
         match done {
             DoneWhen::Manual => format!(
                 "{}\u{1f}{}\u{1f}manual\u{1f}{}",

@@ -228,7 +228,7 @@ fn cli_prints_only_the_token_on_stdout() {
 // ── REQ-API-004: rights and agent binding on the mutating routes ─────────
 
 /// Every right a route can require, plus the agent-binding override.
-const ALL_RIGHTS: [&str; 17] = [
+const ALL_RIGHTS: [&str; 18] = [
     "agents:register",
     "agents:heartbeat",
     "agents:data",
@@ -245,6 +245,7 @@ const ALL_RIGHTS: [&str; 17] = [
     "push:claim",
     "lanes:run",
     "lanes:findings",
+    "owner_actions:write",
     "agents:any",
 ];
 
@@ -263,8 +264,8 @@ const ROUTES: [(&str, &str); 28] = [
     ("/api/agents/{id}/github-token", "github:token"),
     ("/api/agents/{id}/inbox", "agents:data"),
     ("/api/agents/{id}/inbox/ack", "agents:data"),
-    ("/api/agents/{id}/owner-actions", "agents:data"),
-    ("/api/agents/{id}/owner-actions/list", "agents:data"),
+    ("/api/agents/{id}/owner-actions", "owner_actions:write"),
+    ("/api/agents/{id}/owner-actions/list", "owner_actions:write"),
     ("/api/agents/{id}/rerun", "github:token"),
     ("/api/agents/{id}/workflow-changes", "github:token"),
     ("/api/agents/{id}/workflow-changes/list", "github:token"),
@@ -324,11 +325,17 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
 async fn every_route_refuses_a_token_lacking_its_right_with_403() {
     let s = start(tempfile::tempdir().unwrap()).await;
     for (path, right) in ROUTES {
-        // Every right but this one, and the agent matches: only the right is missing.
+        // Every right but this one (and an older right the route also
+        // accepts), and the agent matches: only the right is missing.
+        let also: Vec<&str> = warte::auth::ALSO_ACCEPTED
+            .iter()
+            .filter(|(p, _)| *p == path)
+            .map(|(_, r)| *r)
+            .collect();
         let others: Vec<&str> = ALL_RIGHTS
             .iter()
             .copied()
-            .filter(|r| *r != right && *r != "agents:any")
+            .filter(|r| *r != right && *r != "agents:any" && !also.contains(r))
             .collect();
         let t = token_with(&s, "a1", &others);
         assert_eq!(post_as(&s, path, "a1", Some(&t)).await, 403, "{path}");
@@ -368,6 +375,27 @@ async fn every_route_accepts_a_token_with_its_right() {
         {
             assert!(got < 300, "{path} with only {right}: {got}");
         }
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-009
+#[tokio::test]
+async fn owner_action_routes_take_owner_actions_write_and_still_agents_data() {
+    let s = start(tempfile::tempdir().unwrap()).await;
+    assert!(warte::auth::is_known_right("owner_actions:write"));
+    for path in [
+        "/api/agents/{id}/owner-actions",
+        "/api/agents/{id}/owner-actions/list",
+    ] {
+        for right in ["owner_actions:write", "agents:data"] {
+            let t = token_with(&s, "a1", &[right]);
+            let got = post_as(&s, path, "a1", Some(&t)).await;
+            assert!(got < 300, "{path} with only {right}: {got}");
+            // bound to the token's own agent
+            assert_eq!(post_as(&s, path, "b2", Some(&t)).await, 403, "{path}");
+        }
+        let t = token_with(&s, "a1", &["agents:heartbeat", "agents:register"]);
+        assert_eq!(post_as(&s, path, "a1", Some(&t)).await, 403, "{path}");
     }
 }
 

@@ -11,6 +11,8 @@
 use serde_json::{Map, Value};
 use sqlx::SqlitePool;
 
+pub mod window;
+
 pub const SCHEMA_VERSION: u64 = 1;
 pub const MAX_FLOWS: u64 = 100;
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -26,7 +28,7 @@ const KEYS: [&str; 9] = [
     "always_open_kinds",
 ];
 /// The system's time zone database; a timezone must name a file in it.
-const ZONEINFO: [&str; 2] = ["/usr/share/zoneinfo", "/var/db/timezone/zoneinfo"];
+pub(crate) const ZONEINFO: [&str; 2] = ["/usr/share/zoneinfo", "/var/db/timezone/zoneinfo"];
 
 fn hhmm(s: &str) -> bool {
     let b = s.as_bytes();
@@ -97,7 +99,7 @@ fn spans(doc: &Map<String, Value>, key: &str, min: usize) -> Result<Option<Value
 
 /// An ISO 8601 date-time or date as a UTC instant; without an offset it is
 /// read as UTC, which is enough to order `from` and `to`.
-fn instant(s: &str) -> Option<i64> {
+pub(crate) fn instant(s: &str) -> Option<i64> {
     if let Ok(d) = chrono::DateTime::parse_from_rfc3339(s) {
         return Some(d.timestamp());
     }

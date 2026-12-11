@@ -4,6 +4,24 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.77 — 2026-12-11
+
+- **Owner actions that wait for each other** (REQ-OWNERACT-006..009, `warte docs owner-actions`). A session can queue a whole chain ahead; the owner sees an item only when it can be done.
+  - `owner-action.v3` (`"schema_version": 3`) adds `after`: up to 10 conditions that must all hold first (`--after COND`, repeatable). It also adds `expect_sha` for push items (`--expect-sha`) and the actions `label` and `tag-go`. v1 and v2 posts are unchanged.
+  - Conditions v1 work in `after` and in a v3 `done_when`. The new kinds:
+    - `workflow-green:<repo>:<file>:<sha|branch>`: the latest run of that workflow there succeeded;
+    - `tag:<repo>:<tag>`: the tag exists;
+    - `rule:<repo>:<branch>:merge_queue` and `rule:<repo>:<branch>:context=<name>`: from the branch's active rulesets. Classic branch protection is not read, so keep those items `manual`;
+    - `item:<id>`: that owner action is resolved.
+  - Each open item is **ready**, **blocked** (with the condition it waits on) or **stale**. A push is stale when a newer push for the same branch carries another `expect_sha`, or when the branch is neither at `expect_sha` nor after it.
+  - warte computes the states at intake and every 10 minutes. It reads each distinct condition once per pass, and makes at most 120 reads an hour; past that the last answer stands.
+  - My actions ranks only ready items. Below them, a folded "N blocked" lists one line per blocked item with what it waits on, and no command. Stale items show only to their poster, in `warte agent action list`.
+  - `GET /api/owner-actions` gives `state` and `waiting_on` per item.
+  - An agent may hold 100 open items for a v3 post; v1 and v2 posts keep the limit of 20.
+  - With `[notify]` and the owner's attention schedule (`[owner_actions] owner`, else the only stored schedule), warte sends at most one "N owner actions ready" per decision window. The message carries the number only. Outside a window it sends nothing, unless an item of an always-open kind became ready.
+  - The new right `owner_actions:write` posts and lists the token's own owner actions. `agents:data` is still accepted.
+  - Migration 023 adds the item states, the answers per condition and the sent notice windows.
+
 ## v1.6.76 — 2026-12-10
 
 - **Adversarial review lanes on release candidates** (REQ-LANE-001..007, owner decision 2026-12-09, `warte docs adversarial-lanes`). With `[lanes]`, warte finds open pull requests to the default branch that change a version (`Cargo.toml` package version, `package.json`, `pyproject.toml`, `MODULE.bazel` `module(…)`), with one GraphQL search per account per scan and at most 60 file listings an hour, never twice for one head. Dependabot, `security/` branches and `[lanes] skip` repositories get no lane. After 3 clean lanes a repository gets a lane on every second candidate, after 6 on every fourth; skipped candidates are recorded.

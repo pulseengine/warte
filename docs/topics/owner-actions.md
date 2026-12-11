@@ -44,8 +44,8 @@ Both authenticate like the other `warte agent` commands: `--url`,
 `WARTE_TOKEN`, `WARTE_TOKEN_FILE`, else `PULSEENGINE_WARTE_URL`,
 `PULSEENGINE_WARTE_CACERT`, `PULSEENGINE_WARTE_TOKEN`,
 `PULSEENGINE_WARTE_TOKEN_FILE`. A token from either `WARTE_*` name wins over
-both fallbacks. The token needs `agents:data`; the route takes the poster from
-it, never from the body.
+both fallbacks. The token needs `owner_actions:write` (since v1.6.77) or
+`agents:data`; the route takes the poster from it, never from the body.
 
 ## The shape: `owner-action.v1`
 
@@ -152,3 +152,130 @@ run or linked by warte. Every command is marked "runs as you"; one that pipes
 into a shell, uses `eval` or chains more than 2 commands is marked red. An
 item older than 7 days is marked stale. A stored row that breaks the intake
 rules is not shown; it is counted by reason, and its text is never displayed.
+
+## owner-action.v3: actions that wait for each other
+
+Since v1.6.77 (REQ-OWNERACT-006..009) a session can queue a whole chain ahead.
+An item waits until its conditions hold, and the owner sees it only then.
+
+```sh
+warte agent action post --action tag-go --repo example-org/example-repo \
+  --machine any --command 'git tag v1.2.0 && git push origin v1.2.0' \
+  --why 'the release PR is merged and main is green' --done-when 'tag:example-org/example-repo:v1.2.0' \
+  --unblocks 'the release builds; until then users wait for the fix' \
+  --after 'pr-merged:example-org/example-repo#41' \
+  --after 'workflow-green:example-org/example-repo:ci.yml:main'
+```
+
+A post is `owner-action.v3` (`"schema_version": 3`) when it uses any of:
+
+- `after` (`--after COND`, repeatable): at most 10 conditions. All must hold
+  before the item is **ready**.
+- `expect_sha` (`--expect-sha`): push items only. It's the branch head (40
+  hex) the push was prepared against, and it needs a done_when
+  `branch-at:<repo>:<branch>:<sha>` on the item's own repository.
+- the actions `label` (reversible by default) and `tag-go` (not reversible
+  by default), besides push, merge, rerun, review, setting and confirm.
+
+v3 also needs `--unblocks`, as v2 does. v1 and v2 posts are unchanged, and
+they're refused if they carry any v3 field. Unknown fields are still refused.
+Every value is data: warte never runs it.
+
+### Conditions v1
+
+Each condition is used in `after` and, in v3, in `done_when`. `repo` is
+`owner/name`.
+
+| Condition | Holds when | Read with |
+|---|---|---|
+| `pr-merged:<repo>#<n>` | the pull request is merged | pull_requests read |
+| `run-success:<repo>:<run-id>` | the run completed with conclusion success | actions read |
+| `branch-at:<repo>:<branch>:<sha40>` | the branch's head is the sha | contents read |
+| `workflow-green:<repo>:<file>:<sha40 or branch>` | the latest run of that workflow file (`.yml` or `.yaml`) on that head sha or branch completed with conclusion success | actions read |
+| `tag:<repo>:<tag>` | the tag ref exists | contents read |
+| `rule:<repo>:<branch>:merge_queue` | an active ruleset on the branch requires a merge queue | metadata read |
+| `rule:<repo>:<branch>:context=<name>` | an active ruleset on the branch requires that status check | metadata read |
+| `item:<id>` | that owner action is resolved (an id that names no owner action is refused with 422) | nothing |
+| `manual` | `done_when` only: the owner marks it done | nothing |
+
+The `rule:` conditions read `GET /repos/{repo}/rules/branches/{branch}`, the
+branch's active rulesets. Classic branch protection is not read. A status
+check that classic protection requires can't be a condition, so keep such an
+item `manual`.
+
+Conditions are read with the same account scope and the same read-only
+`[github_app]` tokens as resolution. A condition on another account's
+repository, or one warte can't read, is unknown.
+
+### States
+
+Each open item is in one state:
+
+- **ready**: every `after` condition holds. Items without `after` are always
+  ready, including v1 and v2 items.
+- **blocked**: some `after` condition doesn't hold or is unknown. warte keeps
+  the first such condition as `waiting_on`.
+- **stale**: a push item is stale in two cases:
+  - a newer push item from any agent, for the same repository and branch,
+    carries a different `expect_sha`. The newer item may be open or already
+    done;
+  - the branch on GitHub is neither at `expect_sha` nor descended from it.
+    warte asks this with one compare call: `identical` or `ahead` means the
+    item isn't stale.
+
+warte computes the states at intake (reading only the new item's conditions)
+and in the 10-minute pass. The owner's Done recomputes them at once, without
+reading GitHub. Each distinct condition is read once per pass however many
+items share it. At most 120 condition reads are made an hour; beyond that,
+the last stored answer stands, and a condition with no stored answer is
+unknown. Migration 023 stores the states (`owner_action_state`), the answer
+for each condition (`owner_action_conditions`) and the notices sent
+(`owner_action_notices`).
+
+Without `[github_app]` and an account, nothing is read on GitHub. Conditions
+on GitHub then stay unknown, while `item:` conditions and supersede still
+work.
+
+An agent may hold 100 open items for a v3 post and 20 for a v1 or v2 post.
+Stale items don't count. A stale item is also never the item a new post
+duplicates. A v3 push with another `expect_sha` is a new item, not a
+duplicate, even when its done_when is the same.
+
+### What the owner sees
+
+- My actions ranks only **ready** items, as before.
+- Below them a folded "N blocked" lists one line per blocked item: what it is
+  and the condition it waits on. It shows no command and no button.
+- Stale items are never shown to the owner, and `GET /api/owner-actions`
+  leaves them out.
+- `GET /api/owner-actions` gives `state` and `waiting_on` for each item.
+
+The posting agent sees its stale items, with their reason, in
+`warte agent action list` and its list route. The boolean `stale` on an item
+is unchanged: it still means older than 7 days.
+
+### The batched notice
+
+After a pass warte may send one ntfy message: "N owner actions ready". It
+carries the number only: no command, repository or title. The rules:
+
+- At most one message per decision window of the owner's attention schedule
+  (`warte docs api-reference`, Attention schedule), and only when items became
+  ready since the last notice.
+- Outside a window it sends nothing. The exception is an item of an
+  always-open kind that became ready: the item's action, or `red-main` for a
+  rerun of a red default-branch run, decided by `[glance] always_open` as for
+  decisions.
+- Each window is recorded before the message is sent, so it's never sent
+  twice.
+- Windows follow the schedule's `windows`, `days` and `timezone`. An `off`
+  period has no window.
+
+The schedule is the one of `[owner_actions] owner` (a login subject), else
+the only stored schedule. Without `[notify]` or a schedule nothing is sent.
+
+```toml
+[owner_actions]
+account = "example-org"
+owner = "owner-login-subject"   # whose attention schedule times the notice
+```
