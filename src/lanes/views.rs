@@ -152,6 +152,7 @@ pub fn chores(findings: &[Finding], now: i64) -> Vec<Chore> {
             red: vec![],
             stale: false,
             done_when: None,
+            computer: false,
             key: Some(format!("lane-finding:{}", f.id)),
             lane: Some(LaneChore {
                 finding: f.id,

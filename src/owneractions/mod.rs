@@ -539,16 +539,24 @@ pub fn ranked_view(
                         .iter()
                         .map(|r| format!(r#" <span class="mark red">{r}</span>"#))
                         .collect();
+                    // REQ-OWNERACT-018: the GitHub page that does the step,
+                    // or the mark that it waits for the computer
                     let link = c
                         .url
                         .as_deref()
                         .map(|u| {
                             format!(
-                                r#" · <a href="{}" rel="noopener noreferrer" target="_blank">open</a>"#,
-                                esc(u)
+                                r#" · <a href="{}" rel="noopener noreferrer" target="_blank">{}</a>"#,
+                                esc(u),
+                                if u.starts_with("https://") { "open on GitHub ↗" } else { "open" }
                             )
                         })
                         .unwrap_or_default();
+                    let computer = if c.computer {
+                        r#" <span class="mark computer">computer needed</span>"#
+                    } else {
+                        ""
+                    };
                     let unblocks = match &c.unblocks {
                         Some(u) => esc(u),
                         None => r#"<span class="mark">not said</span>"#.into(),
@@ -558,7 +566,7 @@ pub fn ranked_view(
                         .as_deref()
                         .map(|cmd| {
                             format!(
-                                r#"<pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{marks}</p>"#,
+                                r#"<pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{computer}{marks}</p>"#,
                                 esc(cmd)
                             )
                         })
@@ -584,9 +592,10 @@ pub fn ranked_view(
                         _ => r#"<p class="dim">warte closes it when the condition clears.</p>"#.to_string(),
                     };
                     format!(
-                        r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · <span class="age">posted {}</span>{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
+                        r#"<li class="owner-action p{}{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · <span class="age">posted {}</span>{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
                         c.prio.rank,
                         if c.stale { " stale" } else { "" },
+                        if c.computer { " computer" } else { "" },
                         esc(c.id.as_deref().unwrap_or("")),
                         esc(&c.prio.reason),
                         esc(&c.title),
@@ -611,8 +620,14 @@ pub fn ranked_view(
     let chores_html = if chores.is_empty() {
         r#"<h3>Chores</h3><p class="empty">Nothing waits for you.</p>"#.to_string()
     } else {
+        // REQ-OWNERACT-018: hide what only the computer can do
+        let phone = if chores.iter().any(|c| c.computer) {
+            r#"<p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p>"#
+        } else {
+            ""
+        };
         format!(
-            r#"<h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p>{summary}{groups}"#
+            r#"<h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p>{phone}{summary}{groups}"#
         )
     };
     let blocked = if blocked.is_empty() {
@@ -626,6 +641,8 @@ pub fn ranked_view(
 (function () {{
   var root = document.getElementById("owner-actions");
   if (!root) return;
+  var phone = root.querySelector("input[data-phone-only]");
+  if (phone) phone.addEventListener("change", function () {{ root.classList.toggle("phone-only", phone.checked); }});
   root.querySelectorAll("li.owner-action").forEach(function (li) {{
     var s = li.querySelector(".status");
     var copy = li.querySelector("button[data-copy]");

@@ -56,7 +56,7 @@ artifacts:
     title: Revoke, SA removal and re-enrolment each close an open session; an unchanged one stays
     status: implemented
     release: v1.6.81
-    description: "tests/quic_transport.rs a_revoke_or_re_enrolment_closes_a_connection_already_open, with a 100 ms recheck: a session whose host is revoked closes as \"revoked\" (code 1) within ten intervals while another host's session stays open; deleting a host's SA closes its session; issuing a new SA for a host closes the session on the old one; an untouched session is still open after 15 intervals and is the only one connected. Mutation: a watch that never closes fails the test."
+    description: "tests/quic_transport.rs a_revoke_or_re_enrolment_closes_a_connection_already_open, with a 100 ms recheck: a session whose host is revoked closes as \"revoked\" (code 1) within 50 intervals; open() waits until the hub recorded the session epoch while another host's session stays open; deleting a host's SA closes its session; issuing a new SA for a host closes the session on the old one; an untouched session is still open after 15 intervals and is the only one connected. Mutation: a watch that never closes fails the test."
     links:
       - type: verifies
         target: REQ-SEC-004

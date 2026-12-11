@@ -2703,6 +2703,7 @@ async fn ranked_chores(
             .map(|r| (r.repo.to_ascii_lowercase(), r.run))
             .collect(),
         now,
+        web_host: owner_ghe(state).unwrap_or_default(),
     };
     // REQ-OWNERACT-014: a red run on the default branch gates merges (P1);
     // red scheduled runs fold into one P3 line

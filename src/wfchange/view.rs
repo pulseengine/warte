@@ -187,6 +187,7 @@ pub fn chores(items: &[Item], now: i64) -> Vec<crate::owneractions::priority::Ch
             red: vec![],
             stale: false,
             done_when: None,
+            computer: false,
             key: Some(format!("wf:{}", it.id)),
             lane: None,
         });

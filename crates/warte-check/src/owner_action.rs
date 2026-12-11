@@ -140,6 +140,20 @@ pub enum DoneWhen {
     },
 }
 
+/// A query value: letters, digits, `-`, `.`, `_` and `~` as they are, every
+/// other byte percent-encoded.
+fn query(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
 fn sha40(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -543,6 +557,76 @@ impl OwnerAction {
             .iter()
             .map(|c| DoneWhen::parse_cond("after", c, false))
             .collect()
+    }
+
+    /// The web page where the owner can do this step on GitHub, e.g. from a
+    /// phone (REQ-OWNERACT-018): the poster's `url` if given, else derived
+    /// from the item's conditions on `host` (github.com or the GHE host).
+    /// None for push, which has no web equivalent, and when nothing names
+    /// the pull request, run, tag or ruleset.
+    pub fn web_link(&self, host: &str) -> Option<String> {
+        if let Some(u) = &self.url {
+            return Some(u.clone());
+        }
+        let host = if host.is_empty() { "github.com" } else { host };
+        let conds: Vec<DoneWhen> =
+            std::iter::once(DoneWhen::parse_cond("done_when", &self.done_when, true).ok())
+                .chain(
+                    self.after
+                        .iter()
+                        .map(|c| DoneWhen::parse_cond("after", c, false).ok()),
+                )
+                .flatten()
+                .collect();
+        let base = |repo: &str| format!("https://{host}/{repo}");
+        let pr = || {
+            conds.iter().find_map(|c| match c {
+                DoneWhen::PrMerged { repo, number } => Some((repo.clone(), *number)),
+                _ => None,
+            })
+        };
+        match self.action {
+            Action::Merge | Action::Label => pr().map(|(r, n)| format!("{}/pull/{n}", base(&r))),
+            Action::Review => pr().map(|(r, n)| format!("{}/pull/{n}/files", base(&r))),
+            Action::Rerun => conds.iter().find_map(|c| match c {
+                DoneWhen::RunSuccess { repo, run } => {
+                    Some(format!("{}/actions/runs/{run}", base(repo)))
+                }
+                _ => None,
+            }),
+            Action::TagGo => {
+                let target = conds.iter().find_map(|c| match c {
+                    DoneWhen::WorkflowGreen { at, .. } if sha40(at) => Some(at.clone()),
+                    DoneWhen::BranchAt { sha, .. } if sha40(sha) => Some(sha.clone()),
+                    _ => None,
+                });
+                conds.iter().find_map(|c| match c {
+                    DoneWhen::Tag { repo, tag } => Some(match &target {
+                        Some(t) => format!(
+                            "{}/releases/new?tag={}&target={}",
+                            base(repo),
+                            query(tag),
+                            t.to_ascii_lowercase()
+                        ),
+                        None => format!("{}/releases/new?tag={}", base(repo), query(tag)),
+                    }),
+                    _ => None,
+                })
+            }
+            Action::Setting => conds.iter().find_map(|c| match c {
+                DoneWhen::RuleMergeQueue { repo, .. } | DoneWhen::RuleContext { repo, .. } => {
+                    Some(format!("{}/settings/rules", base(repo)))
+                }
+                _ => None,
+            }),
+            Action::Push | Action::Confirm => None,
+        }
+    }
+
+    /// Whether the step needs the owner's computer: a push, or an item no
+    /// web page is known for (REQ-OWNERACT-018).
+    pub fn needs_computer(&self, host: &str) -> bool {
+        self.action == Action::Push || self.web_link(host).is_none()
     }
 
     /// The branch a push with `expect_sha` goes to: its done_when's branch.

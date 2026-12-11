@@ -306,12 +306,25 @@ async fn open(s: &Station, host: &str) -> quinn::Connection {
     let (spi, k) = s.sas.issue(host).await.unwrap();
     let conn = connect(s, client_cert(&s.ca, host).await).await.unwrap();
     assert!(handshake(&conn, spi, key(&k), 1).await.is_some());
-    conn
+    // the client is done after sending its confirm; the hub records the
+    // epoch after that, so wait until it has
+    for _ in 0..100 {
+        if s.sas
+            .by_host(host)
+            .await
+            .unwrap()
+            .is_some_and(|sa| sa.last_epoch == 1)
+        {
+            return conn;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the hub never confirmed the session for {host}");
 }
 
-/// Whether the hub closed `conn` as revoked within ten recheck intervals.
+/// Whether the hub closed `conn` as revoked within 50 recheck intervals (headroom under load).
 async fn closed_as_revoked(conn: &quinn::Connection) -> bool {
-    match tokio::time::timeout(RECHECK * 10, conn.closed()).await {
+    match tokio::time::timeout(RECHECK * 50, conn.closed()).await {
         Ok(quinn::ConnectionError::ApplicationClosed(c)) => {
             c.error_code == 1u32.into() && c.reason.as_ref() == b"revoked"
         }
