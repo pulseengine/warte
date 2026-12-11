@@ -193,6 +193,13 @@ fn issuer_ok(issuer: &str) -> bool {
 }
 
 impl Login {
+    /// Held login state: (sessions, pending logins) (REQ-MEM-001).
+    pub fn held(&self) -> (usize, usize) {
+        let s = self.sessions.lock().map(|g| g.len()).unwrap_or(0);
+        let p = self.pending.lock().map(|g| g.len()).unwrap_or(0);
+        (s, p)
+    }
+
     pub fn new(cfg: AuthConfig) -> Result<Login, String> {
         if !issuer_ok(&cfg.issuer) {
             return Err("[auth] issuer must be an https URL".into());

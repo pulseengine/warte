@@ -282,6 +282,19 @@ pub struct Hub {
 }
 
 impl Hub {
+    /// What the hub holds in memory (REQ-MEM-001): history points, the
+    /// ledger's job ids and the history store's series names.
+    pub fn held(&self) -> Vec<(&'static str, u64)> {
+        let points = self.shared.lock().map(|s| s.p.history.len()).unwrap_or(0);
+        let ids = self.ledger.lock().map(|l| l.ids_len()).unwrap_or(0);
+        let series = self.history.get().map_or(0, |h| h.series_len());
+        vec![
+            ("hub_history_points", points as u64),
+            ("hub_ledger_job_ids", ids as u64),
+            ("history_series_names", series as u64),
+        ]
+    }
+
     /// Open (or create) a hub data directory. The layout is the original hub's:
     /// `hub-state.json` plus `ledger/`, so an existing `/var/lib/warte-hub`
     /// is read as-is.

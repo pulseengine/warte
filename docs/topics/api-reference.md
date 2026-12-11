@@ -79,7 +79,14 @@ A token carries the default agent rights (`agents:register`, `agents:data`,
 GET /api/health
 ```
 
-Returns: `{ status, instance_id, version, uptime_secs, timestamp }`
+Returns: `{ status, instance_id, version, uptime_secs, timestamp, github_cache_bytes, github_cache_evictions, memory }`.
+
+`memory` (since v1.6.82, REQ-MEM-001) has two parts:
+
+- `process`: `{ rss_kib, hwm_kib, anon_kib }` from `/proc/self/status` on Linux (VmRSS, VmHWM, RssAnon); `null` on other systems.
+- `stores`: entries each long-lived store holds, by name: `hub_history_points`, `hub_ledger_job_ids`, `history_series_names`, `machines_reports`, `north_star_observations`, `triage_queue`, `triage_done`, `triage_seen_keys`, `login_sessions`, `login_pending`, and `github_cache_bytes` (bytes). A store that is not configured is absent.
+
+Read them over time: a count that rises with the resident set names the store that grows, and a resident set that rises while every count stays flat points at the allocator rather than at warte's data.
 
 ## Agents
 

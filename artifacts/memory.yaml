@@ -1,0 +1,31 @@
+# Memory reporting (owner direction 2026-12-11, memory conscious; the
+# coordinator's working rule: every feature states its memory cost, measured
+# against these sizes).
+artifacts:
+  - id: REQ-MEM-001
+    type: requirement
+    title: /api/health reports the process's memory and how many entries each long-lived store holds
+    status: implemented
+    release: v1.6.82
+    description: "GET /api/health SHALL carry memory.process with rss_kib, hwm_kib and anon_kib read from /proc/self/status on Linux (null elsewhere, never estimated), and memory.stores with the entry count of each long-lived store: the hub's history points, the hub ledger's held job ids, the history store's series names, the machines' held reports, the north star observations, the triage queue, done list and seen keys, the login sessions and pending logins, and the GitHub cache bytes. A store not configured is absent. Reading the counts takes each store's lock once and copies nothing. Memory cost of this feature: none held; one small map per request."
+    fields:
+      category: functional
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T03:00:00Z
+
+  - id: TEST-MEM-001
+    type: verification
+    title: Health carries the memory section; the hub's counts follow what it ingests
+    status: implemented
+    release: v1.6.82
+    description: "tests/health_uptime.rs health_reports_the_process_memory_and_each_store: through the router, memory.process has rss_kib > 0 and hwm_kib >= rss_kib on Linux and is null elsewhere, and memory.stores has github_cache_bytes. tests/hub.rs the_hub_reports_what_it_holds: a fresh hub holds 0 job ids and 0 series names; two ledger records sent twice are held as 2; one snapshot adds one history point. src/memory.rs the_status_fields_are_read_in_kib parses VmRSS, VmHWM and RssAnon and refuses a status without them. Fails with the ledger count returning 0."
+    links:
+      - type: verifies
+        target: REQ-MEM-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T03:00:00Z

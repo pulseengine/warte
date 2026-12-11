@@ -4,6 +4,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **`/api/health` reports memory** (REQ-MEM-001): the process's resident set, peak and anonymous memory on Linux, and the number of entries each long-lived store holds, as the baseline for every later feature's memory cost.
 - **A frame sealed for the other transport channel is refused and counted as `wrong_channel`** (REQ-SEC-005). warte now builds against relay falcon-v1.143.1, whose verify checks the channel id; the wire format is unchanged. Health also lists the `busy` count added in v1.6.81.
 
 ## v1.6.81 — 2026-12-11

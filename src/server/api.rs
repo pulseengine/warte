@@ -352,6 +352,9 @@ struct HealthResponse {
     github_cache_bytes: u64,
     /// Entries dropped to keep those caches under their cap.
     github_cache_evictions: u64,
+    /// The process's resident set and each long-lived store's size
+    /// (REQ-MEM-001).
+    memory: crate::memory::Memory,
 }
 
 // ── Agents: queue and admission (#55) ─────────────────────────────
@@ -1556,6 +1559,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
             .load(std::sync::atomic::Ordering::Relaxed),
         github_cache_evictions: crate::ghsource::ETAG_EVICTIONS_ALL
             .load(std::sync::atomic::Ordering::Relaxed),
+        memory: crate::memory::collect(&state),
     })
 }
 

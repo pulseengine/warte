@@ -42,6 +42,7 @@ pub mod jobs;
 pub mod jsonl;
 pub mod lanes;
 pub mod login;
+pub mod memory;
 pub mod migrate;
 pub mod nav;
 pub mod news;

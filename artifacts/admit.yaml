@@ -32,3 +32,20 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-22T19:30:00Z
+
+  - id: REQ-QUEUE-006
+    type: requirement
+    title: Admission says "trace missing" for a code change with no requirement or rivet artifact
+    status: approved
+    release: v1.6.82
+    description: "Owner decision trace-fix, 2026-12-12. `warte admit --trace` SHALL check the branch locally (git diff against the default branch plus the branch's commit messages): a change is code when it touches .rs, .py, .ts, .js, .c, .h, .go, .bzl, .wit or .aadl files or a BUILD file, and traced when it changes a rivet artifact YAML or cites REQ-, FEAT-, SWREQ- or a rivet verifies marker. An untraced code change prints 'trace missing' with the changed code files. Only a count (repository, traced or not) is posted to warte; no GitHub API is used. warte SHALL keep each repository's 30-day untraced rate from its merged-PR scan by the same rule, show it on Health, and list flagged-then-fixed PRs so they can be sampled. Advisory by default; a repository the owner lists in [admission] trace_blocking turns 'trace missing' into hold (exit 11). Memory: one counter row per repository per day. Kill criterion: of 20 flagged-then-fixed PRs, more than 5 cite an unrelated requirement; then replace the rule with rivet checking that the changed files are traced."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-QUEUE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T02:30:00Z
