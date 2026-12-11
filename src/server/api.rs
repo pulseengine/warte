@@ -2303,13 +2303,32 @@ pub async fn decisions_partial(
     let ds = crate::decisions::open(&rows, &answers, &always_open(&state));
     let now = crate::hub::now();
     let recent = crate::decisions::answered_recent(&rows, &answers, now);
-    axum::response::Html(crate::decisions::page(
-        &ds,
-        &recent,
-        &state.tokens.csrf_token(&session),
-        now,
-    ))
+    let closed = crate::decisions::closed_recent(&rows, &answers, now);
+    let last_seen = agents_last_seen(&state).await;
+    let csrf = state.tokens.csrf_token(&session);
+    axum::response::Html(crate::decisions::page(&crate::decisions::Board {
+        open: &ds,
+        answered: &recent,
+        closed: &closed,
+        last_seen: &last_seen,
+        csrf: &csrf,
+        now_s: now,
+    }))
     .into_response()
+}
+
+/// Each agents row's last heartbeat (REQ-DECIDE-003), epoch seconds. Not
+/// the rows posted on it: warte writes rows on an agent's row itself
+/// (answers, alerts, lanes), so they are no sign the agent lives.
+async fn agents_last_seen(state: &AppState) -> std::collections::BTreeMap<String, i64> {
+    state
+        .agents
+        .list()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| a.last_heartbeat.map(|t| (a.id, t.timestamp())))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -2512,9 +2531,12 @@ async fn api_agent_rerun(
     let Ok(req) = serde_json::from_slice::<crate::rerun::Request>(&body) else {
         return plain(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "not a re-run request (repo, run; no other fields)",
+            "not a re-run request (repo, run, reason; no other fields)",
         );
     };
+    if let Err(why) = crate::rerun::valid_reason(&req.reason) {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, why);
+    }
     let (_, mine) = inbox_scope(&state, &name).await;
     let Some(agent_row) = mine.iter().next().cloned() else {
         return plain(StatusCode::CONFLICT, "register the agent first");
@@ -2522,7 +2544,14 @@ async fn api_agent_rerun(
     let _one = b.rerun_lock.lock().await;
     let prior = crate::rerun::count(&crate::rerun::load(&state).await, &req.repo, req.run);
     let done = match b
-        .rerun(&name, &req.repo, req.run, prior, crate::hub::now())
+        .rerun(
+            &name,
+            &req.repo,
+            req.run,
+            req.reason.trim(),
+            prior,
+            crate::hub::now(),
+        )
         .await
     {
         Ok(d) => d,
@@ -2540,12 +2569,14 @@ async fn api_agent_rerun(
         at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         conclusion: done.conclusion,
         event: done.event,
+        reason: req.reason.trim().to_string(),
+        jobs: done.jobs,
     };
     let content = serde_json::to_value(&row).unwrap_or(serde_json::Value::Null);
     if !crate::owneractions::resolve::put(&state, &agent_row, crate::rerun::KIND, &content).await {
         tracing::error!(agent = %name, run = req.run, "re-run done but not recorded");
     }
-    tracing::info!(agent = %name, repo = %req.repo, run = req.run, "re-run through warte");
+    tracing::info!(agent = %name, repo = %req.repo, run = req.run, jobs = %row.jobs.join(", "), "re-run through warte");
     (
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -2613,11 +2644,18 @@ pub async fn owner_actions_partial(
     let (drows, answers) = decision_rows(&state).await;
     let mut ds = crate::decisions::open(&drows, &answers, &always_open(&state));
     ds.sort_by_key(|d| crate::decisions::prio(d).0);
-    let decisions = if ds.is_empty() {
-        r#"<h3>Decisions</h3><p class="empty">No decision waits for you.</p>"#.to_string()
-    } else {
-        crate::decisions::view(&ds, &csrf)
-    };
+    let now = crate::hub::now();
+    let recent = crate::decisions::answered_recent(&drows, &answers, now);
+    let closed = crate::decisions::closed_recent(&drows, &answers, now);
+    let last_seen = agents_last_seen(&state).await;
+    let decisions = crate::decisions::view(&crate::decisions::Board {
+        open: &ds,
+        answered: &recent,
+        closed: &closed,
+        last_seen: &last_seen,
+        csrf: &csrf,
+        now_s: now,
+    });
     let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
     let owner = who.role == crate::login::Role::Owner;
     let blocked = oa::blocked_view(&f, &names);

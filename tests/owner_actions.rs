@@ -826,6 +826,17 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     assert!(!html.contains("<i>change"), "titles escaped");
 }
 
+fn decisions_view(open: &[warte::decisions::Decision]) -> String {
+    warte::decisions::view(&warte::decisions::Board {
+        open,
+        answered: &[],
+        closed: &[],
+        last_seen: &BTreeMap::new(),
+        csrf: "tok",
+        now_s: 0,
+    })
+}
+
 // rivet: verifies REQ-OWNERACT-005
 #[test]
 fn a_decision_shows_its_case_against_or_a_red_mark() {
@@ -850,7 +861,7 @@ fn a_decision_shows_its_case_against_or_a_red_mark() {
                        "options": [{"id": "a", "label": "A"}]}),
         urgent: false,
     };
-    let html = warte::decisions::view(std::slice::from_ref(&d), "tok");
+    let html = decisions_view(std::slice::from_ref(&d));
     assert!(html.contains("P2: needs your decision"));
     assert!(html.contains("<b>Against:</b> &lt;script&gt;"), "{html}");
     let none = warte::decisions::Decision {
@@ -859,7 +870,7 @@ fn a_decision_shows_its_case_against_or_a_red_mark() {
         urgent: true,
         ..d
     };
-    let html = warte::decisions::view(&[none], "tok");
+    let html = decisions_view(&[none]);
     assert!(html.contains("no case against given"));
     assert!(html.contains("P1: an always-open kind"));
 }
@@ -1654,6 +1665,14 @@ fn my_actions_shows_ready_items_folds_the_blocked_and_hides_the_stale() {
     let html = warte::owneractions::view(&f, &names, "tok");
     assert!(html.contains("gh pr merge 12 --squash"), "{html}");
     assert!(html.contains("<summary>1 blocked</summary>"), "{html}");
+    assert!(
+        html.contains(r#"<span class="age">posted "#),
+        "an age, not a raw timestamp: {html}"
+    );
+    assert!(
+        html.contains("sending…") && html.contains("✓ Done"),
+        "the Done click shows what happens"
+    );
     assert!(html.contains("waits on <code>tag:example-org/tool:v9</code>"));
     assert!(html.contains("&lt;i&gt;tag&lt;/i&gt;"), "escaped");
     // no command and no button for a blocked item, nothing of a stale one

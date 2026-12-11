@@ -101,6 +101,7 @@ fn inv() -> Inventory {
         shadowing: Some(Shadowing {
             at: 1,
             shims_on_path: false,
+            pinned: None,
             tools: vec![Shadowed {
                 tool: "rivet".into(),
                 path: "/Users/secret/.cargo/bin/rivet".into(),
@@ -186,6 +187,54 @@ fn drift_findings_name_unpinned_tools_failed_jobs_and_old_plugins() {
     // a git hash is not a version: no finding either way
     assert!(!all.contains("plugin github"), "{all}");
     assert!(!all.contains("/Users/secret"), "{all}");
+}
+
+// rivet: verifies REQ-PROBE-020
+#[test]
+fn varve_drift_expects_shims_first_in_pinned_sessions_and_none_in_unpinned_ones() {
+    use warte::probe::{findings, Seen};
+    let now = 1_800_000_000;
+    let case = |pinned: Option<bool>, on_path: bool| -> String {
+        let mut i = inv();
+        i.scheduled.clear();
+        i.plugins.clear();
+        let sh = i.shadowing.as_mut().unwrap();
+        sh.pinned = pinned;
+        sh.shims_on_path = on_path;
+        let seen = vec![Seen {
+            report: report("mac", i),
+            received_at: now,
+            via: "probe".into(),
+            cert_until: None,
+        }];
+        findings(&seen, now)
+            .into_iter()
+            .filter(|f| f.text.contains("varve") || f.text.contains("shadows"))
+            .map(|f| f.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // unpinned without shims: as intended, nothing
+    assert_eq!(case(Some(false), false), "");
+    // unpinned with shims: drift
+    assert_eq!(
+        case(Some(false), true),
+        "varve's shims are on the PATH of an unpinned agent session"
+    );
+    // pinned without shims: drift, named as pinned
+    assert!(
+        case(Some(true), false)
+            .starts_with("varve's shims are not on a pinned agent session's PATH: 1 tool(s)"),
+        "{}",
+        case(Some(true), false)
+    );
+    // pinned with shims, one tool earlier on the PATH: that tool
+    assert_eq!(
+        case(Some(true), true),
+        "rivet 0.38.0 from cargo install shadows varve's pinned shim on agents' PATH"
+    );
+    // a record from an older warte keeps the old rule
+    assert!(case(None, false).starts_with("varve's shims are not on agents' PATH"));
 }
 
 // rivet: verifies REQ-PROBE-010

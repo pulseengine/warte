@@ -339,7 +339,7 @@ artifacts:
     title: Re-runs go through warte, only for the agent's own failed or cancelled run, at most twice, and no token carries actions:write
     status: verified
     release: v1.6.72
-    description: "tests/github_token.rs an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice, against a mock of GitHub: without the grant 403; with actions:write on pulseengine/warte, a failed push run is re-run with a token minted for warte alone with actions write and revoked afterwards; a cancelled scheduled run is re-run; a run started by hand, a passed run, a running run and an unknown run are refused (409, 409, 409, 404); a repository outside the grant and one not assigned are 403; another agent's token on the path is 403, no token 401, an unknown field 422; the third re-run of one run is 429, also for another agent; 3 rerun.v1 rows on the asking agent, 3 rerun lines in the audit and no token in it. only_a_finished_failed_or_cancelled_run_not_started_by_hand_is_re_run: 3 allowed and 7 refused cases. actions_write_never_joins_a_token_even_with_the_grant: with the grant, asking for actions write is 403 and the default token carries actions read."
+    description: "tests/github_token.rs an_agent_re_runs_its_own_failed_run_through_warte_once_with_a_reason_and_the_jobs_named, against a mock of GitHub: without the grant 403; with actions:write on pulseengine/warte, a failed push run is re-run with a token minted for warte alone with actions write and revoked afterwards; a cancelled scheduled run is re-run; a run started by hand, a passed run, a running run and an unknown run are refused (409, 409, 409, 404); a repository outside the grant and one not assigned are 403; another agent's token on the path is 403, no token 401, an unknown field 422; the third re-run of one run is 429, also for another agent; 3 rerun.v1 rows on the asking agent, 3 rerun lines in the audit and no token in it. only_a_finished_failed_or_cancelled_run_not_started_by_hand_is_re_run: 3 allowed and 7 refused cases. actions_write_never_joins_a_token_even_with_the_grant: with the grant, asking for actions write is 403 and the default token carries actions read."
     links:
       - type: verifies
         target: REQ-GHTOKEN-009
@@ -378,3 +378,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-09T21:00:00Z
+
+  - id: REQ-GHTOKEN-011
+    type: requirement
+    title: "An agent re-runs a run at most once, with a one-line reason, and warte records the jobs it restarted"
+    status: verified
+    release: v1.6.77
+    description: "Owner decision 2026-12-10 (session re-runs, option A): re-runs stay in warte. Agents together SHALL re-run one run at most once; a further re-run is the owner's (429). `warte agent rerun` SHALL require `--reason`, and POST /api/agents/{name}/rerun SHALL refuse with 422, re-running nothing, a reason that is missing, empty, longer than 200 characters or holds a control character such as a line break. Before the re-run warte SHALL read the run's latest job list with the same one-repository token and record the names of the failed, cancelled and timed-out jobs (at most 20, each at most 100 characters). The rerun.v1 row SHALL carry the reason and the jobs, the token audit's rerun line SHALL name both, and My actions SHALL show both, HTML-escaped. Rows written before v1.6.77 have neither and still show."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T10:00:00Z
+
+  - id: TEST-GHTOKEN-008
+    type: verification
+    title: One re-run per run, a reason required, and the restarted jobs named
+    status: verified
+    release: v1.6.77
+    description: "tests/github_token.rs an_agent_re_runs_its_own_failed_run_through_warte_once_with_a_reason_and_the_jobs_named: max is 1; a missing, blank, two-line and 201-character reason are 422; the second re-run of a run is 429 for the same and for another agent, and only 2 re-runs reach the mock; the row holds the reason and the jobs Clippy and Playwright E2E but not the passed Build; the audit line names both. the_re_run_line_names_the_jobs_and_the_reason_escaped_and_bounded: 30 failed jobs give 20 names, a 300-character name is cut to 100, passed, skipped and running jobs are not named; the reason rules; My actions escapes the reason and job names and still shows a row without them."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-011
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T10:00:00Z

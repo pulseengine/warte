@@ -491,7 +491,7 @@ pub fn ranked_view(
                         _ => r#"<p class="dim">warte closes it when the condition clears.</p>"#.to_string(),
                     };
                     format!(
-                        r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · {}{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
+                        r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · <span class="age">posted {}</span>{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
                         c.prio.rank,
                         if c.stale { " stale" } else { "" },
                         esc(c.id.as_deref().unwrap_or("")),
@@ -504,7 +504,7 @@ pub fn ranked_view(
                         if c.reversible { "yes" } else { "no" },
                         esc(&c.from),
                         posted_by,
-                        esc(&c.at),
+                        esc(&crate::decisions::ago(&c.at, crate::hub::now())),
                         c.done_when
                             .as_deref()
                             .map(|d| format!(" · done when {}", esc(d)))
@@ -536,9 +536,16 @@ pub fn ranked_view(
     }});
     var done = li.querySelector("button[data-done]");
     if (done) done.addEventListener("click", function () {{
+      var btns = li.querySelectorAll("button");
+      btns.forEach(function (x) {{ x.disabled = true; }});
+      s.className = "status"; s.textContent = "sending…";
       fetch("api/owner-actions/done", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify({{id: li.dataset.id}})}})
-        .then(function (r) {{ return r.text().then(function (t) {{ s.textContent = r.ok ? "Done." : t; if (r.ok) li.querySelectorAll("button").forEach(function (x) {{ x.disabled = true; }}); }}); }})
-        .catch(function () {{ s.textContent = "Could not reach warte."; }});
+        .then(function (r) {{ return r.text().then(function (t) {{
+          if (!r.ok) {{ s.className = "status err"; s.textContent = t; btns.forEach(function (x) {{ x.disabled = false; }}); return; }}
+          li.classList.add("done"); s.className = "status ok"; s.textContent = "✓ Done: it leaves the list";
+          setTimeout(function () {{ li.style.opacity = "0"; setTimeout(function () {{ li.remove(); }}, 400); }}, 2000);
+        }}); }})
+        .catch(function () {{ s.className = "status err"; s.textContent = "Could not reach warte."; btns.forEach(function (x) {{ x.disabled = false; }}); }});
     }});
 {lane_js}  }});
 }})();

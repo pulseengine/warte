@@ -124,6 +124,22 @@ async fn a_run(Path((_o, _n, run)): Path<(String, String, u64)>, headers: Header
         .into_response()
 }
 
+/// The jobs of a planted run: two failed or cancelled, one passed.
+async fn run_jobs(
+    Path((_o, _n, _run)): Path<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    if !bearer(&headers).starts_with("ghs_planted") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(json!({"total_count": 3, "jobs": [
+        {"name": "Build", "conclusion": "success"},
+        {"name": "Clippy", "conclusion": "failure"},
+        {"name": "Playwright E2E", "conclusion": "cancelled"}
+    ]}))
+    .into_response()
+}
+
 async fn rerun_failed(
     State(m): State<Mock>,
     Path((_o, _n, run)): Path<(String, String, u64)>,
@@ -235,6 +251,7 @@ async fn start(per_agent: u32) -> T {
         )
         .route("/installation/token", delete(revoke))
         .route("/repos/{o}/{n}/actions/runs/{run}", get(a_run))
+        .route("/repos/{o}/{n}/actions/runs/{run}/jobs", get(run_jobs))
         .route(
             "/repos/{o}/{n}/actions/runs/{run}/rerun-failed-jobs",
             post(rerun_failed),
@@ -1019,14 +1036,15 @@ async fn rerun(t: &T, path_agent: &str, bearer: Option<&str>, body: Value) -> (u
 }
 
 // rivet: verifies REQ-GHTOKEN-009
+// rivet: verifies REQ-GHTOKEN-011
 #[tokio::test]
-async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
+async fn an_agent_re_runs_its_own_failed_run_through_warte_once_with_a_reason_and_the_jobs_named() {
     let t = start(12).await;
     assign(&t, "a1", &["pulseengine/warte", "pulseengine/rivet"]).await;
     assign(&t, "b2", &["pulseengine/warte"]).await;
     let a1 = tok(&t, "a1", &["github:token"]);
     let b2 = tok(&t, "b2", &["github:token"]);
-    let run = |n: u64| json!({"repo": "pulseengine/warte", "run": n});
+    let run = |n: u64| json!({"repo": "pulseengine/warte", "run": n, "reason": "Playwright timed out on a slow runner"});
     // planted: no grant yet
     let (s, why) = rerun(&t, "a1", Some(&a1), run(101)).await;
     assert_eq!(s, 403, "{why}");
@@ -1047,7 +1065,7 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
     let v: Value = serde_json::from_str(&v).unwrap();
     assert_eq!(
         (v["reruns"].as_u64(), v["max"].as_u64()),
-        (Some(1), Some(2))
+        (Some(1), Some(1))
     );
     {
         let g = t.gh.lock().unwrap();
@@ -1077,7 +1095,7 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
         &t,
         "a1",
         Some(&a1),
-        json!({"repo": "pulseengine/rivet", "run": 101}),
+        json!({"repo": "pulseengine/rivet", "run": 101, "reason": "r"}),
     )
     .await;
     assert_eq!(s, 403);
@@ -1085,7 +1103,7 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
         &t,
         "a1",
         Some(&a1),
-        json!({"repo": "pulseengine/sigil", "run": 101}),
+        json!({"repo": "pulseengine/sigil", "run": 101, "reason": "r"}),
     )
     .await;
     assert_eq!(s, 403);
@@ -1098,14 +1116,21 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
         &t,
         "a1",
         Some(&a1),
-        json!({"repo": "pulseengine/warte", "run": 101, "jobs": "all"}),
+        json!({"repo": "pulseengine/warte", "run": 101, "reason": "r", "jobs": "all"}),
     )
     .await;
     assert_eq!(s, 422);
-    // a second re-run of 101, then the cap: the third is refused, whichever
-    // agent asks
-    let (s, v) = rerun(&t, "a1", Some(&a1), run(101)).await;
-    assert_eq!(s, 201, "{v}");
+    // planted: no reason, an empty one, two lines, one too long (REQ-GHTOKEN-011)
+    for body in [
+        json!({"repo": "pulseengine/warte", "run": 102}),
+        json!({"repo": "pulseengine/warte", "run": 102, "reason": "  "}),
+        json!({"repo": "pulseengine/warte", "run": 102, "reason": "red\ngit push"}),
+        json!({"repo": "pulseengine/warte", "run": 102, "reason": "x".repeat(201)}),
+    ] {
+        let (s, why) = rerun(&t, "a1", Some(&a1), body.clone()).await;
+        assert_eq!(s, 422, "{body}: {why}");
+    }
+    // the cap: a second re-run of 101 is refused, whichever agent asks
     let (s, why) = rerun(&t, "a1", Some(&a1), run(101)).await;
     assert_eq!(s, 429, "{why}");
     assert!(why.contains("owner"), "{why}");
@@ -1121,7 +1146,7 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
     let (s, _) = rerun(&t, "b2", Some(&b2), run(101)).await;
     assert_eq!(s, 429);
     let asked: Vec<u64> = t.gh.lock().unwrap().reruns.iter().map(|r| r.0).collect();
-    assert_eq!(asked, [101, 102, 101]);
+    assert_eq!(asked, [101, 102], "nothing refused reached GitHub");
     // each re-run is a rerun.v1 row on the asking agent, and the audit names it
     let db = warte::db::Database::connect(&t.config.db_path)
         .await
@@ -1132,7 +1157,7 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
     .fetch_all(db.pool())
     .await
     .unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|(a, _)| a == "row-a1"));
     let first: Value = serde_json::from_str(&rows[0].1).unwrap();
     assert_eq!(
@@ -1143,8 +1168,18 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_at_most_twice() {
         ),
         (Some(101), Some("failure"), Some("push"))
     );
+    assert_eq!(first["reason"], "Playwright timed out on a slow runner");
+    assert_eq!(
+        first["jobs"],
+        json!(["Clippy", "Playwright E2E"]),
+        "the passed job is not named"
+    );
     let audit = std::fs::read_to_string(t.dir.path().join("github-tokens.jsonl")).unwrap();
-    assert_eq!(audit.matches("\"rerun\"").count(), 3);
+    assert_eq!(audit.matches("\"rerun\"").count(), 2);
+    assert!(
+        audit.contains("jobs: Clippy, Playwright E2E; reason: Playwright timed out"),
+        "{audit}"
+    );
     assert!(
         !audit.contains("ghs_planted"),
         "the audit never holds a token"
@@ -1197,4 +1232,60 @@ async fn checks_read_may_be_configured_but_is_in_no_default() {
     bad.permissions.insert("statuses".into(), "read".into());
     let e = bad.check().unwrap_err();
     assert!(e.contains("is not one of") && e.contains("checks"), "{e}");
+}
+
+// rivet: verifies REQ-GHTOKEN-011
+#[test]
+fn the_re_run_line_names_the_jobs_and_the_reason_escaped_and_bounded() {
+    use warte::ghtoken::failed_jobs;
+    // only failed, cancelled and timed-out jobs; at most 20, 100 characters
+    let many: Vec<Value> = (0..30)
+        .map(|i| json!({"name": format!("job{i}"), "conclusion": "failure"}))
+        .collect();
+    assert_eq!(failed_jobs(&json!({"jobs": many})).len(), 20);
+    let one = failed_jobs(&json!({"jobs": [
+        {"name": "x".repeat(300), "conclusion": "timed_out"},
+        {"name": "ok", "conclusion": "success"},
+        {"name": "skipped", "conclusion": "skipped"},
+        {"name": "running", "conclusion": null}
+    ]}));
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].chars().count(), 100);
+    assert!(failed_jobs(&json!({})).is_empty());
+    // the reason: one line, 1 to 200 characters
+    use warte::rerun::valid_reason;
+    assert!(valid_reason("Playwright timed out").is_ok());
+    assert!(valid_reason(&"x".repeat(200)).is_ok());
+    for bad in ["", "   ", "a\nb", "a\rb", "a\tb", &"x".repeat(201)] {
+        assert!(valid_reason(bad).is_err(), "{bad:?}");
+    }
+    // My actions: the jobs and the reason, escaped; rows before v1.6.77 still show
+    let now = chrono::Utc::now();
+    let at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let rows = vec![
+        (
+            "row-a1".to_string(),
+            json!({"schema_version": 1, "repo": "example-org/tool", "run": 7, "at": at,
+                   "conclusion": "failure", "event": "push",
+                   "reason": "<b>flaky</b> runner", "jobs": ["Clippy", "E2E <x>"]}),
+        ),
+        (
+            "row-a1".to_string(),
+            json!({"schema_version": 1, "repo": "example-org/tool", "run": 6, "at": at,
+                   "conclusion": "cancelled", "event": "schedule"}),
+        ),
+    ];
+    let names = std::collections::BTreeMap::from([("row-a1".to_string(), "a1".to_string())]);
+    let html = warte::rerun::view(&rows, &names, now.timestamp());
+    assert!(html.contains("jobs: Clippy, E2E &lt;x&gt;"), "{html}");
+    assert!(
+        html.contains("why: &lt;b&gt;flaky&lt;/b&gt; runner"),
+        "{html}"
+    );
+    assert!(!html.contains("<b>flaky"), "{html}");
+    assert!(
+        html.contains("run 6</a> in example-org/tool (cancelled by schedule)</li>"),
+        "{html}"
+    );
+    assert!(html.contains("at most once per run"), "{html}");
 }

@@ -30,6 +30,11 @@ async fn main() -> anyhow::Result<()> {
                 config.bind = bind;
             }
             let db = Database::connect(&config.db_path).await?;
+            // REQ-STORE-004: the schema the server starts on, for rehearsals
+            match db.schema_version().await {
+                Some(v) => tracing::info!("database schema at migration {v:03}"),
+                None => tracing::warn!("database schema version unknown"),
+            }
             server::serve(config, db).await?;
         }
 

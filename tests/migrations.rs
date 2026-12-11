@@ -69,3 +69,22 @@ async fn a_database_from_an_earlier_release_still_opens() {
     let err = Database::connect(&path).await.err().expect("refused");
     assert!(format!("{err:#}").contains("modified"), "{err:#}");
 }
+
+// rivet: verifies REQ-STORE-004
+#[tokio::test]
+async fn the_database_reports_the_newest_migration_it_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::connect(&dir.path().join("state.db"))
+        .await
+        .unwrap();
+    let newest = MIGRATOR.iter().map(|m| m.version).max().unwrap();
+    assert!(newest >= 23, "the migrator lost files");
+    assert_eq!(db.schema_version().await, Some(newest));
+    // negative control: a failed newest migration is not reported as applied
+    sqlx::query("UPDATE _sqlx_migrations SET success = 0 WHERE version = ?")
+        .bind(newest)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(db.schema_version().await, Some(newest - 1));
+}

@@ -302,7 +302,7 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
                            "machine": "any", "command": "gh run rerun 9", "why": "red",
                            "done_when": "manual"})
     } else if path.ends_with("/rerun") {
-        serde_json::json!({"repo": "example-org/tool", "run": 9})
+        serde_json::json!({"repo": "example-org/tool", "run": 9, "reason": "flaky runner"})
     } else if path.ends_with("/data") {
         serde_json::json!({"data_type": "notice", "content": "x"})
     } else if path.ends_with("/grant") {

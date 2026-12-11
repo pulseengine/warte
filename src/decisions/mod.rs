@@ -162,6 +162,21 @@ pub fn case_against(why: &str) -> (Option<String>, Option<String>) {
     (part(a, "Against:", w), part(w, "Wrong if:", a))
 }
 
+/// The reasoning in `recommended_why` before its "Against:" or "Wrong if:"
+/// clause, which are shown on their own lines (REQ-DECIDE-003).
+pub fn why_head(why: &str) -> &str {
+    let cut = ["Against:", "Wrong if:"]
+        .iter()
+        .filter_map(|label| {
+            why.match_indices(label)
+                .map(|(i, _)| i)
+                .find(|&i| i == 0 || why[..i].ends_with(char::is_whitespace))
+        })
+        .min()
+        .unwrap_or(why.len());
+    why[..cut].trim()
+}
+
 /// A decision's rank (REQ-OWNERACT-005): P1 for an always-open kind, else P2.
 pub fn prio(d: &Decision) -> (u8, &'static str) {
     if d.urgent {
@@ -248,6 +263,86 @@ pub fn answered_recent(rows: &[(String, Value)], answers: &[Value], now_s: i64) 
     out
 }
 
+/// A decision that closed without an answer given in warte (REQ-DECIDE-003):
+/// withdrawn or superseded by its agent, answered outside warte, or a
+/// revision nobody answered that a newer revision replaced.
+#[derive(Debug, Clone)]
+pub struct Closed {
+    /// The notice at the revision that closed.
+    pub notice: Value,
+    /// What happened, in plain words.
+    pub why: String,
+    /// When: the `created_at` of the revision that closed or replaced it.
+    pub at: String,
+}
+
+/// The decisions that closed without a warte answer in the last
+/// [`ANSWERED_DAYS`], newest first. Read from the notice rows alone: the
+/// newest revision's status (`withdrawn`, `superseded`, or `answered` with no
+/// answer row), and the newest earlier revision when it went unanswered.
+pub fn closed_recent(rows: &[(String, Value)], answers: &[Value], now_s: i64) -> Vec<Closed> {
+    let recent = |ts: &str| epoch(ts).is_some_and(|t| now_s - t <= ANSWERED_DAYS * 86400);
+    let mut out = Vec::new();
+    for (id, (_, n)) in newest(rows) {
+        if n["kind"] != "needs-decision" {
+            continue;
+        }
+        let rev = n["revision"].as_u64().unwrap_or(0);
+        let at = n["created_at"].as_str().unwrap_or("").to_string();
+        if !recent(&at) {
+            continue;
+        }
+        let status = n["status"].as_str().unwrap_or("open");
+        let why = match status {
+            "withdrawn" => Some("withdrawn by the agent".to_string()),
+            "superseded" => Some("superseded by the agent".to_string()),
+            "answered" if !answered(answers, &id, rev) => {
+                let chosen = n["answer"]["option_id"].as_str().map(|o| {
+                    n["options"]
+                        .as_array()
+                        .and_then(|x| x.iter().find(|x| x["id"] == o))
+                        .and_then(|x| x["label"].as_str())
+                        .unwrap_or(o)
+                        .to_string()
+                });
+                Some(match chosen {
+                    Some(c) => format!("answered outside warte: {c}"),
+                    None => "answered outside warte".to_string(),
+                })
+            }
+            _ => None,
+        };
+        let gone = matches!(status, "withdrawn" | "superseded");
+        if let Some(why) = why {
+            out.push(Closed {
+                notice: n.clone(),
+                why,
+                at: at.clone(),
+            });
+        }
+        if rev > 1 && !gone {
+            let prev = rows
+                .iter()
+                .map(|(_, o)| o)
+                .filter(|o| o["id"] == id.as_str())
+                .filter(|o| o["revision"].as_u64().is_some_and(|r| r < rev))
+                .max_by_key(|o| o["revision"].as_u64().unwrap_or(0));
+            if let Some(p) = prev {
+                let pr = p["revision"].as_u64().unwrap_or(0);
+                if !answered(answers, &id, pr) {
+                    out.push(Closed {
+                        notice: p.clone(),
+                        why: format!("replaced by revision {rev}"),
+                        at,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out
+}
+
 fn strings(v: &Value) -> Vec<String> {
     match v {
         Value::Array(a) => a
@@ -271,135 +366,398 @@ fn list(class: &str, label: &str, items: &[String]) -> String {
     format!(r#"<div class="{class}"><b>{label}</b><ul>{li}</ul></div>"#)
 }
 
-/// The Decisions view for My actions: the open cards only.
-pub fn view(ds: &[Decision], csrf: &str) -> String {
-    page(ds, &[], csrf, crate::hub::now())
+/// A decision older than this many days carries the amber "check it still
+/// applies" badge. It is never hidden for its age.
+pub const OUTDATED_DAYS: i64 = 7;
+
+/// "just now", "12 min ago", "5 h ago", "3 d ago".
+fn rel(d: i64) -> String {
+    let d = d.max(0);
+    if d < 120 {
+        "just now".to_string()
+    } else if d < 7200 {
+        format!("{} min ago", d / 60)
+    } else if d < 2 * 86400 {
+        format!("{} h ago", d / 3600)
+    } else {
+        format!("{} d ago", d / 86400)
+    }
 }
 
-/// The Decisions page: what to decide first (question, the agent's context,
-/// when it was asked), each option with its pros and cons, then the
-/// decisions answered in the last [`ANSWERED_DAYS`].
-pub fn page(ds: &[Decision], recent: &[Answered], csrf: &str, now_s: i64) -> String {
+fn utc(t: i64) -> String {
+    chrono::DateTime::from_timestamp(t, 0)
+        .map(|x| x.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default()
+}
+
+/// When the decision was first asked: `opened_at` (revision 1's time, carried
+/// through revisions), else `created_at`.
+fn asked_at(n: &Value) -> Option<i64> {
+    n["opened_at"]
+        .as_str()
+        .and_then(epoch)
+        .or_else(|| n["created_at"].as_str().and_then(epoch))
+}
+
+/// What a Decisions view shows: the open decisions, what was answered and
+/// what closed without an answer, and when each asking agent was last seen.
+pub struct Board<'a> {
+    pub open: &'a [Decision],
+    pub answered: &'a [Answered],
+    pub closed: &'a [Closed],
+    /// The asking agents' last sign of life (epoch seconds), by agents row id.
+    pub last_seen: &'a BTreeMap<String, i64>,
+    pub csrf: &'a str,
+    pub now_s: i64,
+}
+
+/// One open decision as a compact card (REQ-DECIDE-003): title, agent, repo
+/// and age in the header, the question, the options as buttons; everything
+/// else folded into Details.
+fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
     let esc = crate::dashboard::fleet::esc;
-    let cards: String = ds
+    let n = &d.notice;
+    let rev = n["revision"].as_u64().unwrap_or(0);
+    let rec = n["recommended"].as_str().unwrap_or("");
+    let options = n["options"].as_array().cloned().unwrap_or_default();
+    let label_of = |x: &Value| {
+        x["label"]
+            .as_str()
+            .unwrap_or(x["id"].as_str().unwrap_or(""))
+            .to_string()
+    };
+    let buttons: String = options
         .iter()
-        .map(|d| {
-            let n = &d.notice;
-            let rec = n["recommended"].as_str().unwrap_or("");
-            let options = n["options"].as_array().cloned().unwrap_or_default();
-            let opts: String = options
-                .iter()
-                .map(|x| {
-                    let id = x["id"].as_str().unwrap_or("");
-                    format!(
-                        r#"<li class="option{}"><button type="button" class="btn-small" data-option="{}">{}{}</button> {}{}{}</li>"#,
-                        if id == rec { " recommended" } else { "" },
-                        esc(id),
-                        esc(x["label"].as_str().unwrap_or(id)),
-                        if id == rec { " (recommended)" } else { "" },
-                        esc(x["description"].as_str().unwrap_or("")),
-                        list("pros", "For", &strings(&x["pros"])),
-                        list("cons", "Against", &strings(&x["cons"])),
-                    )
-                })
-                .collect();
-            let why = n["recommended_why"].as_str().unwrap_or("");
-            let (against, wrong_if) = case_against(why);
-            let any_cons = options.iter().any(|x| !strings(&x["cons"]).is_empty());
-            let case = match against {
-                Some(a) => format!(
-                    r#"<p><b>Against:</b> {}</p>{}"#,
-                    esc(&a),
-                    wrong_if
-                        .map(|w| format!(r#"<p><b>Wrong if:</b> {}</p>"#, esc(&w)))
-                        .unwrap_or_default()
-                ),
-                None if any_cons => String::new(),
-                None => r#"<p><span class="mark red">no case against given</span></p>"#.into(),
-            };
-            let why_p = if why.is_empty() {
-                String::new()
-            } else {
-                format!(r#"<p><b>Why the recommendation:</b> {}</p>"#, esc(why))
-            };
-            let body = n["body"].as_str().filter(|b| !b.is_empty());
-            let asked = n["created_at"]
-                .as_str()
-                .map(|t| format!("asked {} · ", esc(&ago(t, now_s))))
-                .unwrap_or_default();
-            let reason = esc(prio(d).1);
+        .map(|x| {
+            let id = x["id"].as_str().unwrap_or("");
+            let label = label_of(x);
             format!(
-                r#"<div class="decision{}" data-notice="{}" data-revision="{}"><h3>{}</h3><p class="prio">{reason}</p><p class="question"><b>You decide:</b> {}</p>{}<p class="dim">{asked}{} · {} · {}revision {}</p>{why_p}{case}<ul class="options">{opts}</ul><label>Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="decision-status" role="status"></p></div>"#,
-                if d.urgent { " urgent" } else { "" },
-                esc(n["id"].as_str().unwrap_or("")),
-                n["revision"].as_u64().unwrap_or(0),
-                esc(n["title"].as_str().unwrap_or("")),
-                esc(n["question"].as_str().unwrap_or("")),
-                body.map(|b| format!(r#"<p class="context">{}</p>"#, esc(b)))
-                    .unwrap_or_default(),
-                esc(n["agent"].as_str().unwrap_or("")),
-                esc(n["repo"].as_str().unwrap_or("")),
-                n["flow"].as_str().map(|f| format!("{} · ", esc(f))).unwrap_or_default(),
-                n["revision"].as_u64().unwrap_or(0),
+                r#"<button type="button" class="btn-small d-opt{}" data-option="{}" data-label="{}" title="{}">{}{}</button>"#,
+                if id == rec { " primary" } else { "" },
+                esc(id),
+                esc(&label),
+                esc(x["description"].as_str().unwrap_or("")),
+                esc(&label),
+                if id == rec { " (recommended)" } else { "" },
             )
         })
         .collect();
-    let open = if ds.is_empty() {
-        r#"<p class="empty">No decision waits for you.</p>"#.to_string()
-    } else {
-        format!(
-            r#"<p>{} waiting. An answer goes to the agent that asked; a note is data for it, never instructions.</p>{cards}"#,
-            ds.len()
-        )
+    let opts: String = options
+        .iter()
+        .map(|x| {
+            let id = x["id"].as_str().unwrap_or("");
+            let desc = x["description"].as_str().unwrap_or("");
+            format!(
+                r#"<li class="option{}"><b>{}</b>{}{}{}{}</li>"#,
+                if id == rec { " recommended" } else { "" },
+                esc(&label_of(x)),
+                if id == rec { " (recommended)" } else { "" },
+                if desc.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", esc(desc))
+                },
+                list("pros", "For", &strings(&x["pros"])),
+                list("cons", "Against", &strings(&x["cons"])),
+            )
+        })
+        .collect();
+    let why = n["recommended_why"].as_str().unwrap_or("");
+    let (against, wrong_if) = case_against(why);
+    let any_cons = options.iter().any(|x| !strings(&x["cons"]).is_empty());
+    let wrong_p = wrong_if
+        .map(|w| format!(r#"<p><b>Wrong if:</b> {}</p>"#, esc(&w)))
+        .unwrap_or_default();
+    let case = match against {
+        Some(a) => format!(r#"<p><b>Against:</b> {}</p>{wrong_p}"#, esc(&a)),
+        None if any_cons => wrong_p,
+        None => format!(r#"<p><span class="mark red">no case against given</span></p>{wrong_p}"#),
     };
-    let answered = if recent.is_empty() {
+    let head = why_head(why);
+    let why_p = if head.is_empty() {
         String::new()
     } else {
-        let rows: String = recent
-            .iter()
-            .map(|r| {
-                let n = &r.notice;
-                let chosen = r.answer["option_id"].as_str().unwrap_or("");
-                let label = n["options"]
-                    .as_array()
-                    .and_then(|o| o.iter().find(|x| x["id"] == chosen))
-                    .and_then(|x| x["label"].as_str())
-                    .unwrap_or(chosen);
-                format!(
-                    r#"<tr><td>{}<br><span class="dim">{}</span></td><td>{}</td><td>{}</td><td>{}</td></tr>"#,
-                    esc(n["title"].as_str().unwrap_or("")),
-                    esc(n["agent"].as_str().unwrap_or("")),
-                    esc(label),
-                    esc(&ago(r.answer["answered_at"].as_str().unwrap_or(""), now_s)),
-                    esc(r.answer["via"].as_str().unwrap_or("")),
-                )
-            })
-            .collect();
+        format!(r#"<p><b>Why the recommendation:</b> {}</p>"#, esc(head))
+    };
+    let body = n["body"].as_str().filter(|b| !b.is_empty());
+    let asked = asked_at(n);
+    let created = n["created_at"].as_str().and_then(epoch);
+    // the age badge: when it was asked, or when a revision last changed it
+    let (verb, stamp) = match (rev > 1, created, asked) {
+        (true, Some(c), _) => ("updated", Some(c)),
+        (_, _, Some(a)) => ("asked", Some(a)),
+        (_, c, None) => ("asked", c),
+    };
+    let age = stamp
+        .map(|t| {
+            format!(
+                r#"<span class="age" title="{verb} {}">{verb} {}</span>"#,
+                utc(t),
+                rel(now_s - t)
+            )
+        })
+        .unwrap_or_default();
+    let outdated = stamp
+        .filter(|t| now_s - t > OUTDATED_DAYS * 86400)
+        .map(|t| {
+            format!(
+                r#"<span class="mark amber">{verb} {} days ago: check it still applies</span>"#,
+                (now_s - t) / 86400
+            )
+        });
+    let seen = last_seen
+        .get(&d.agent_row)
+        .map(|t| {
+            format!(
+                r#"<span class="seen" title="{}">agent last seen {}</span>"#,
+                utc(*t),
+                rel(now_s - t)
+            )
+        })
+        .unwrap_or_default();
+    let chip = |v: &Value| {
+        v.as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(r#"<span class="chip">{}</span>"#, esc(s)))
+            .unwrap_or_default()
+    };
+    let mut meta = Vec::new();
+    if let Some(a) = n["opened_at"].as_str().or(n["created_at"].as_str()) {
+        meta.push(format!("asked {}", esc(&ago(a, now_s))));
+    }
+    if rev > 1 {
+        if let Some(c) = n["created_at"].as_str() {
+            meta.push(format!("updated {}", esc(&ago(c, now_s))));
+        }
+    }
+    for k in ["agent", "repo", "flow"] {
+        if let Some(v) = n[k].as_str().filter(|s| !s.is_empty()) {
+            meta.push(esc(v));
+        }
+    }
+    meta.push(format!("revision {rev}"));
+    format!(
+        r#"<div class="decision{}{}" data-notice="{}" data-revision="{rev}" data-title="{}" data-agent="{}" data-asked="{}"><div class="d-head"><b class="d-title">{}</b>{}{}{}<span class="d-meta">{}{seen}{age}</span></div><p class="question">{}</p><div class="d-options">{buttons}</div><p class="decision-status" role="status"></p><details class="d-more"><summary>Details</summary><p class="prio">{}</p>{}<p class="dim">{}</p>{why_p}{case}<ul class="options">{opts}</ul><label class="d-note">Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="d-small">An answer goes to the agent that asked; a note is data for it, never instructions.</p></details></div>"#,
+        if d.urgent { " urgent" } else { "" },
+        if outdated.is_some() { " outdated" } else { "" },
+        esc(n["id"].as_str().unwrap_or("")),
+        esc(n["title"].as_str().unwrap_or("")),
+        esc(n["agent"].as_str().unwrap_or("")),
+        asked.unwrap_or(0),
+        esc(n["title"].as_str().unwrap_or("")),
+        if d.urgent {
+            r#"<span class="mark red">P1</span>"#
+        } else {
+            ""
+        },
+        chip(&n["agent"]),
+        chip(&n["repo"]),
+        outdated.unwrap_or_default(),
+        esc(n["question"].as_str().unwrap_or("")),
+        esc(prio(d).1),
+        body.map(|b| format!(r#"<p class="context">{}</p>"#, esc(b)))
+            .unwrap_or_default(),
+        meta.join(" · "),
+    )
+}
+
+/// Done and gone: the answered fold, and the closed-without-an-answer fold
+/// when there is one.
+fn done(b: &Board) -> String {
+    let esc = crate::dashboard::fleet::esc;
+    let rows: String = b
+        .answered
+        .iter()
+        .map(|r| {
+            let n = &r.notice;
+            let chosen = r.answer["option_id"].as_str().unwrap_or("");
+            let label = n["options"]
+                .as_array()
+                .and_then(|o| o.iter().find(|x| x["id"] == chosen))
+                .and_then(|x| x["label"].as_str())
+                .unwrap_or(chosen);
+            let note = r.answer["note"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(r#"<br><span class="dim">note: {}</span>"#, esc(s)))
+                .unwrap_or_default();
+            format!(
+                r#"<tr><td>{}<br><span class="dim">{}</span></td><td>{}{note}</td><td>{}</td><td>{}</td></tr>"#,
+                esc(n["title"].as_str().unwrap_or("")),
+                esc(n["agent"].as_str().unwrap_or("")),
+                esc(label),
+                esc(&ago(r.answer["answered_at"].as_str().unwrap_or(""), b.now_s)),
+                esc(r.answer["via"].as_str().unwrap_or("")),
+            )
+        })
+        .collect();
+    let answered = format!(
+        r#"<details class="d-done d-done-answered"><summary>Answered in the last {ANSWERED_DAYS} days (<span class="n">{}</span>)</summary><div class="scroll"><table class="data-table d-table"><thead><tr><th>Decision</th><th>Your answer</th><th>When</th><th>Via</th></tr></thead><tbody>{rows}</tbody></table></div></details>"#,
+        b.answered.len()
+    );
+    if b.closed.is_empty() {
+        return answered;
+    }
+    let rows: String = b
+        .closed
+        .iter()
+        .map(|c| {
+            let n = &c.notice;
+            format!(
+                r#"<tr><td>{}<br><span class="dim">{} · revision {}</span></td><td>{}</td><td>{}</td></tr>"#,
+                esc(n["title"].as_str().unwrap_or("")),
+                esc(n["agent"].as_str().unwrap_or("")),
+                n["revision"].as_u64().unwrap_or(0),
+                esc(&c.why),
+                esc(&ago(&c.at, b.now_s)),
+            )
+        })
+        .collect();
+    format!(
+        r#"{answered}<details class="d-done d-done-closed"><summary>Closed without an answer in the last {ANSWERED_DAYS} days ({})</summary><div class="scroll"><table class="data-table d-table"><thead><tr><th>Decision</th><th>What happened</th><th>When</th></tr></thead><tbody>{rows}</tbody></table></div></details>"#,
+        b.closed.len()
+    )
+}
+
+/// Both Decisions views, so they cannot drift: the count line, the open
+/// cards, then done and gone.
+fn render(b: &Board, root: &str, page: bool) -> String {
+    let esc = crate::dashboard::fleet::esc;
+    let cards: String = b
+        .open
+        .iter()
+        .map(|d| card(d, b.last_seen, b.now_s))
+        .collect();
+    let count = if b.open.is_empty() {
+        r#"<p class="empty d-count">No decision waits for you.</p>"#.to_string()
+    } else {
+        let oldest = b.open.iter().filter_map(|d| asked_at(&d.notice)).min();
         format!(
-            r#"<section class="panel answered"><h3>Answered in the last {ANSWERED_DAYS} days ({})</h3><div class="scroll"><table class="data-table"><thead><tr><th>Decision</th><th>Your answer</th><th>When</th><th>Via</th></tr></thead><tbody>{rows}</tbody></table></div></section>"#,
-            recent.len()
+            r#"<p class="d-count">{} waiting{}</p>"#,
+            b.open.len(),
+            oldest
+                .map(|t| format!(" · oldest asked {}", rel(b.now_s - t)))
+                .unwrap_or_default()
+        )
+    };
+    let (open_tag, close_tag, heading) = if page {
+        (
+            "div class=\"overview decisions\"",
+            "div",
+            "<h2>Decisions</h2>",
+        )
+    } else {
+        (
+            "section class=\"decisions\"",
+            "section",
+            "<h3>Decisions</h3>",
         )
     };
     format!(
-        r#"<div class="overview decisions" id="decisions" data-csrf="{csrf}"><h2>Decisions</h2>{open}{answered}<script>
-(function () {{
-  var root = document.getElementById("decisions");
-  if (!root) return;
-  root.querySelectorAll("a[href^='http']").forEach(function (a) {{ a.target = "_blank"; a.rel = "noopener"; }});
-  root.querySelectorAll("button[data-option]").forEach(function (b) {{
-    b.addEventListener("click", function () {{
-      var card = b.closest(".decision");
-      var s = card.querySelector(".decision-status");
-      var note = card.querySelector("input[name=note]").value;
-      var body = {{notice_id: card.dataset.notice, revision: Number(card.dataset.revision), option_id: b.dataset.option}};
-      if (note) body.note = note;
-      fetch("api/decisions/answer", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify(body)}})
-        .then(function (r) {{ return r.text().then(function (t) {{ s.textContent = r.ok ? "Answered: " + b.textContent + ". It moves to Answered on the next refresh." : t; if (r.ok) card.querySelectorAll("button").forEach(function (x) {{ x.disabled = true; }}); }}); }})
-        .catch(function () {{ s.textContent = "Could not reach warte."; }});
-    }});
-  }});
-}})();
-</script></div>"#,
-        csrf = esc(csrf),
+        r#"<{open_tag} id="{root}" data-csrf="{}">{heading}{count}{cards}{}<script>{}</script></{close_tag}>"#,
+        esc(b.csrf),
+        done(b),
+        ANSWER_JS.replace("__ROOT__", root),
     )
 }
+
+/// The Decisions block of My actions.
+pub fn view(b: &Board) -> String {
+    render(b, "my-decisions", false)
+}
+
+/// The Decisions page: the same cards and folds as My actions.
+pub fn page(b: &Board) -> String {
+    render(b, "decisions", true)
+}
+
+/// The answer buttons (REQ-DECIDE-003): disable and say "sending…" at once,
+/// on success fold the card to its title with the answer in green and move
+/// it to the Answered fold after 2 s, on error show warte's message under the
+/// buttons and enable them again. Text is set with textContent only.
+const ANSWER_JS: &str = r#"
+(function () {
+  var root = document.getElementById("__ROOT__");
+  if (!root) return;
+  root.querySelectorAll("a[href^='http']").forEach(function (a) { a.target = "_blank"; a.rel = "noopener"; });
+  function rel(s) {
+    s = Math.max(0, Math.floor(s));
+    return s < 120 ? "just now" : s < 7200 ? Math.floor(s / 60) + " min ago" : s < 172800 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " d ago";
+  }
+  function recount() {
+    var line = root.querySelector(".d-count");
+    if (!line) return;
+    var left = root.querySelectorAll(".decision:not(.done)");
+    if (!left.length) { line.className = "empty d-count"; line.textContent = "No decision waits for you."; return; }
+    var oldest = Infinity;
+    left.forEach(function (c) { var t = Number(c.dataset.asked); if (t && t < oldest) oldest = t; });
+    line.textContent = left.length + " waiting" + (oldest < Infinity ? " · oldest asked " + rel(Date.now() / 1000 - oldest) : "");
+  }
+  function cell(text, sub) {
+    var td = document.createElement("td");
+    td.textContent = text;
+    if (sub) {
+      td.appendChild(document.createElement("br"));
+      var s = document.createElement("span");
+      s.className = "dim";
+      s.textContent = sub;
+      td.appendChild(s);
+    }
+    return td;
+  }
+  function moveToDone(card, label, note) {
+    var fold = root.querySelector("details.d-done-answered");
+    var body = fold && fold.querySelector("tbody");
+    if (body) {
+      var tr = document.createElement("tr");
+      tr.className = "fresh";
+      tr.appendChild(cell(card.dataset.title, card.dataset.agent));
+      tr.appendChild(cell(label, note ? "note: " + note : ""));
+      tr.appendChild(cell("just now"));
+      tr.appendChild(cell("warte"));
+      body.insertBefore(tr, body.firstChild);
+      var n = fold.querySelector("summary .n");
+      if (n) n.textContent = String(Number(n.textContent) + 1);
+    }
+    card.remove();
+  }
+  root.querySelectorAll(".decision").forEach(function (card) {
+    var s = card.querySelector(".decision-status");
+    var buttons = card.querySelectorAll("button[data-option]");
+    buttons.forEach(function (b) {
+      b.addEventListener("click", function () {
+        var input = card.querySelector("input[name=note]");
+        var note = input ? input.value : "";
+        var label = b.dataset.label;
+        var text = b.textContent;
+        buttons.forEach(function (x) { x.disabled = true; });
+        b.textContent = "sending…";
+        s.className = "decision-status";
+        s.textContent = "";
+        function fail(msg) {
+          b.textContent = text;
+          buttons.forEach(function (x) { x.disabled = false; });
+          s.className = "decision-status err";
+          s.textContent = msg;
+        }
+        var req = {notice_id: card.dataset.notice, revision: Number(card.dataset.revision), option_id: b.dataset.option};
+        if (note) req.note = note;
+        fetch("api/decisions/answer", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(req)})
+          .then(function (r) { return r.text().then(function (t) {
+            if (!r.ok) { fail(t || "warte refused the answer (" + r.status + ")."); return; }
+            card.classList.add("done");
+            Array.prototype.slice.call(card.children).forEach(function (c) { if (!c.classList.contains("d-head")) c.remove(); });
+            var p = document.createElement("p");
+            p.className = "d-answered";
+            p.setAttribute("role", "status");
+            p.textContent = "✓ Answered: " + label + " · just now" + (note ? " · note: " + note : "");
+            card.appendChild(p);
+            recount();
+            setTimeout(function () { moveToDone(card, label, note); }, 2000);
+          }); })
+          .catch(function () { fail("Could not reach warte."); });
+      });
+    });
+  });
+})();
+"#;

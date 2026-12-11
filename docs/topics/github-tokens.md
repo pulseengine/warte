@@ -83,7 +83,8 @@ for an hour. The `actions:write` grant instead lets the agent ask warte to
 re-run a run:
 
 ```sh
-warte agent rerun --repo your-org/repo-a --run 123456789
+warte agent rerun --repo your-org/repo-a --run 123456789 \
+  --reason "E2E timed out on a slow runner"
 ```
 
 warte re-runs the failed and cancelled jobs of the run (GitHub's
@@ -92,16 +93,18 @@ otherwise, re-running nothing:
 
 - the repository is assigned to the agent and inside its `actions:write`
   grant (403);
-- agents re-ran the run fewer than 2 times, whichever agent asked (429): a
-  further re-run is the owner's;
+- a reason is given: one line, at most 200 characters (422; since v1.6.77);
+- no agent re-ran the run before, whichever agent asked (429): a further
+  re-run is the owner's (once since v1.6.77, twice before);
 - the run completed with `failure`, `cancelled` or `timed_out` (409);
 - the run was not started by hand or from outside: `workflow_dispatch` and
   `repository_dispatch` runs stay the owner's (409).
 
 warte mints a token with `actions: write` for that one repository, reads the
-run, asks for the re-run and revokes the token; the token never leaves
-warte. Each re-run is a `rerun.v1` row on the agent, a `rerun` line in the
-audit log, and a line under My actions for 7 days. Exit 0 when re-run, 1
+run and its job list, asks for the re-run and revokes the token; the token never leaves
+warte. Each re-run is a `rerun.v1` row on the agent with the reason and the names
+of the failed, cancelled and timed-out jobs it restarted, a `rerun` line in
+the audit log naming both, and a line under My actions for 7 days. Exit 0 when re-run, 1
 when refused, 2 when warte cannot be reached. The App itself needs
 `actions: write` for this. A re-run of a failed tag-push release run starts
 its failed jobs again, publish jobs included; that is the known residual.

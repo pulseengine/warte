@@ -67,8 +67,19 @@ impl Database {
 
         // Run migrations
         sqlx::migrate!("./migrations").run(&pool).await?;
-
         Ok(Self { pool })
+    }
+
+    /// The newest migration applied to this database, from sqlx's own
+    /// record, for rehearsals and upgrade checks.
+    pub async fn schema_version(&self) -> Option<i64> {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Get the connection pool.

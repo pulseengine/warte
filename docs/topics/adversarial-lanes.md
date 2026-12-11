@@ -234,4 +234,6 @@ accounts = ["example-org"]          # whose open pull requests are scanned
 
 `[lanes]` needs `[github_app]` with an installation for every account in
 `accounts`; warte does not start otherwise. Without `[lanes]` there is no
-scan, and the routes answer 404.
+scan, and the routes answer 404 to a valid lane token. A request with no
+valid token gets 401 first, with or without `[lanes]`: authentication runs
+before the route.

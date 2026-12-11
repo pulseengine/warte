@@ -21,6 +21,17 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
   - With `[notify]` and the owner's attention schedule (`[owner_actions] owner`, else the only stored schedule), warte sends at most one "N owner actions ready" per decision window. The message carries the number only. Outside a window it sends nothing, unless an item of an always-open kind became ready.
   - The new right `owner_actions:write` posts and lists the token's own owner actions. `agents:data` is still accepted.
   - Migration 023 adds the item states, the answers per condition and the sent notice windows.
+- **Decisions you can read and see answered** (REQ-DECIDE-003, owner feedback 2026-12-10). My actions and the Decisions page now draw decisions the same way.
+  - Each card is compact: the title, the agent and repository, and an age badge ("asked 2 d ago", or "updated 3 h ago" after a revision), then the question and the options as buttons, the recommended one highlighted. The context, the rank, why the recommendation, the case against, each option's pros and cons and the note field are under Details.
+  - A decision older than 7 days carries an amber "check it still applies" badge; it is never hidden. The asking agent's last heartbeat shows when warte has one.
+  - A click disables the buttons and says "sending…". The card then folds to its title with "✓ Answered: …" in green and moves into the Answered list about 2 s later, without a reload. An error shows under the buttons, and they work again.
+  - A count line says how many wait and how long ago the oldest was asked.
+  - Folded below: what you answered in the last 14 days (with your note), and what closed without an answer: withdrawn or superseded by the agent, answered outside warte, or a revision replaced by a newer one.
+- **Chores look like the decisions** (owner feedback 2026-12-10). Each chore is a card with its rank colour and "posted 3 h ago" instead of a raw timestamp. Done disables the buttons and says "sending…", then "✓ Done" in green, and the card leaves after 2 s; an error shows warte's message and enables the buttons again.
+- **Re-runs: once per run, with a reason, and the jobs named** (REQ-GHTOKEN-011, owner decision 2026-12-10). Agents may re-run a run once (was twice). `warte agent rerun` needs `--reason`, one line of at most 200 characters; without one the API answers 422. warte reads the run's job list first and records the failed, cancelled and timed-out jobs it restarts. The `rerun.v1` row, the audit line and My actions show the reason and the jobs.
+- **varve drift follows the session's pin** (REQ-PROBE-020). The toolchain record carries `pinned` (from `PE_VARVE_PINNED=1`). A pinned session without varve's shims on its PATH is flagged as before; an unpinned session is flagged only when the shims are on its PATH. Records without `pinned` keep the old rule.
+- **The schema version in the startup log** (REQ-STORE-004). `warte serve` logs `database schema at migration 023` at startup.
+- Docs: the adversarial-lanes routes answer 401 to a request without a valid token, with or without `[lanes]`; the 404 without `[lanes]` applies to valid lane tokens.
 
 ## v1.6.76 — 2026-12-10
 

@@ -485,8 +485,8 @@ pub enum AgentClientCommands {
     /// Ask warte to re-run the failed and cancelled jobs of a run
     /// (REQ-GHTOKEN-009): a failed, cancelled or timed-out run of a
     /// repository the agent has actions:write on, not started by hand, at
-    /// most twice per run. Exit 0 when re-run, 1 when refused, 2 when warte
-    /// cannot be reached
+    /// most once per run, with a one-line reason (REQ-GHTOKEN-011). Exit 0
+    /// when re-run, 1 when refused, 2 when warte cannot be reached
     Rerun {
         /// The repository (owner/name)
         #[arg(long)]
@@ -494,6 +494,10 @@ pub enum AgentClientCommands {
         /// The run id
         #[arg(long)]
         run: u64,
+        /// Why the run should go again: one line, at most 200 characters,
+        /// shown to the owner
+        #[arg(long)]
+        reason: String,
         #[command(flatten)]
         conn: AgentConn,
     },
