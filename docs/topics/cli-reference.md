@@ -391,7 +391,8 @@ from `--token`/`WARTE_TOKEN` or `--token-file`/`WARTE_TOKEN_FILE`, and write no
 file.
 
 On the host, `warte agents repos list|show|set|clear|grant|revoke` sets which
-repositories each agent's tokens reach (REQ-GHTOKEN-002). See
+repositories each agent's tokens reach (REQ-GHTOKEN-002); `drop` drops an
+agent's live tokens (REQ-GHTOKEN-012). See
 `warte docs github-tokens`.
 
 `warte agent workflow-change submit --repo owner/name --base <sha> --bundle F`

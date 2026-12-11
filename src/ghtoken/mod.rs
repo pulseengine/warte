@@ -412,6 +412,10 @@ pub struct Assignment {
     /// actions:write only on these repositories; None: all of the agent's
     /// (REQ-GHTOKEN-008).
     pub actions_repos: Option<Vec<String>>,
+    /// The operator dropped the agent's live tokens at this time (unix
+    /// milliseconds): none issued at or before it is handed out again
+    /// (REQ-GHTOKEN-012).
+    pub tokens_dropped_at: Option<i64>,
 }
 
 /// Whether a token over `repos` may carry a write grant limited to `only`:
@@ -463,9 +467,10 @@ type Row = (
     i64,
     Option<String>,
     Option<String>,
+    Option<i64>,
 );
 
-fn assignment((n, r, a, w, ro, all, ar): Row) -> (String, Assignment) {
+fn assignment((n, r, a, w, ro, all, ar, dropped): Row) -> (String, Assignment) {
     let list = |s: Option<String>| s.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
     (
         n,
@@ -476,6 +481,7 @@ fn assignment((n, r, a, w, ro, all, ar): Row) -> (String, Assignment) {
             read_only: ro != 0,
             all_account: all.filter(|s| !s.is_empty()),
             actions_repos: list(ar),
+            tokens_dropped_at: dropped,
         },
     )
 }
@@ -491,7 +497,7 @@ impl Store {
 
     pub async fn get(&self, name: &str) -> Result<Option<Assignment>, String> {
         let row: Option<Row> = sqlx::query_as(
-            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos FROM agent_github WHERE name = ?",
+            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos, tokens_dropped_at FROM agent_github WHERE name = ?",
         )
         .bind(name)
         .fetch_optional(&self.pool)
@@ -502,7 +508,7 @@ impl Store {
 
     pub async fn list(&self) -> Result<Vec<(String, Assignment)>, String> {
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos FROM agent_github ORDER BY name",
+            "SELECT name, repos, actions_write, workflows_write, read_only, all_account, actions_repos, tokens_dropped_at FROM agent_github ORDER BY name",
         )
         .fetch_all(&self.pool)
         .await
@@ -605,6 +611,22 @@ impl Store {
             .execute(&self.pool)
             .await
             .map_err(db)?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Drop an agent's live tokens (REQ-GHTOKEN-012): none issued at or
+    /// before `now_ms` (unix milliseconds) is handed out again, and the next sweep revokes them on
+    /// GitHub. False when the agent has no repositories assigned.
+    pub async fn drop_tokens(&self, name: &str, now_ms: i64) -> Result<bool, String> {
+        let r = sqlx::query(
+            "UPDATE agent_github SET tokens_dropped_at = ?, updated_at = ? WHERE name = ?",
+        )
+        .bind(now_ms)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(name)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
         Ok(r.rows_affected() > 0)
     }
 
@@ -763,6 +785,8 @@ fn refuse(status: u16, why: impl Into<String>) -> Refused {
 #[derive(Clone)]
 struct Live {
     token: String,
+    /// When warte minted it (unix milliseconds), against an operator's drop.
+    issued_at: i64,
     expires_at: i64,
     expires_text: String,
     repos: Vec<String>,
@@ -950,7 +974,10 @@ impl Broker {
             }
         };
 
-        // A live token for the same scope with time left is handed out again.
+        // A live token for the same scope with time left is handed out again,
+        // unless the operator dropped the agent's tokens since it was minted
+        // and only if GitHub still accepts it (REQ-GHTOKEN-012).
+        let dropped = assigned.tokens_dropped_at;
         let reuse = self.live.lock().ok().and_then(|l| {
             l.get(agent)?
                 .iter()
@@ -958,17 +985,33 @@ impl Broker {
                     x.repos == repos
                         && x.permissions == perms
                         && x.expires_at - now > REUSE_MIN_LEFT_S
+                        && dropped.is_none_or(|d| x.issued_at > d)
                 })
                 .cloned()
         });
         if let Some(x) = reuse {
-            self.log(agent, "reused", &repos, &perms, Some(&x.expires_text), None);
-            return Ok(Issued {
-                token: x.token,
-                expires_at: x.expires_text,
-                repositories: repos,
-                permissions: perms,
-            });
+            if self.still_accepted(&x.token).await {
+                self.log(agent, "reused", &repos, &perms, Some(&x.expires_text), None);
+                return Ok(Issued {
+                    token: x.token,
+                    expires_at: x.expires_text,
+                    repositories: repos,
+                    permissions: perms,
+                });
+            }
+            if let Ok(mut l) = self.live.lock() {
+                if let Some(v) = l.get_mut(agent) {
+                    v.retain(|y| y.token != x.token);
+                }
+            }
+            self.log(
+                agent,
+                "dropped",
+                &repos,
+                &perms,
+                Some(&x.expires_text),
+                Some("GitHub no longer accepts it; a new one is minted"),
+            );
         }
 
         if let Ok(mut q) = self.issued.lock() {
@@ -1046,6 +1089,7 @@ impl Broker {
         };
         let live = Live {
             token: got.token.clone(),
+            issued_at: chrono::Utc::now().timestamp_millis(),
             expires_at: exp.timestamp(),
             expires_text: got.expires_at.clone(),
             repos: repos.clone(),
@@ -1239,6 +1283,24 @@ impl Broker {
         }
     }
 
+    /// Whether GitHub still accepts a cached token (REQ-GHTOKEN-012):
+    /// `GET /rate_limit` does not count against the rate limit. Only a 200
+    /// counts; any other answer, or none within 5 s, means mint a new one.
+    async fn still_accepted(&self, token: &str) -> bool {
+        let url = format!("{}/rate_limit", self.cfg.api_base.trim_end_matches('/'));
+        matches!(
+            self.http
+                .get(&url)
+                .bearer_auth(token)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await,
+            Ok(r) if r.status().as_u16() == 200
+        )
+    }
+
     async fn revoke(&self, token: &str) -> bool {
         let url = format!(
             "{}/installation/token",
@@ -1301,11 +1363,17 @@ impl Broker {
                             && x.permissions.get("actions").map(String::as_str) != Some("write")
                             && !x.permissions.contains_key("workflows")
                     });
-                if still {
+                let dropped = assigned
+                    .as_ref()
+                    .and_then(|a| a.tokens_dropped_at)
+                    .is_some_and(|d| x.issued_at <= d);
+                if still && !dropped {
                     continue;
                 }
                 let why = if !exists {
                     "the agent was removed"
+                } else if still {
+                    "the operator dropped the agent's tokens"
                 } else {
                     "the operator narrowed the agent's scope"
                 };
@@ -1524,6 +1592,17 @@ pub mod cli {
                         return Err(format!("{name} had no repositories assigned"));
                     }
                     println!("{name}: cleared; live tokens are revoked within a minute");
+                }
+                ReposCommands::Drop { name } => {
+                    if !store
+                        .drop_tokens(&name, chrono::Utc::now().timestamp_millis())
+                        .await?
+                    {
+                        return Err(format!("{name} has no repositories assigned"));
+                    }
+                    println!(
+                        "{name}: live tokens dropped; none is handed out again, they are revoked within a minute"
+                    );
                 }
                 ReposCommands::Grant {
                     name, permission, ..

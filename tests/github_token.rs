@@ -34,6 +34,13 @@ struct Gh {
     insts: Vec<u64>,
     /// Each re-run asked of GitHub: (run, the bearer it came with).
     reruns: Vec<(u64, String)>,
+    /// GitHub's answer to `GET /rate_limit` per token; 200 when not set
+    /// (REQ-GHTOKEN-012).
+    upstream: std::collections::HashMap<String, u16>,
+    /// `/rate_limit` answers nothing within warte's 5 s.
+    hang: bool,
+    /// The tokens `/rate_limit` was asked about, in order.
+    checked: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -93,6 +100,23 @@ async fn access_tokens(
         Json(json!({"token": format!("ghs_planted{}", g.minted),
                     "expires_at": exp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                     "permissions": perms})),
+    )
+        .into_response()
+}
+
+async fn rate_limit(State(m): State<Mock>, headers: HeaderMap) -> Response {
+    let t = bearer(&headers);
+    let (code, hang) = {
+        let mut g = m.gh.lock().unwrap();
+        g.checked.push(t.clone());
+        (g.upstream.get(&t).copied().unwrap_or(200), g.hang)
+    };
+    if hang {
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    }
+    (
+        StatusCode::from_u16(code).unwrap(),
+        Json(json!({"resources": {}})),
     )
         .into_response()
 }
@@ -250,6 +274,7 @@ async fn start(per_agent: u32) -> T {
             post(access_tokens),
         )
         .route("/installation/token", delete(revoke))
+        .route("/rate_limit", get(rate_limit))
         .route("/repos/{o}/{n}/actions/runs/{run}", get(a_run))
         .route("/repos/{o}/{n}/actions/runs/{run}/jobs", get(run_jobs))
         .route(
@@ -500,6 +525,121 @@ async fn nothing_is_at_rest_and_the_audit_never_holds_the_token() {
             p.display()
         );
     }
+}
+
+/// One mint, then the same scope again: the token warte hands out second.
+async fn again(t: &T, a1: &str) -> (String, String) {
+    let (_, first) = ask(t, "a1", Some(a1), json!({})).await;
+    let first = first["token"].as_str().unwrap().to_string();
+    let (s, second) = ask(t, "a1", Some(a1), json!({})).await;
+    assert_eq!(s, 200, "{second}");
+    (first, second["token"].as_str().unwrap().to_string())
+}
+
+// rivet: verifies REQ-GHTOKEN-012
+#[tokio::test]
+async fn a_token_github_no_longer_accepts_is_never_handed_out_again() {
+    // (a) GitHub answers 401 for the cached token
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    let (_, first) = ask(&t, "a1", Some(&a1), json!({})).await;
+    let old = first["token"].as_str().unwrap().to_string();
+    t.gh.lock().unwrap().upstream.insert(old.clone(), 401);
+    for _ in 0..3 {
+        let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
+        assert_eq!(s, 200, "{v}");
+        assert_ne!(
+            v["token"],
+            json!(old),
+            "a token GitHub refuses is never served"
+        );
+    }
+    assert_eq!(t.gh.lock().unwrap().minted, 2, "one new token, then reused");
+    assert_eq!(
+        t.gh.lock().unwrap().checked.first().unwrap(),
+        &old,
+        "warte asked GitHub before reusing"
+    );
+    let audit = std::fs::read_to_string(t.dir.path().join("github-tokens.jsonl")).unwrap();
+    assert!(audit.contains("GitHub no longer accepts it"), "{audit}");
+    assert!(!audit.contains(&old), "the audit never holds a token");
+
+    // (d) a 403, as for a suspended installation, is no better
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    let (_, first) = ask(&t, "a1", Some(&a1), json!({})).await;
+    let old = first["token"].as_str().unwrap().to_string();
+    t.gh.lock().unwrap().upstream.insert(old.clone(), 403);
+    let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_ne!(v["token"], json!(old), "403: mint new");
+
+    // control: a token GitHub accepts is reused, after one check
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    let (first, second) = again(&t, &a1).await;
+    assert_eq!(first, second, "200: reused");
+    assert_eq!(t.gh.lock().unwrap().checked, [first]);
+}
+
+// rivet: verifies REQ-GHTOKEN-012
+#[tokio::test]
+async fn no_answer_from_github_mints_a_new_token_rather_than_reuse() {
+    // (c) /rate_limit answers nothing within 5 s
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    let (_, first) = ask(&t, "a1", Some(&a1), json!({})).await;
+    t.gh.lock().unwrap().hang = true;
+    let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_ne!(v["token"], first["token"], "no answer: mint new");
+    assert_eq!(t.gh.lock().unwrap().minted, 2);
+}
+
+// rivet: verifies REQ-GHTOKEN-012
+#[tokio::test]
+async fn the_operator_drops_an_agents_tokens_and_none_comes_back() {
+    // (b) drop: the old token is in no later answer, and GitHub saw the revoke
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    assign(&t, "b2", &["pulseengine/warte"]).await;
+    let a1 = tok(&t, "a1", &["github:token"]);
+    let b2 = tok(&t, "b2", &["github:token"]);
+    let (_, first) = ask(&t, "a1", Some(&a1), json!({})).await;
+    let old = first["token"].as_str().unwrap().to_string();
+    let (_, other) = ask(&t, "b2", Some(&b2), json!({})).await;
+    let now = chrono::Utc::now().timestamp();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let at = chrono::Utc::now().timestamp_millis();
+    assert!(t.store.drop_tokens("a1", at).await.unwrap());
+    assert!(
+        !t.store.drop_tokens("nobody", at).await.unwrap(),
+        "an agent without repositories has nothing to drop"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    for _ in 0..3 {
+        let (s, v) = ask(&t, "a1", Some(&a1), json!({})).await;
+        assert_eq!(s, 200, "{v}");
+        assert_ne!(v["token"], json!(old), "a dropped token is never served");
+    }
+    t.broker.sweep(now + 1).await;
+    let revoked = t.gh.lock().unwrap().revoked.clone();
+    assert_eq!(revoked, [old], "only the dropped token is revoked");
+    // the other agent keeps its token
+    let (_, still) = ask(&t, "b2", Some(&b2), json!({})).await;
+    assert_eq!(still["token"], other["token"]);
+    // the new token minted after the drop survives the next sweep
+    t.broker.sweep(now + 2).await;
+    assert_eq!(t.gh.lock().unwrap().revoked.len(), 1);
+    let audit = std::fs::read_to_string(t.dir.path().join("github-tokens.jsonl")).unwrap();
+    assert!(
+        audit.contains("the operator dropped the agent's tokens"),
+        "{audit}"
+    );
 }
 
 // rivet: verifies REQ-GHTOKEN-003
