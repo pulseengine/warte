@@ -1851,6 +1851,7 @@ fn the_notice_is_one_per_window_never_twice_none_outside_and_numbers_only() {
 }
 
 // rivet: verifies REQ-OWNERACT-007
+// rivet: verifies REQ-OWNERACT-010
 #[tokio::test]
 async fn one_agent_cannot_spend_the_hours_reads_for_all() {
     // agent a1 waits on 4 tags, agent a2 on 1; each agent may read 2 an hour
@@ -1910,10 +1911,12 @@ async fn one_agent_cannot_spend_the_hours_reads_for_all() {
         .iter()
         .filter(|id| state(&out, id).0 == "ready")
         .count();
-    assert_eq!(
-        ready_a1, 2,
-        "a1's other items wait, blocked, never falsely ready"
-    );
+    // a1 read v1 and v2; v3 was refused, so a3 waits, blocked; v4 was refused
+    // for a1 too, but a2 read it later in the pass and the states are decided
+    // from the newest answers, so a4 is ready on a2's read
+    assert_eq!(ready_a1, 3, "a3 waits; a4 is ready on a2's read of v4");
+    assert_eq!(state(&out, "a3").0, "blocked");
+    assert_eq!(state(&out, "a4").0, "ready");
     assert_eq!(global.used(NOW), 4);
     // the default pass without per-agent shares is unchanged
     assert_eq!(resolve::AGENT_CHECKS_PER_HOUR * 3, resolve::CHECKS_PER_HOUR);

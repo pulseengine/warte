@@ -486,9 +486,32 @@ pub async fn evaluate(
         .chain(resolved)
         .filter_map(|i| i.action.push_branch().map(|b| (i, b)))
         .collect();
-    for i in still {
+    // Two rounds: the first reads what each item needs (each read charged to
+    // the item's agent); the second decides every item from the newest
+    // answers of this pass. An item whose read was refused for its agent's
+    // share must not be ready on an older answer that another agent's read
+    // replaced later in the same pass.
+    for i in &still {
         p.charge_to(&i.agent_row);
         let fresh_i = fresh(i);
+        item_state(p, i, &done, &pushes, fresh_i).await;
+    }
+    for i in still {
+        let st = item_state(p, i, &done, &pushes, false).await;
+        out.states.insert(i.id.clone(), st);
+    }
+    out
+}
+
+/// One open item's state from the pass's answers; reads only when `fresh`.
+async fn item_state(
+    p: &mut Pass<'_>,
+    i: &Item,
+    done: &BTreeSet<String>,
+    pushes: &[(&Item, (String, String, String))],
+    fresh_i: bool,
+) -> (String, Option<String>) {
+    {
         if let Some((repo, branch, sha)) = i.action.push_branch() {
             let newer = pushes.iter().find(|(o, (r, b, s))| {
                 o.id != i.id
@@ -499,11 +522,7 @@ pub async fn evaluate(
                         > (i.received_at.as_str(), i.id.as_str())
             });
             if let Some((o, _)) = newer {
-                out.states.insert(
-                    i.id.clone(),
-                    (super::STALE.into(), Some(format!("superseded by {}", o.id))),
-                );
-                continue;
+                return (super::STALE.into(), Some(format!("superseded by {}", o.id)));
             }
             // stale (b): the branch is neither at expect_sha nor after it
             let c = Check::Contains {
@@ -512,16 +531,12 @@ pub async fn evaluate(
                 sha: sha.clone(),
             };
             if p.value(&c, fresh_i).await == Some(false) {
-                out.states.insert(
-                    i.id.clone(),
-                    (
-                        super::STALE.into(),
-                        Some(format!(
-                            "{branch} on {repo} is no longer at or after expect_sha"
-                        )),
-                    ),
+                return (
+                    super::STALE.into(),
+                    Some(format!(
+                        "{branch} on {repo} is no longer at or after expect_sha"
+                    )),
                 );
-                continue;
             }
         }
         // 3. after: all must hold
@@ -541,9 +556,8 @@ pub async fn evaluate(
         } else {
             super::READY
         };
-        out.states.insert(i.id.clone(), (st.into(), waiting));
+        (st.into(), waiting)
     }
-    out
 }
 
 struct Reader {

@@ -1,6 +1,6 @@
 [package]
 name = "warte"
-version = "1.6.77"
+version = "1.6.78"
 edition = "2021"
 description = "Warte — the PulseEngine control tower. A CI dashboard with an ask feature and an API."
 license = "Apache-2.0"
@@ -87,6 +87,8 @@ time = "0.3"
 tokio-test = "0.4"
 tempfile = "3"
 jsonschema = { version = "=0.61.2", default-features = false }
+# model checks of the lanes and owner-action protocols (REQ-LANE-008, REQ-OWNERACT-011)
+stateright = { version = "=0.31.0", default-features = false }
 
 [[bin]]
 name = "warte"

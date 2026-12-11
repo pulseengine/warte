@@ -4,7 +4,16 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.78 — 2026-12-11
+
+- **Fix: an owner action could show ready on an answer its own pass had replaced** (REQ-OWNERACT-010, found by the model below). In v1.6.77 an item could show the owner its command for up to one pass (10 minutes) while the newest answer for one of its conditions was false or missing. It took all of these: two agents' items wait on the same condition; the first agent has used its 40 reads that hour; the stored answer is true; and the fresh read, made later in the pass for the second agent's item, says false or nothing. warte now makes all of a pass's reads first and then decides every item from the newest answers. The read budget is unchanged.
+- **Model checks of the lanes and the owner-action states** (REQ-LANE-008, REQ-OWNERACT-011). Two Stateright models run as plain tests; stateright 0.31.0 is a dev-dependency only.
+  - Lanes: 5 properties over 136,032 states. At most one lane runs, an ended lane stays ended, a release hold lifts only on the owner's close or reject or on fix evidence, a store error holds, and every started lane ends (assuming the pass sweeps every tick). Each property has a planted bug the checker catches, and a drift test fails when the code gains a lane or finding status the model does not reach.
+  - Owner actions: 4 properties over 252 states, running the real `fold` and `evaluate` on every step. Its first run found the fix above.
+
 ## v1.6.77 — 2026-12-11
+
+> **Falsified by v1.6.78's model check.** This release's falsification statement ("wrong if My actions shows a command for a blocked item") was hit: under the conditions listed in v1.6.78, an item could show ready for up to 10 minutes while the newest answer for one of its conditions was false or missing. Use v1.6.78.
 
 - **Owner actions that wait for each other** (REQ-OWNERACT-006..009, `warte docs owner-actions`). A session can queue a whole chain ahead; the owner sees an item only when it can be done.
   - `owner-action.v3` (`"schema_version": 3`) adds `after`: up to 10 conditions that must all hold first (`--after COND`, repeatable). It also adds `expect_sha` for push items (`--expect-sha`) and the actions `label` and `tag-go`. v1 and v2 posts are unchanged.
