@@ -562,8 +562,16 @@ async fn a_token_github_no_longer_accepts_is_never_handed_out_again() {
         "warte asked GitHub before reusing"
     );
     let audit = std::fs::read_to_string(t.dir.path().join("github-tokens.jsonl")).unwrap();
-    assert!(audit.contains("GitHub no longer accepts it"), "{audit}");
+    assert!(
+        audit.contains("GitHub did not accept it on recheck"),
+        "{audit}"
+    );
     assert!(!audit.contains(&old), "the audit never holds a token");
+    // kept for revocation: the next sweep revokes it, and only it
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert_eq!(t.gh.lock().unwrap().revoked, std::slice::from_ref(&old));
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert_eq!(t.gh.lock().unwrap().revoked.len(), 1, "revoked once");
 
     // (d) a 403, as for a suspended installation, is no better
     let t = start(12).await;
@@ -598,6 +606,15 @@ async fn no_answer_from_github_mints_a_new_token_rather_than_reuse() {
     assert_eq!(s, 200, "{v}");
     assert_ne!(v["token"], first["token"], "no answer: mint new");
     assert_eq!(t.gh.lock().unwrap().minted, 2);
+    // no answer: the next sweep revokes it too
+    t.gh.lock().unwrap().hang = false;
+    t.broker.sweep(chrono::Utc::now().timestamp()).await;
+    assert_eq!(
+        t.gh.lock().unwrap().revoked,
+        [first["token"].as_str().unwrap()]
+    );
+    let (_, again) = ask(&t, "a1", Some(&a1), json!({})).await;
+    assert_eq!(again["token"], v["token"], "the new one is kept and reused");
 }
 
 // rivet: verifies REQ-GHTOKEN-012

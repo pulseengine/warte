@@ -1417,6 +1417,26 @@ async fn a_decision_answered_in_chat_is_recorded_and_shown_as_such_and_answers_n
         "answer": "Move the board and local times to v1.6.82",
         "decided_at": at, "via": "chat (coordinator)",
         "readback_session": "coordinator-readback-1"});
+    // the generic data route takes neither a record nor an owner-action
+    // resolution; both have their own routes
+    let mut other = good.clone();
+    other["question"] = json!("written through the data route");
+    for (kind, content) in [
+        ("decision-recorded.v1", other.to_string()),
+        (
+            "owner-action-done.v1",
+            json!({"schema_version": 1, "id": "x", "resolved_by": "owner", "at": at}).to_string(),
+        ),
+    ] {
+        let r = client()
+            .post(format!("{}/api/agents/{a1}/data", s.base))
+            .bearer_auth(&s.reader)
+            .json(&json!({"data_type": kind, "content": content}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{kind}");
+    }
     // planted: without the right, a recorder named in the body, a future
     // time, a time older than 14 days, another via, a missing answer
     assert_eq!(post_record(&s, "a1", &s.reader, &good).await.0, 403);
@@ -1447,6 +1467,7 @@ async fn a_decision_answered_in_chat_is_recorded_and_shown_as_such_and_answers_n
 
     let owner = sign_in(&s, &i, "u1", "r1").await;
     let page = decisions_page(&s, &owner).await;
+    assert!(!page.contains("written through the data route"), "{page}");
     let (open, answered) = page
         .split_once("Answered in the last 14 days")
         .unwrap_or_else(|| panic!("no Answered list: {page}"));

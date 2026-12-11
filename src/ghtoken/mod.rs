@@ -791,6 +791,9 @@ struct Live {
     expires_text: String,
     repos: Vec<String>,
     permissions: BTreeMap<String, String>,
+    /// Its recheck failed: never handed out again, and the next sweep
+    /// revokes it, whatever the recheck answered.
+    refused: bool,
 }
 
 /// The broker: one per warte with `[github_app]`.
@@ -986,6 +989,7 @@ impl Broker {
                         && x.permissions == perms
                         && x.expires_at - now > REUSE_MIN_LEFT_S
                         && dropped.is_none_or(|d| x.issued_at > d)
+                        && !x.refused
                 })
                 .cloned()
         });
@@ -999,9 +1003,12 @@ impl Broker {
                     permissions: perms,
                 });
             }
+            // kept, marked: never handed out again, revoked by the next sweep
             if let Ok(mut l) = self.live.lock() {
                 if let Some(v) = l.get_mut(agent) {
-                    v.retain(|y| y.token != x.token);
+                    for y in v.iter_mut().filter(|y| y.token == x.token) {
+                        y.refused = true;
+                    }
                 }
             }
             self.log(
@@ -1010,7 +1017,7 @@ impl Broker {
                 &repos,
                 &perms,
                 Some(&x.expires_text),
-                Some("GitHub no longer accepts it; a new one is minted"),
+                Some("GitHub did not accept it on recheck; a new one is minted, and the next sweep revokes it"),
             );
         }
 
@@ -1094,6 +1101,7 @@ impl Broker {
             expires_text: got.expires_at.clone(),
             repos: repos.clone(),
             permissions: perms.clone(),
+            refused: false,
         };
         if let Ok(mut l) = self.live.lock() {
             l.entry(agent.to_string()).or_default().push(live);
@@ -1367,11 +1375,13 @@ impl Broker {
                     .as_ref()
                     .and_then(|a| a.tokens_dropped_at)
                     .is_some_and(|d| x.issued_at <= d);
-                if still && !dropped {
+                if still && !dropped && !x.refused {
                     continue;
                 }
                 let why = if !exists {
                     "the agent was removed"
+                } else if x.refused {
+                    "GitHub did not accept it on recheck"
                 } else if still {
                     "the operator dropped the agent's tokens"
                 } else {

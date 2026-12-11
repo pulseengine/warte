@@ -147,7 +147,8 @@ answers only for https on github.com. Nothing is written to a file; a repeated
 request within the hour gets the same live token back, once GitHub confirms it
 still accepts it (`GET /rate_limit`, which does not count against the rate
 limit). Any other answer, or none within 5 seconds, mints a new one (since
-v1.6.81).
+v1.6.81). The old token is never handed out again, and the next sweep
+revokes it.
 
 ## What warte keeps
 

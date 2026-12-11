@@ -88,7 +88,7 @@ GET  /api/agents                    # list all agents
 POST /api/agents/register           # register an agent, or get its id again
 GET  /api/agents/{id}               # get agent details
 POST /api/agents/{id}/heartbeat     # record heartbeat
-POST /api/agents/{id}/data          # capture agent data
+POST /api/agents/{id}/data          # capture agent data; not decision-recorded.v1 or owner-action-done.v1 (403)
 GET  /api/agents/{id}/data          # query agent data
 ```
 

@@ -1630,6 +1630,14 @@ struct CaptureDataRequest {
     content: String,
 }
 
+/// The agent_data kinds `POST /api/agents/{id}/data` refuses: a chat
+/// decision record (`decisions:record`, REQ-DECIDE-005) and an owner-action
+/// resolution (the owner's Done, warte's own check, or the withdraw route).
+pub const RESERVED_KINDS: [&str; 2] = [
+    crate::decisions::recorded::KIND,
+    crate::owneractions::DONE_KIND,
+];
+
 async fn capture_data(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
@@ -1650,6 +1658,13 @@ async fn capture_data(
                 Json(serde_json::json!({ "error": "internal error" })),
             )
         }
+    }
+    // kinds with their own routes, each behind its own right or the owner
+    if RESERVED_KINDS.contains(&req.data_type.as_str()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "data_type: written only by its own route" })),
+        );
     }
     let id = uuid::Uuid::now_v7().to_string();
     let now = Utc::now();
