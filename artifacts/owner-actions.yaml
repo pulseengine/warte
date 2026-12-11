@@ -412,7 +412,7 @@ artifacts:
   - id: REQ-OWNERACT-014
     type: requirement
     title: "A red scheduled run folds into one P3 line; a red default-branch run stays P1"
-    status: implemented
+    status: verified
     release: v1.6.80
     description: "Owner feedback 2026-12-11: five red scheduled runs sat at P1 above every other item for up to 9 days, with no Done and the text 'every merge lands on red', which is wrong for a scheduled run. My actions SHALL keep a red run on the default branch as a P1 item. Red scheduled runs SHALL fold into one P3 item, 'scheduled runs red on N repos', listing each workflow, repository and age, and saying nothing waits on them because routing already sends each to its repository's agent and the unclaimed ones to the coordinator."
     fields:
@@ -429,7 +429,7 @@ artifacts:
   - id: REQ-OWNERACT-015
     type: requirement
     title: "My actions holds only what the owner acts on: decisions in one place, re-runs under Health"
-    status: implemented
+    status: verified
     release: v1.6.80
     description: "Owner feedback 2026-12-11: the same decisions showed in My actions and on a Decisions page, and a Re-runs tab listed nothing to act on. The menu SHALL have no Decisions page; decisions SHALL be answered in My actions' Decisions tab, which keeps the answered and closed folds. The re-runs list SHALL move from My actions to Health, in plain words that nothing there needs the owner, and SHALL show only to a signed-in viewer, since it names repositories and agents' reasons."
     fields:
@@ -446,7 +446,7 @@ artifacts:
   - id: REQ-OWNERACT-016
     type: requirement
     title: "Done waits 10 s with Undo, and Recently closed reopens the owner's own Done for 7 days"
-    status: implemented
+    status: verified
     release: v1.6.80
     description: "Owner feedback 2026-12-11: a mistaken Done could not be taken back. Done SHALL send nothing for 10 s and show Undo, which cancels it. A Recently closed tab SHALL list items closed in the last 7 days, newest first, saying whether the owner or the item's condition closed it. The owner SHALL be able to reopen an item they closed themselves (owner role, same origin, CSRF): done absorbs, so warte posts a copy as a new item on the same agent. It SHALL refuse an item its condition closed, one closed more than 7 days ago, and one already open again."
     fields:
@@ -463,7 +463,7 @@ artifacts:
   - id: REQ-OWNERACT-017
     type: requirement
     title: "The tab counter never re-triggers itself"
-    status: implemented
+    status: verified
     release: v1.6.80
     description: "Found while render-checking v1.6.80: v1.6.79's tab counter wrote every count on each change it observed, and each write was a change, so the first Done, answer or status text froze My actions. The counter SHALL write a count, its data attribute and the P1 mark only when the value differs, so an observed change settles after one pass."
     fields:
