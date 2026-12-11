@@ -783,3 +783,12 @@ li.owner-action .status.err { color: var(--err); }
 details.owner-actions-blocked { margin: .4rem 0 1rem; color: var(--dim); }
 details.owner-actions-blocked summary { cursor: pointer; font: 700 .72rem var(--mono); letter-spacing: .1em; text-transform: uppercase; }
 details.owner-actions-blocked ul { list-style: none; padding-left: .8rem; display: grid; gap: .3rem; }
+
+/* a scan that failed: the lists below are older than they look (REQ-PRREVIEW-005) */
+.reviews p.warn, .outside p.warn {
+  color: var(--amber);
+  border-left: 3px solid var(--amber);
+  background: rgba(255, 184, 77, .08);
+  padding: .45rem .7rem;
+  border-radius: 4px;
+}

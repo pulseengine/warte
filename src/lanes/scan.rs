@@ -95,8 +95,11 @@ async fn search(
         .json()
         .await
         .map_err(|_| format!("{account}: GitHub answered {status} without JSON"))?;
-    if !status.is_success() || v.get("errors").is_some() {
+    if !status.is_success() {
         return Err(format!("{account}: GitHub refused the search ({status})"));
+    }
+    if let Some(e) = v.get("errors") {
+        return Err(format!("{account}: {}", crate::reviews::graphql_error(e)));
     }
     Ok(parse_search(&v))
 }

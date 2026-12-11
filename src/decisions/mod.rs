@@ -205,9 +205,14 @@ fn epoch(ts: &str) -> Option<i64> {
 
 /// "3 h ago (2026-12-04 20:19 UTC)", or the raw text when it does not parse.
 pub fn ago(ts: &str, now_s: i64) -> String {
-    let Some(t) = epoch(ts) else {
-        return ts.to_string();
-    };
+    match epoch(ts) {
+        Some(t) => ago_s(t, now_s),
+        None => ts.to_string(),
+    }
+}
+
+/// "3 h ago (2026-12-04 20:19 UTC)" for a Unix time in seconds.
+pub fn ago_s(t: i64, now_s: i64) -> String {
     let d = (now_s - t).max(0);
     let rel = if d < 120 {
         "just now".to_string()
