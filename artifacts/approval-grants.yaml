@@ -1,9 +1,12 @@
-# Owner approval requests and scoped grants (owner decision approval-owner,
-# 2026-12-11, via the coordinator, CONFIRMED readback). DESIGN ON PAPER: no
-# code until the owner has seen it. Seam approval-grants: warte provides the
+# Owner approval requests and scoped grants (owner decisions approval-owner and
+# approval-design, 2026-12-11, via the coordinator, CONFIRMED readbacks). The
+# owner reopened it the same day (approval-reopen): enforce where the action
+# executes (kiln for components, beside zwinger and kapsel), a visible live-grant
+# state with a session-permanent kind, and prior-art research first. DRAFT, no
+# release, no build until the revision is approved. Seam approval-grants: warte provides the
 # request/answer flow and signs grants; zwinger and kapsel enforce them; re is
 # the first requester. Agreed by session messages and recorded here, not on
-# GitHub. Options still open are marked "Option" in the descriptions.
+# GitHub.
 artifacts:
   - id: REQ-APPROVE-001
     type: requirement
@@ -54,7 +57,7 @@ artifacts:
     type: requirement
     title: A grant unlocks one exact command or one mediated resource, and never widens a running sandbox
     status: draft
-    description: "The scope vocabulary SHALL be the enforcers', minimal and shared: (1) exec-plan: one exact command bound to its kapsel plan digest (kapsel#154); (2) exec-argv: one native tool and an argv pattern with literal arguments and at most one trailing path argument; (3) net-host: one host and port, mediated by zwinger's proxy; (4) credential: one named credential, mediated by zwinger's proxy; (5) path-read / path-write: one path prefix, mediated by zwinger's serve channel. Because Landlock and Seatbelt cannot widen a running session, a grant SHALL reach a running session only through a mediator (zwinger proxy or serve channel, kapsel exec); any other scope applies from the next run, and the request SHALL say so to the owner. A grant SHALL never widen filesystem access of the running sandbox itself. Expiry mid-session SHALL be claimed only for mediated grants. Option, open with zwinger and kapsel: whether path-write is offered at all in the first version."
+    description: "The scope vocabulary SHALL be the enforcers', minimal and shared: (1) exec-plan: one exact command bound to its kapsel plan digest (kapsel#154); (2) exec-argv: one native tool and an argv pattern with literal arguments and at most one trailing path argument; (3) net-host: one host and port, mediated by zwinger's proxy; (4) credential: one named credential, mediated by zwinger's proxy; (5) path-read: one path prefix, mediated by zwinger's serve channel. path-write is not in v1 (owner, 2026-12-11): it comes once the rest is proven, and warte SHALL refuse a request with it. Because Landlock and Seatbelt cannot widen a running session, a grant SHALL reach a running session only through a mediator (zwinger proxy or serve channel, kapsel exec); any other scope applies from the next run, and the request SHALL say so to the owner. A grant SHALL never widen filesystem access of the running sandbox itself. Expiry mid-session SHALL be claimed only for mediated grants."
     fields:
       category: constraint
       priority: must
@@ -70,7 +73,7 @@ artifacts:
     type: requirement
     title: Enforcers verify a grant locally with the pinned key, their own clock and a local single-use record
     status: draft
-    description: "zwinger and kapsel SHALL accept a grant only if: its signature verifies under a pinned grant public key with that key id; agent, session and host equal their own session's (never the agent's say-so); their own clock is within not-before and expiry (allowed skew at most 60 s); the grant id is not on the newest revocation list they hold; and, for single use, its nonce is not in their local use record (kapsel: under $KAPSEL_HOME), which they write before acting. Binding to one session and host makes single use enforceable without asking warte. Key distribution: the public key ships in warte's operator kit and in each enforcer's profile; rotation publishes the next key beside the current one for at least one expiry period (8 h) before the switch. Clock: the enforcer's system clock, NTP-synced; Option, open with kapsel: also refuse when warte's signed time on the revocation list is more than 10 min from the local clock."
+    description: "zwinger and kapsel SHALL accept a grant only if: its signature verifies under a pinned grant public key with that key id; agent, session and host equal their own session's (never the agent's say-so); their own clock is within not-before and expiry (allowed skew at most 60 s); the grant id is not on the newest revocation list they hold; and, for single use, its nonce is not in their local use record (kapsel: under $KAPSEL_HOME), which they write before acting. Binding to one session and host makes single use enforceable without asking warte. Key distribution: the public key ships in warte's operator kit and in each enforcer's profile; rotation publishes the next key beside the current one for at least one expiry period (8 h) before the switch. Clock: the enforcer's system clock, NTP-synced; The enforcer SHALL refuse every grant while it holds no revocation list whose signed time is within 10 min of its local clock (fail closed; owner default 2026-12-11)."
     fields:
       category: constraint
       priority: must
@@ -101,7 +104,27 @@ artifacts:
         target: REQ-APPROVE-004
       - type: satisfies
         target: REQ-APPROVE-005
+      - type: satisfies
+        target: REQ-APPROVE-006
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T23:50:00Z
+
+  - id: REQ-APPROVE-006
+    type: requirement
+    title: Grants and revocation lists use one signed envelope, a fixed field set and a key id from the key
+    status: draft
+    description: "Seam approval-grants v1 wire format. Envelope \"<prefix>.<payload_b64>.<sig_b64>\": prefix wg1 (grant) or wr1 (revocation list); payload_b64 is base64url without padding (RFC 4648 section 5) of a UTF-8 JSON object of at most 4096 bytes; sig_b64 is base64url without padding of a pure Ed25519 signature (RFC 8032) over the ASCII bytes \"<prefix>.<payload_b64>\" as received. Verifiers SHALL check the signature before parsing and SHALL reject unknown or duplicate fields, a missing field, a wrong type, or an envelope over 8192 bytes. Grant fields: v=1, typ=warte-grant, kid, gid (g- and 32 hex), rid (r- and 32 hex), agent, session, host, scope, use (single or timed), nonce (32 hex), iat, nbf, exp (unix seconds, exp - nbf at most 28800). kid is the lowercase hex of the first 8 bytes of SHA-256 over the raw 32-byte public key; keys ship one per line as \"warte-grant-key 1 <kid> <base64 key>\" in grant-keys.txt in the operator kit. Revocation list fields: v=1, typ=warte-revocations, kid, seq (rising), iat (signed fresh on each fetch), revoked (gid and exp, kept until exp). Scope objects, one per grant: exec-plan {plan_digest, display}, exec-argv {tool, argv, path_arg}, net-host {host, port}, credential {name}, path-read {prefix}; no globs, regular expressions or lists."
+    fields:
+      category: interface
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-003
+      - type: refines
+        target: REQ-APPROVE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T00:20:00Z
