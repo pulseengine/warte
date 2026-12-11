@@ -4,6 +4,8 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **A frame sealed for the other transport channel is refused and counted as `wrong_channel`** (REQ-SEC-005). warte now builds against relay falcon-v1.143.1, whose verify checks the channel id; the wire format is unchanged. Health also lists the `busy` count added in v1.6.81.
+
 ## v1.6.81 — 2026-12-11
 
 Database migration 024 adds `agent_github.tokens_dropped_at`.

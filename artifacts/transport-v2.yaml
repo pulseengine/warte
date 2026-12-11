@@ -64,3 +64,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T19:30:00Z
+
+  - id: REQ-SEC-005
+    type: requirement
+    title: A frame sealed for the other transport v2 channel is refused and counted as such
+    status: implemented
+    release: v1.6.82
+    description: "warte SHALL build against a relay-sec whose verify rejects a frame whose header channel id is not the receiver's (VerifyError::WrongChannel, relay falcon-v1.143.1, wire format unchanged). The hub's datagram channel is CH_DATAGRAM (1) and its ledger stream CH_LEDGER (2); a frame sealed for one and sent on the other SHALL be refused before it reaches the assembler, counted under wrong_channel (not bad_tag), and SHALL not use up a counter of the channel it arrived on. Health SHALL show wrong_channel and busy beside the other refusal counts. Memory: one counter, no new state."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-SEC-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:30:00Z
+
+  - id: TEST-SEC-005
+    type: verification
+    title: A ledger frame sent as a datagram, and the reverse, are refused as wrong_channel
+    status: implemented
+    release: v1.6.82
+    description: "tests/quic_transport.rs a_frame_sealed_for_the_other_channel_is_refused_as_such, with a real QUIC client: a frame sealed on channel 2 and sent as a datagram, and one sealed on channel 1 and written to the ledger stream, each raise wrong_channel by one, bad_tag and accepted stay 0, and no host reaches the hub. Control: the same packets sealed on their own channel are accepted afterwards. Health lists wrong_channel and busy. Fails with the WrongChannel arm removed (counted as bad_tag)."
+    links:
+      - type: verifies
+        target: REQ-SEC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:30:00Z

@@ -2153,15 +2153,12 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "relay-ccsds"
 version = "0.1.0"
-source = "git+https://github.com/pulseengine/relay?rev=4cc48b7577432d2403d50f8e961d5c1281e44fa8#4cc48b7577432d2403d50f8e961d5c1281e44fa8"
-dependencies = [
- "wit-bindgen 0.62.0",
-]
+source = "git+https://github.com/pulseengine/relay?rev=5d88e6bb2e1151c73b03fd5ebc711e2a5ebc9ef9#5d88e6bb2e1151c73b03fd5ebc711e2a5ebc9ef9"
 
 [[package]]
 name = "relay-sec"
 version = "0.1.0"
-source = "git+https://github.com/pulseengine/relay?rev=4cc48b7577432d2403d50f8e961d5c1281e44fa8#4cc48b7577432d2403d50f8e961d5c1281e44fa8"
+source = "git+https://github.com/pulseengine/relay?rev=5d88e6bb2e1151c73b03fd5ebc711e2a5ebc9ef9#5d88e6bb2e1151c73b03fd5ebc711e2a5ebc9ef9"
 
 [[package]]
 name = "reqwest"
@@ -3485,7 +3482,7 @@ version = "1.0.4+wasi-0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
 dependencies = [
- "wit-bindgen 0.57.1",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -3804,12 +3801,6 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
-name = "wit-bindgen"
-version = "0.62.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53cb4b5556c3a791e86838ea287782bdafa704d55b0e68b5b81a3a16b9ea5f4b"
 
 [[package]]
 name = "writeable"

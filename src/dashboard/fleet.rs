@@ -1479,6 +1479,16 @@ fn transport_view(hub: &Hub) -> String {
             q.replayed.load(Relaxed),
             true,
         ),
+        row(
+            "Refused: sealed for the other channel (wrong_channel)",
+            q.wrong_channel.load(Relaxed),
+            true,
+        ),
+        row(
+            "Refused: connection limit reached (busy)",
+            q.busy.load(Relaxed),
+            true,
+        ),
     ]
     .concat();
     format!(
