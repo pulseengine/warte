@@ -94,6 +94,26 @@ unreachable, a refused request, an unknown verdict): an error is never a go.
 `warte docs adversarial-lanes`). It shares
 `--url`/`WARTE_URL` and `--ca-cert`/`WARTE_CA_CERT` with `warte watch`.
 
+`--trace` (since v1.6.82, REQ-QUEUE-006) also checks the branch locally
+against the remote's default branch: a change to `.rs`, `.py`, `.ts`, `.js`,
+`.c`, `.h`, `.go`, `.bzl`, `.wit` or `.aadl` files or a `BUILD` file must
+cite `REQ-`, `FEAT-` or `SWREQ-` (or a `rivet: verifies` marker) in a commit
+message or the diff, or change a rivet artifact YAML under `artifacts/`,
+`requirements/`, `safety/`, `decisions/`, `verification/` or `rivet/`. If
+it does neither, `trace missing` and the code files go to stderr. warte
+receives only `trace=ok|missing` and the branch name, never file names or
+commit text. It is advisory: the verdict is unchanged unless the owner lists
+the repository in the server's config, which then holds it (exit 11):
+
+```toml
+[admission]
+trace_blocking = ["spar"]
+```
+
+The last 30 days per repository, with the branches flagged and then fixed,
+are on Health (signed in) and at `GET /api/admission/trace` (a token with
+`agents:read`). `--dir` names the repository to check (default `.`).
+
 ## warte probe
 
 `warte probe report` collects once and prints what this machine is and

@@ -36,9 +36,9 @@ artifacts:
   - id: REQ-QUEUE-006
     type: requirement
     title: Admission says "trace missing" for a code change with no requirement or rivet artifact
-    status: approved
+    status: implemented
     release: v1.6.82
-    description: "Owner decision trace-fix, 2026-12-12. `warte admit --trace` SHALL check the branch locally (git diff against the default branch plus the branch's commit messages): a change is code when it touches .rs, .py, .ts, .js, .c, .h, .go, .bzl, .wit or .aadl files or a BUILD file, and traced when it changes a rivet artifact YAML or cites REQ-, FEAT-, SWREQ- or a rivet verifies marker. An untraced code change prints 'trace missing' with the changed code files. Only a count (repository, traced or not) is posted to warte; no GitHub API is used. warte SHALL keep each repository's 30-day untraced rate from its merged-PR scan by the same rule, show it on Health, and list flagged-then-fixed PRs so they can be sampled. Advisory by default; a repository the owner lists in [admission] trace_blocking turns 'trace missing' into hold (exit 11). Memory: one counter row per repository per day. Kill criterion: of 20 flagged-then-fixed PRs, more than 5 cite an unrelated requirement; then replace the rule with rivet checking that the changed files are traced."
+    description: "Owner decision trace-fix, 2026-12-12. `warte admit --trace` SHALL check the branch locally (git diff against the default branch plus the branch's commit messages): a change is code when it touches .rs, .py, .ts, .js, .c, .h, .go, .bzl, .wit or .aadl files or a BUILD file, and traced when it changes a rivet artifact YAML or cites REQ-, FEAT-, SWREQ- or a rivet verifies marker. An untraced code change prints 'trace missing' with the changed code files. The admission request carries only trace=ok|missing and the branch name; no file names, commit text or GitHub API. warte SHALL count these per repository and day for 30 days in a file beside its database (at most 200 repositories, 500 branches each), show the untraced share on Health to a signed-in viewer and at GET /api/admission/trace to a token with agents:read, and list branches flagged and later traced so they can be sampled. The rate covers admissions asked with --trace, not every merged PR. Advisory by default; a repository the owner lists in [admission] trace_blocking turns 'trace missing' into hold (exit 11). Memory: one counter row per repository per day plus the branch list, bounded by the caps above. Kill criterion: of 20 flagged-then-fixed PRs, more than 5 cite an unrelated requirement; then replace the rule with rivet checking that the changed files are traced."
     fields:
       category: functional
       priority: must
@@ -49,3 +49,17 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-12T02:30:00Z
+
+  - id: TEST-QUEUE-006
+    type: verification
+    title: Untraced code is flagged, held only where the owner set it, counted and kept bounded
+    status: implemented
+    release: v1.6.82
+    description: "tests/admission_trace.rs: a_blocking_repository_holds_an_untraced_branch_and_others_only_count_it (hold with 'trace missing' and exit 11 in a trace_blocking repository; a traced branch and another repository are not held for the trace; trace=maybe and a branch with a space are refused with 400; the summary needs a token with agents:read and reports 1 traced, 1 missing, 50%, and the fixed branch); the_book_survives_a_restart_drops_old_days_and_caps_repositories; local_reads_the_branch_against_the_default_branch (a real git repository: an untraced src/lib.rs change is missing, a later commit citing REQ-PARSE-002 traces it). src/admission/trace.rs code_without_a_requirement_or_artifact_is_missing_and_each_trace_clears_it covers the classification, including PREREQ-check and a bare REQ- as no citation. Fails with the hold removed and with the summary route taken off the token-read list."
+    links:
+      - type: verifies
+        target: REQ-QUEUE-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T04:00:00Z

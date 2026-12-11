@@ -9,6 +9,7 @@
 //! it does not have.
 
 pub mod admit;
+pub mod trace;
 
 use crate::hub::model::Snapshot;
 use serde::Serialize;

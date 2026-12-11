@@ -1038,6 +1038,10 @@ pub async fn health_partial(
             .map(|a| (a.id, a.name))
             .collect();
         crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now())
+            + &crate::admission::trace::view(
+                &state.trace.summary(),
+                &state.config.admission.trace_blocking,
+            )
     } else {
         String::new()
     };

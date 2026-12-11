@@ -649,6 +649,8 @@ pub const SIGNED_IN: &[&str] = &[
 /// Read routes a scheduled job reads with its write right.
 pub const SIGNED_IN_OR_RIGHT: &[(&str, &str)] = &[
     ("/api/attention", "agents:read"),
+    // repository and branch names (REQ-QUEUE-006)
+    ("/api/admission/trace", "agents:read"),
     ("/api/architecture", "architecture:read"),
     ("/api/alerts/triage/pending", "alerts:triage"),
     ("/api/lanes/pending", "lanes:run"),

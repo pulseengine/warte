@@ -133,6 +133,7 @@ pub fn build_routes() -> Router<AppState> {
         // Agents: machine-readable queue and PR admission (#55)
         .route("/queue", get(api_queue))
         .route("/admission", get(api_admission))
+        .route("/admission/trace", get(api_admission_trace))
         .route("/requeue", get(api_requeue))
         .route("/requeue/clear", post(api_requeue_clear))
         .route("/alerts/triage/pending", get(api_alert_triage_pending))
@@ -438,6 +439,38 @@ async fn api_admission(
         };
         return Json(crate::admission::release(blocked)).into_response();
     }
+    // the branch's trace, as `warte admit --trace` found it (REQ-QUEUE-006)
+    let missing = match q.get("trace").map(String::as_str) {
+        None => None,
+        Some("ok") => Some(false),
+        Some("missing") => Some(true),
+        Some(_) => return plain(StatusCode::BAD_REQUEST, "trace must be ok or missing"),
+    };
+    let branch = match q.get("branch") {
+        None => None,
+        Some(b) if crate::admission::trace::valid_branch(b) => Some(b.as_str()),
+        Some(_) => return plain(StatusCode::BAD_REQUEST, "branch is not a branch name"),
+    };
+    if let Some(m) = missing {
+        state.trace.record(repo, branch, m, crate::hub::now());
+    }
+    if missing == Some(true)
+        && state
+            .config
+            .admission
+            .trace_blocking
+            .iter()
+            .any(|r| r == repo)
+    {
+        return Json(crate::admission::Admission {
+            verdict: crate::admission::Verdict::Hold,
+            reason: "trace missing: this repository requires a code change to cite its \
+                     requirement or change its rivet artifact"
+                .into(),
+            recheck_s: None,
+        })
+        .into_response();
+    }
     match fleet(&state) {
         Ok((s, received)) => Json(crate::admission::admit(
             &s,
@@ -449,6 +482,31 @@ async fn api_admission(
         .into_response(),
         Err(why) => plain(StatusCode::SERVICE_UNAVAILABLE, why),
     }
+}
+
+/// Per repository over the last 30 days: admissions sent with a traced and
+/// an untraced branch, the untraced share, and the branches flagged and then
+/// fixed (REQ-QUEUE-006).
+async fn api_admission_trace(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let repos: serde_json::Map<String, serde_json::Value> = state
+        .trace
+        .summary()
+        .into_iter()
+        .map(|(repo, (ok, missing, fixed))| {
+            let total = ok + missing;
+            let pct = if total == 0 {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!((f64::from(missing) * 1000.0 / f64::from(total)).round() / 10.0)
+            };
+            (
+                repo,
+                serde_json::json!({"traced": ok, "missing": missing,
+                        "missing_pct": pct, "flagged_then_fixed": fixed}),
+            )
+        })
+        .collect();
+    Json(serde_json::json!({"days": crate::admission::trace::KEEP_DAYS, "repos": repos}))
 }
 
 /// When a PR's or branch's next job starts: the ground station's estimate

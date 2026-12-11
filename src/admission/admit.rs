@@ -27,7 +27,13 @@ pub fn exit_code(body: &str) -> i32 {
 
 /// Ask `GET <base>/api/admission`, print the JSON answer and return the exit
 /// code. Errors print to stderr and return [`EXIT_ERROR`].
-pub async fn run(base: &str, repo: &str, kind: &str, ca_cert: Option<&std::path::Path>) -> i32 {
+pub async fn run(
+    base: &str,
+    repo: &str,
+    kind: &str,
+    ca_cert: Option<&std::path::Path>,
+    trace: Option<(bool, &str)>,
+) -> i32 {
     let mut http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
     if let Some(p) = ca_cert {
         let certs = std::fs::read(p)
@@ -48,6 +54,7 @@ pub async fn run(base: &str, repo: &str, kind: &str, ca_cert: Option<&std::path:
     let r = http
         .get(format!("{}/api/admission", base.trim_end_matches('/')))
         .query(&[("repo", repo), ("kind", kind)])
+        .query(&trace_query(trace))
         .send()
         .await;
     let r = match r {
@@ -65,4 +72,18 @@ pub async fn run(base: &str, repo: &str, kind: &str, ca_cert: Option<&std::path:
     }
     println!("{}", body.trim());
     exit_code(&body)
+}
+
+/// The query a `--trace` check adds (REQ-QUEUE-006): `trace=ok|missing` and
+/// the branch name, which warte needs to list flagged-then-fixed branches. A
+/// branch name outside git's safe subset is left out.
+pub fn trace_query(trace: Option<(bool, &str)>) -> Vec<(&'static str, String)> {
+    let Some((missing, branch)) = trace else {
+        return Vec::new();
+    };
+    let mut q = vec![("trace", if missing { "missing" } else { "ok" }.to_string())];
+    if super::trace::valid_branch(branch) {
+        q.push(("branch", branch.to_string()));
+    }
+    q
 }

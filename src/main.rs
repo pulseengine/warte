@@ -152,12 +152,43 @@ async fn main() -> anyhow::Result<()> {
             kind,
             url,
             ca_cert,
+            trace,
+            dir,
         } => {
             let base = match url {
                 Some(u) => u.trim_end_matches('/').to_string(),
                 None => format!("http://{}", Config::load_at(config_path.as_deref())?.bind),
             };
-            let code = warte::admission::admit::run(&base, &repo, &kind, ca_cert.as_deref()).await;
+            let trace = if trace {
+                match warte::admission::trace::local(&dir) {
+                    Ok((t, branch)) => {
+                        if t.missing() {
+                            eprintln!(
+                                "trace missing: this branch changes code but cites no \
+                                 REQ-/FEAT-/SWREQ- and changes no rivet artifact:"
+                            );
+                            for f in &t.code {
+                                eprintln!("  {f}");
+                            }
+                        }
+                        Some((t.missing(), branch))
+                    }
+                    Err(e) => {
+                        eprintln!("warte admit --trace: {e}");
+                        std::process::exit(warte::admission::admit::EXIT_ERROR);
+                    }
+                }
+            } else {
+                None
+            };
+            let code = warte::admission::admit::run(
+                &base,
+                &repo,
+                &kind,
+                ca_cert.as_deref(),
+                trace.as_ref().map(|(m, b)| (*m, b.as_str())),
+            )
+            .await;
             std::process::exit(code);
         }
 

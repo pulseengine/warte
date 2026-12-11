@@ -281,8 +281,10 @@ pub const AGENT_READ_ROUTES: [(&str, Binding); 3] = [
 /// With `[auth]` the login gate covers them (they are in `login::SIGNED_IN`).
 /// The `{id}` binding is the same as for `AGENT_READ_ROUTES`; `agents:any`
 /// lifts it.
-pub const TOKEN_READ_ROUTES: [(&str, Binding, &str); 5] = [
+pub const TOKEN_READ_ROUTES: [(&str, Binding, &str); 6] = [
     ("/api/agents/{id}/data", Binding::PathId, RIGHT_AGENTS_READ),
+    // repository and branch names, never for anonymous reads (REQ-QUEUE-006)
+    ("/api/admission/trace", Binding::None, RIGHT_AGENTS_READ),
     (
         "/api/access/list/{id}",
         Binding::TokenAgent,

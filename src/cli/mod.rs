@@ -137,6 +137,14 @@ pub enum Commands {
         /// PEM CA certificate to trust for --url
         #[arg(long, env = "WARTE_CA_CERT")]
         ca_cert: Option<std::path::PathBuf>,
+        /// Also check this branch locally for a requirement trace: a code
+        /// change must cite REQ-/FEAT-/SWREQ- or change a rivet artifact,
+        /// else "trace missing" (REQ-QUEUE-006)
+        #[arg(long)]
+        trace: bool,
+        /// The repository to check with --trace (default: the current directory)
+        #[arg(long, default_value = ".")]
+        dir: std::path::PathBuf,
     },
 
     /// Operator tools for bearer tokens (run on the ground station host)
