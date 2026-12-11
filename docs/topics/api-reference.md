@@ -146,6 +146,37 @@ POST /api/owner-actions/done  {"id": "..."}  # the owner, this origin, the sessi
 Both agent routes are bound to the token's own agent name. See
 `warte docs owner-actions` for the shapes, the conditions and the states.
 
+## Decisions answered in chat (REQ-DECIDE-005)
+
+```
+POST /api/agents/{name}/decisions/recorded   # right decisions:record; bound to the token's agent
+```
+
+When the owner answers a decision in chat, the agent that read the answer
+back records it, so every decision shows in warte. The body is
+`decision-recorded.v1`:
+
+```json
+{"schema_version": 1, "id": "chat-2026-12-11-1",
+ "question": "Split the release?", "options": ["Keep it whole", "Split it"],
+ "answer": "Split it", "decided_at": "2026-12-11T18:00:00Z",
+ "via": "chat (coordinator)", "readback_session": "<session>"}
+```
+
+- `id` is the recorder's own; the same id again answers `200`
+  `{"status": "duplicate"}` and stores nothing.
+- `decided_at` may not be in the future (60 s allowed for clock skew) or
+  more than 14 days old. `via` is `chat (coordinator)`.
+- The recorder is the token's agent. The body cannot name one: an unknown
+  field such as `recorded_by` is refused with `422`.
+- `decisions:record` is never a default right; the operator grants it
+  (`warte token mint <agent> --right decisions:record`).
+
+A record opens, answers and changes no decision in warte. It shows under
+Answered, in Decisions and in My actions, marked "answered in chat
+(coordinator), recorded by <agent>", with the options the owner was
+offered. The CLI is `warte agent decision record`.
+
 ## Reviews (REQ-PRREVIEW-001)
 
 ```

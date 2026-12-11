@@ -153,6 +153,8 @@ struct Server {
     reporter: String,
     /// "triage-runner" with alerts:triage only.
     triager: String,
+    /// "coord" with the agent rights and decisions:record (REQ-DECIDE-005).
+    recorder: String,
 }
 
 async fn serve(auth: Option<AuthConfig>) -> Server {
@@ -240,6 +242,7 @@ async fn serve_with(auth: Option<AuthConfig>, requeue_stopped: bool) -> Server {
         read("a2", &[]),
         read("ops", &["agents:any"]),
     );
+    let recorder = read("coord", &["decisions:record"]);
     let reporter = state
         .tokens
         .issue_token("seam-job", vec!["reports:write:seam-check".into()])
@@ -272,6 +275,7 @@ async fn serve_with(auth: Option<AuthConfig>, requeue_stopped: bool) -> Server {
         arch_reader,
         reporter,
         triager,
+        recorder,
     }
 }
 
@@ -1372,6 +1376,110 @@ async fn only_the_owner_answers_a_decision_from_this_page_and_it_reaches_the_age
         answered.contains("Pick the transport") && answered.contains("QUIC"),
         "{answered}"
     );
+}
+
+async fn post_record(s: &Server, agent: &str, bearer: &str, body: &Value) -> (u16, String) {
+    let r = client()
+        .post(format!("{}/api/agents/{agent}/decisions/recorded", s.base))
+        .bearer_auth(bearer)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    (r.status().as_u16(), r.text().await.unwrap())
+}
+
+// rivet: verifies REQ-DECIDE-005
+#[tokio::test]
+async fn a_decision_answered_in_chat_is_recorded_and_shown_as_such_and_answers_nothing() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let a1 = register(&s, "a1", &s.reader).await;
+    register(&s, "coord", &s.recorder).await;
+    // an open decision of a1, which a record must not answer
+    let notice = json!({"schema_version": 2, "id": "n1", "kind": "needs-decision", "revision": 1,
+        "created_at": "2026-11-22T01:00:00Z", "agent": "a1", "title": "Pick the transport",
+        "repo": "pulseengine/relay", "status": "open", "recommended": "quic",
+        "options": [{"id": "quic", "label": "QUIC", "description": "", "pros": [], "cons": []}]});
+    let r = client()
+        .post(format!("{}/api/agents/{a1}/data", s.base))
+        .bearer_auth(&s.reader)
+        .json(&json!({"data_type": "notice.v1", "content": notice.to_string()}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let at = (chrono::Utc::now() - chrono::Duration::hours(2))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let good = json!({"schema_version": 1, "id": "chat-2026-12-11-1",
+        "question": "Split v1.6.81 <smaller>?",
+        "options": ["Keep it whole", "Move the board to v1.6.82"],
+        "answer": "Move the board and local times to v1.6.82",
+        "decided_at": at, "via": "chat (coordinator)",
+        "readback_session": "coordinator-readback-1"});
+    // planted: without the right, a recorder named in the body, a future
+    // time, a time older than 14 days, another via, a missing answer
+    assert_eq!(post_record(&s, "a1", &s.reader, &good).await.0, 403);
+    let mut named = good.clone();
+    named["recorded_by"] = json!("owner");
+    assert_eq!(post_record(&s, "coord", &s.recorder, &named).await.0, 422);
+    let mut future = good.clone();
+    future["decided_at"] = json!((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
+    let (c, why) = post_record(&s, "coord", &s.recorder, &future).await;
+    assert_eq!((c, why.as_str()), (422, "decided_at: in the future"));
+    let mut old = good.clone();
+    old["decided_at"] = json!((chrono::Utc::now() - chrono::Duration::days(15)).to_rfc3339());
+    assert_eq!(post_record(&s, "coord", &s.recorder, &old).await.0, 422);
+    let mut via = good.clone();
+    via["via"] = json!("warte");
+    assert_eq!(post_record(&s, "coord", &s.recorder, &via).await.0, 422);
+    let mut blank = good.clone();
+    blank["answer"] = json!(" ");
+    assert_eq!(post_record(&s, "coord", &s.recorder, &blank).await.0, 422);
+    // the token's agent only
+    assert_eq!(post_record(&s, "a1", &s.recorder, &good).await.0, 403);
+    // recorded once; the same id again is a duplicate
+    let (c, body) = post_record(&s, "coord", &s.recorder, &good).await;
+    assert_eq!(c, 201, "{body}");
+    let (c, body) = post_record(&s, "coord", &s.recorder, &good).await;
+    assert_eq!(c, 200, "{body}");
+    assert!(body.contains("duplicate"), "{body}");
+
+    let owner = sign_in(&s, &i, "u1", "r1").await;
+    let page = decisions_page(&s, &owner).await;
+    let (open, answered) = page
+        .split_once("Answered in the last 14 days")
+        .unwrap_or_else(|| panic!("no Answered list: {page}"));
+    // n1 is still open: a record answers nothing
+    assert!(open.contains("Pick the transport"), "{open}");
+    assert!(!answered.contains("Pick the transport"), "{answered}");
+    assert_eq!(
+        answered.matches(r#"<tr class="recorded">"#).count(),
+        1,
+        "{answered}"
+    );
+    assert!(
+        answered.contains("Split v1.6.81 &lt;smaller&gt;?"),
+        "{answered}"
+    );
+    assert!(answered.contains("Move the board and local times to v1.6.82"));
+    assert!(answered.contains("offered: Keep it whole · Move the board to v1.6.82"));
+    assert!(
+        answered.contains(r#"<span class="mark recorded">answered in chat (coordinator), recorded by coord</span>"#),
+        "{answered}"
+    );
+    assert!(answered.contains("2 h ago"), "{answered}");
+    // and in My actions' Decisions tab
+    let mine = client()
+        .get(format!("{}/api/dashboard/owner-actions-partial", s.base))
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(mine.contains("recorded by coord"), "{mine}");
 }
 
 async fn post_queue(

@@ -1686,6 +1686,9 @@ pub mod cli {
             AgentClientCommands::Findings { action } => {
                 return crate::lanes::client::run(action).await
             }
+            AgentClientCommands::Decision { action } => {
+                return crate::decisions::recorded::client(action).await
+            }
             AgentClientCommands::Rerun {
                 repo,
                 run,

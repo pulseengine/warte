@@ -504,6 +504,11 @@ pub enum AgentClientCommands {
         #[command(flatten)]
         conn: AgentConn,
     },
+    /// Decisions the owner answered outside warte (REQ-DECIDE-005)
+    Decision {
+        #[command(subcommand)]
+        action: DecisionCommands,
+    },
     /// Adversarial findings of this agent's repositories (REQ-LANE-004):
     /// list them (confidential ones included), accept one, or mark one fixed
     /// with the evidence warte checks on GitHub. Needs lanes:findings
@@ -520,6 +525,37 @@ pub enum AgentClientCommands {
         action: String,
         /// The PR number (fix-pr), the issue number (filed) or reason code (not-ours: infra, upstream, other-repo, flaky, config)
         arg: Option<String>,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+}
+
+/// `warte agent decision`.
+#[derive(Subcommand)]
+pub enum DecisionCommands {
+    /// Record an answer the owner gave in chat and confirmed in a readback,
+    /// so it shows under Answered marked as such. It answers no decision in
+    /// warte. Needs decisions:record. Exit 0 recorded or already recorded,
+    /// 1 refused, 2 warte unreachable
+    Record {
+        /// Your own id for this record; the same id again is stored once
+        #[arg(long)]
+        id: String,
+        /// The question the owner answered
+        #[arg(long)]
+        question: String,
+        /// An option the owner was offered (repeatable)
+        #[arg(long = "option", value_name = "OPTION")]
+        options: Vec<String>,
+        /// The owner's answer, in the owner's words
+        #[arg(long)]
+        answer: String,
+        /// When the owner answered (RFC 3339), at most 14 days ago
+        #[arg(long)]
+        decided_at: String,
+        /// The session that read the answer back to the owner
+        #[arg(long)]
+        readback_session: String,
         #[command(flatten)]
         conn: AgentConn,
     },

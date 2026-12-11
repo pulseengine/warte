@@ -4,6 +4,8 @@
 //! schema_version 1, `via: "warte"`), which the notice client polls. Seam
 //! notice-warte/decision-answers.
 
+pub mod recorded;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -598,13 +600,30 @@ fn done(b: &Board) -> String {
                 .filter(|s| !s.is_empty())
                 .map(|s| format!(r#"<br><span class="dim">note: {}</span>"#, esc(s)))
                 .unwrap_or_default();
+            // REQ-DECIDE-005: an answer given in chat and recorded later is
+            // marked as such, with the options the owner was offered
+            let recorded = r.answer["recorded"] == true;
+            let offered = r.answer["offered"]
+                .as_array()
+                .filter(|o| recorded && !o.is_empty())
+                .map(|o| {
+                    let o: Vec<String> = o.iter().filter_map(|x| x.as_str()).map(esc).collect();
+                    format!(r#"<br><span class="dim">offered: {}</span>"#, o.join(" · "))
+                })
+                .unwrap_or_default();
+            let via = esc(r.answer["via"].as_str().unwrap_or(""));
+            let via = if recorded {
+                format!(r#"<span class="mark recorded">{via}</span>"#)
+            } else {
+                via
+            };
             format!(
-                r#"<tr><td>{}<br><span class="dim">{}</span></td><td>{}{note}</td><td>{}</td><td>{}</td></tr>"#,
+                r#"<tr{}><td>{}<br><span class="dim">{}</span>{offered}</td><td>{}{note}</td><td>{}</td><td>{via}</td></tr>"#,
+                if recorded { r#" class="recorded""# } else { "" },
                 esc(n["title"].as_str().unwrap_or("")),
                 esc(n["agent"].as_str().unwrap_or("")),
                 esc(label),
                 esc(&ago(r.answer["answered_at"].as_str().unwrap_or(""), b.now_s)),
-                esc(r.answer["via"].as_str().unwrap_or("")),
             )
         })
         .collect();

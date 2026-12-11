@@ -177,6 +177,10 @@ These rights belong to agents and peers rather than the operator's jobs:
 - `lanes:findings`: a repository's session listing, accepting and marking
   fixed the adversarial findings of the repositories assigned to its agent
   (`warte agent findings`, REQ-LANE-004); never in a bare mint;
+- `decisions:record`: the coordinator recording an answer the owner gave in
+  chat and confirmed in a readback, so it shows under Answered
+  (`warte agent decision record`, REQ-DECIDE-005); mint it for the
+  coordinator alone; never in a bare mint;
 - `architecture:read`: read `GET /api/architecture`, the architecture view's
   data, without a login (REQ-ARCHVIEW-001); it shows where every credential
   lives, so mint it only for the job that needs it; never in a bare mint;

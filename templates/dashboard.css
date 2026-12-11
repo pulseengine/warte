@@ -793,6 +793,8 @@ li.owner-action .oa-undo { margin-left: .4rem; }
 /* REQ-OWNERACT-018: steps only the computer can do, and the phone-only filter */
 li.owner-action .mark.computer { font: 700 .64rem var(--mono); letter-spacing: .06em; padding: .1rem .45rem; border: 1px dashed var(--dim); border-radius: 4px; color: var(--dim); white-space: nowrap; }
 #owner-actions.phone-only li.owner-action.computer { display: none; }
+/* REQ-DECIDE-005: answered in chat, recorded afterwards */
+.d-table .mark.recorded { font: 700 .64rem var(--mono); padding: .1rem .45rem; border: 1px dashed var(--dim); border-radius: 4px; color: var(--dim); white-space: nowrap; }
 
 /* a scan that failed: the lists below are older than they look (REQ-PRREVIEW-005) */
 .reviews p.warn, .outside p.warn {

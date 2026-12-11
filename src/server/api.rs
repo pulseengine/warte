@@ -22,6 +22,10 @@ pub fn build_routes() -> Router<AppState> {
         .route("/agents/{id}/inbox", post(api_agent_inbox))
         .route("/agents/{id}/inbox/ack", post(api_agent_inbox_ack))
         .route("/agents/{id}/owner-actions", post(api_agent_owner_action))
+        .route(
+            "/agents/{id}/decisions/recorded",
+            post(api_agent_decision_recorded),
+        )
         .route("/agents/{id}/rerun", post(api_agent_rerun))
         .route(
             "/agents/{id}/workflow-changes",
@@ -2289,6 +2293,39 @@ async fn decision_rows(
     (rows, answers)
 }
 
+/// The decisions answered in the Answered window: those answered in warte
+/// and those answered in chat and recorded afterwards (REQ-DECIDE-005),
+/// newest first.
+async fn answered_all(
+    state: &AppState,
+    rows: &[(String, serde_json::Value)],
+    answers: &[serde_json::Value],
+    now: i64,
+) -> Vec<crate::decisions::Answered> {
+    let mut out = crate::decisions::answered_recent(rows, answers, now);
+    let recorded: Vec<(String, serde_json::Value)> = sqlx::query_as::<_, (String, String)>(
+        "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at ASC LIMIT 5000",
+    )
+    .bind(crate::decisions::recorded::KIND)
+    .fetch_all(state.db.pool())
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
+    .collect();
+    let names = agent_names(state).await;
+    out.extend(crate::decisions::recorded::answered(&recorded, &names, now));
+    let at = |a: &crate::decisions::Answered| {
+        a.answer["answered_at"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp())
+            .unwrap_or(0)
+    };
+    out.sort_by_key(|a| std::cmp::Reverse(at(a)));
+    out
+}
+
 fn always_open(state: &AppState) -> Vec<String> {
     state
         .config
@@ -2314,7 +2351,7 @@ pub async fn decisions_partial(
     let (rows, answers) = decision_rows(&state).await;
     let ds = crate::decisions::open(&rows, &answers, &always_open(&state));
     let now = crate::hub::now();
-    let recent = crate::decisions::answered_recent(&rows, &answers, now);
+    let recent = answered_all(&state, &rows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&rows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
     let csrf = state.tokens.csrf_token(&session);
@@ -2528,6 +2565,56 @@ async fn api_agent_owner_action(
         .into_response()
 }
 
+/// An agent records a decision the owner answered in chat (REQ-DECIDE-005):
+/// needs `decisions:record`, bound to the token's agent, which is the
+/// recorder; the body cannot name one. A record with an id this agent used
+/// before is stored once. It opens, answers and changes no decision.
+async fn api_agent_decision_recorded(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::decisions::recorded::{Record, KIND};
+    let Ok(r) = serde_json::from_slice::<Record>(&body) else {
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not a decision record (schema_version 1, no unknown fields)",
+        );
+    };
+    if let Err(e) = r.check(crate::hub::now()) {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
+    }
+    let (_, mine) = inbox_scope(&state, &name).await;
+    let Some(agent_row) = mine.iter().next().cloned() else {
+        return plain(StatusCode::CONFLICT, "register the agent first");
+    };
+    let before: Vec<(String,)> =
+        sqlx::query_as("SELECT content FROM agent_data WHERE data_type = ? AND agent_id = ?")
+            .bind(KIND)
+            .bind(&agent_row)
+            .fetch_all(state.db.pool())
+            .await
+            .unwrap_or_default();
+    let used = before.iter().any(|(c,)| {
+        serde_json::from_str::<serde_json::Value>(c)
+            .ok()
+            .is_some_and(|v| v["id"] == serde_json::json!(r.id))
+    });
+    if used {
+        return Json(serde_json::json!({"id": r.id, "status": "duplicate"})).into_response();
+    }
+    let content = serde_json::to_value(&r).unwrap_or(serde_json::Value::Null);
+    if !crate::owneractions::resolve::put(&state, &agent_row, KIND, &content).await {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
+    }
+    tracing::info!(agent = %name, id = %r.id, "decision recorded");
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({"id": r.id, "status": "recorded"})),
+    )
+        .into_response()
+}
+
 /// A session asks warte to re-run a failed or cancelled run
 /// (REQ-GHTOKEN-009): bound to the token's agent by the middleware; the
 /// broker checks the grant, the cap and GitHub's answer. Each re-run is a
@@ -2660,7 +2747,7 @@ pub async fn owner_actions_partial(
     let mut ds = crate::decisions::open(&drows, &answers, &always_open(&state));
     ds.sort_by_key(|d| crate::decisions::prio(d).0);
     let now = crate::hub::now();
-    let recent = crate::decisions::answered_recent(&drows, &answers, now);
+    let recent = answered_all(&state, &drows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&drows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
     let decisions = crate::decisions::view(&crate::decisions::Board {
