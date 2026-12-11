@@ -333,7 +333,7 @@ pub fn view(f: &Folded, agent_names: &BTreeMap<String, String>, csrf: &str) -> S
     };
     let chores = chores(f, agent_names, &ctx, vec![]);
     let blocked = blocked_view(f, agent_names);
-    ranked_view("", &chores, &blocked, &f.refused, csrf, false)
+    ranked_view("", &chores, &blocked, &f.refused, "", csrf, false)
 }
 
 /// The blocked items, folded (REQ-OWNERACT-007): one line each, what the
@@ -400,6 +400,7 @@ pub fn ranked_view(
     chores: &[priority::Chore],
     blocked: &str,
     refused: &BTreeMap<String, usize>,
+    reruns: &str,
     csrf: &str,
     owner: bool,
 ) -> String {
@@ -522,8 +523,19 @@ pub fn ranked_view(
             r#"<h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p>{summary}{groups}"#
         )
     };
+    let blocked = if blocked.is_empty() {
+        r#"<p class="empty">Nothing is blocked.</p>"#
+    } else {
+        blocked
+    };
+    let reruns = if reruns.is_empty() {
+        r#"<p class="empty">No re-runs in the last 7 days.</p>"#
+    } else {
+        reruns
+    };
     format!(
-        r#"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2>{decisions}{chores_html}{blocked}{refused}<script>
+        r#"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions">{tabs}</nav><section class="oa-panel" data-tab="decisions" role="tabpanel">{decisions}</section><section class="oa-panel" data-tab="chores" role="tabpanel">{chores_html}{refused}</section><section class="oa-panel" data-tab="blocked" role="tabpanel">{blocked}</section><section class="oa-panel" data-tab="reruns" role="tabpanel">{reruns}</section><script>
+{TABS_JS}
 (function () {{
   var root = document.getElementById("owner-actions");
   if (!root) return;
@@ -552,8 +564,63 @@ pub fn ranked_view(
 </script></div>"#,
         csrf = esc(csrf),
         lane_js = if owner { LANE_JS } else { "" },
+        tabs = TABS
+            .iter()
+            .map(|(k, label)| format!(
+                r#"<button type="button" role="tab" class="oa-tab" data-tab="{k}">{label} <span class="n"></span><span class="p1" hidden>P1</span></button>"#
+            ))
+            .collect::<String>(),
     )
 }
+
+/// The sublevel of My actions (owner feedback 2026-12-11): one tab per
+/// section, in this order.
+pub const TABS: [(&str, &str); 4] = [
+    ("decisions", "Decisions"),
+    ("chores", "Chores"),
+    ("blocked", "Blocked"),
+    ("reruns", "Re-runs"),
+];
+
+/// The tabs: each counts what is still open in its section and shows a red
+/// P1 mark when one is P1; one section shows at a time, the last chosen tab
+/// is remembered, else the first that has anything. Without script every
+/// section stays visible. Counts follow Done and answers as cards leave.
+const TABS_JS: &str = r##"(function () {
+  var root = document.getElementById("owner-actions");
+  if (!root) return;
+  var sel = {
+    decisions: [".decisions > .decision:not(.done)", ".decisions > .decision.urgent:not(.done)"],
+    chores: ["li.owner-action:not(.done)", "li.owner-action.p1:not(.done)"],
+    blocked: ["li.owner-action-blocked", null],
+    reruns: ["#agent-reruns li", null]
+  };
+  var tabs = root.querySelectorAll(".oa-tab");
+  function panel(k) { return root.querySelector('.oa-panel[data-tab="' + k + '"]'); }
+  function count() {
+    tabs.forEach(function (t) {
+      var k = t.dataset.tab, p = panel(k), q = sel[k];
+      var n = p ? p.querySelectorAll(q[0]).length : 0;
+      t.querySelector(".n").textContent = "(" + n + ")";
+      t.dataset.n = n;
+      t.querySelector(".p1").hidden = !(q[1] && p && p.querySelector(q[1]));
+    });
+  }
+  function show(k) {
+    tabs.forEach(function (t) { var on = t.dataset.tab === k; t.classList.toggle("on", on); t.setAttribute("aria-selected", on ? "true" : "false"); });
+    root.querySelectorAll(".oa-panel").forEach(function (p) { p.classList.toggle("on", p.dataset.tab === k); });
+    try { localStorage.setItem("warte.myactions.tab", k); } catch (e) {}
+  }
+  count();
+  root.classList.add("oa-tabbed");
+  var saved = null;
+  try { saved = localStorage.getItem("warte.myactions.tab"); } catch (e) {}
+  var p1 = Array.prototype.filter.call(tabs, function (t) { return !t.querySelector(".p1").hidden; })[0];
+  var first = p1 || Array.prototype.filter.call(tabs, function (t) { return Number(t.dataset.n) > 0; })[0];
+  show(saved && sel[saved] ? saved : (first ? first.dataset.tab : "decisions"));
+  tabs.forEach(function (t) { t.addEventListener("click", function () { show(t.dataset.tab); }); });
+  if (window.MutationObserver) new MutationObserver(count).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+})();"##;
 
 fn lane_label(action: &str) -> &'static str {
     match action {

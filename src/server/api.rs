@@ -2377,6 +2377,9 @@ async fn api_decisions_answer(
         &now,
     ) {
         Ok(x) => x,
+        // 410: the decision is closed, answered or gone, so the page takes
+        // the card out; 409: reload (changed revision, option not offered)
+        Err(e) if crate::decisions::is_gone(&e) => return plain(StatusCode::GONE, &e),
         Err(e) => return plain(StatusCode::CONFLICT, &e),
     };
     let r = sqlx::query(
@@ -2659,9 +2662,9 @@ pub async fn owner_actions_partial(
     let reruns = crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now());
     let owner = who.role == crate::login::Role::Owner;
     let blocked = oa::blocked_view(&f, &names);
-    axum::response::Html(
-        oa::ranked_view(&decisions, &chores, &blocked, &f.refused, &csrf, owner) + &reruns,
-    )
+    axum::response::Html(oa::ranked_view(
+        &decisions, &chores, &blocked, &f.refused, &reruns, &csrf, owner,
+    ))
     .into_response()
 }
 

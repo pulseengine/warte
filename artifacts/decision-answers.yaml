@@ -111,6 +111,37 @@ artifacts:
       model: claude-opus-5-5
       timestamp: 2026-12-10T12:00:00Z
 
+  - id: REQ-DECIDE-004
+    type: requirement
+    title: Answering a decision that already closed takes its card out instead of showing an error
+    status: verified
+    release: v1.6.79
+    description: "Owner feedback 2026-12-11: a decision answered in the agent's local store still showed on a page loaded earlier, and its buttons answered only 'notice_id: the decision is no longer open', leaving the card in the list. The answer route SHALL return 410 when the decision is unknown, no longer open or already answered, and 409 only when the page must reload (a changed revision or an option not offered). On 410 the card SHALL fold to its title with 'Already closed, nothing to answer: it leaves the list.', leave the count, and be removed after about 2 s."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-DECIDE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T10:30:00Z
+
+  - id: TEST-DECIDE-004
+    type: verification
+    title: A closed, unknown or answered decision is 410 and its card leaves the page; a stale revision stays 409
+    status: verified
+    release: v1.6.79
+    description: "tests/decisions.rs only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape (is_gone for closed, unknown and answered; not for a changed revision or option); an_answer_shows_in_place_and_moves_to_the_answered_fold (the page script handles 410 with the closed line and removes the card after 2 s); tests/auth.rs: a second answer to the same decision is 410, a stale revision and an unoffered option stay 409."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T10:30:00Z
+
   - id: DD-DECIDE-002
     type: design-decision
     title: One render function for both Decisions views; done-and-gone read from the notice rows; last seen from heartbeats only

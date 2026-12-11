@@ -72,6 +72,7 @@ fn urgent_decisions_come_first_and_answered_or_superseded_ones_disappear() {
 }
 
 // rivet: verifies REQ-DECIDE-001
+// rivet: verifies REQ-DECIDE-004
 #[test]
 fn only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape() {
     let rows = vec![
@@ -108,11 +109,14 @@ fn only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape() {
     ] {
         let e = answer(&rows, &answers, id, rev, opt, note, NOW).unwrap_err();
         assert!(e.contains(want), "{id}/{rev}/{opt}: {e}");
+        // closed and unknown decisions are gone (410, the card leaves the
+        // page); a changed revision or option asks for a reload (409)
+        let gone = matches!(id, "n2" | "nope");
+        assert_eq!(warte::decisions::is_gone(&e), gone, "{e}");
     }
     let done = vec![json!({"notice_id": "n1", "revision": 2})];
-    assert!(answer(&rows, &done, "n1", 2, "keep", None, NOW)
-        .unwrap_err()
-        .contains("already answered"));
+    let e = answer(&rows, &done, "n1", 2, "keep", None, NOW).unwrap_err();
+    assert!(e.contains("already answered") && warte::decisions::is_gone(&e));
     let long = "x".repeat(2001);
     assert!(answer(&rows, &answers, "n1", 2, "keep", Some(&long), NOW)
         .unwrap_err()
@@ -370,6 +374,7 @@ fn my_actions_lists_what_was_answered_and_what_closed_without_an_answer() {
 }
 
 // rivet: verifies REQ-DECIDE-003
+// rivet: verifies REQ-DECIDE-004
 #[test]
 fn an_answer_shows_in_place_and_moves_to_the_answered_fold() {
     let html = board(
@@ -390,6 +395,10 @@ fn an_answer_shows_in_place_and_moves_to_the_answered_fold() {
         r#"querySelector("details.d-done-answered")"#,
         r#""X-Warte-CSRF": root.dataset.csrf"#,
         r#"a.target = "_blank""#,
+        // a decision closed elsewhere leaves the list instead of erroring
+        "r.status === 410",
+        "Already closed, nothing to answer: it leaves the list.",
+        "setTimeout(function () { card.remove(); recount(); }, 2000)",
     ] {
         assert!(html.contains(want), "{want}");
     }

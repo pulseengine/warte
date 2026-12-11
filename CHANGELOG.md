@@ -4,7 +4,12 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.79 — 2026-12-11
+
 - **My queue says how old its lists are** (REQ-PRREVIEW-005). It shows when the lists were last updated, in UTC and how long ago. After a failed scan it says when that scan ran and how old the lists shown are. A search GitHub answers with errors in an HTTP 200 response is named by the error type, such as RATE_LIMITED, instead of "refused the search (200 OK)"; the same wording applies to the outside-contributions and lanes scans.
+- **My actions and Decisions fit the window** (REQ-OWNERACT-012). One long command made the page wider than the window and stretched every card, so lines had to be read by scrolling sideways. Cards now shrink to the window, and long words and commands wrap.
+- **A decision that already closed leaves the list when answered** (REQ-DECIDE-004). A decision closed elsewhere, for example answered in the agent's own store, stayed on a page loaded earlier, and its buttons answered only "the decision is no longer open". warte now answers such a click with 410, and the card folds to "Already closed, nothing to answer" and leaves the list. A changed revision still asks for a reload (409).
+- **My actions has tabs** (REQ-OWNERACT-013): Decisions, Chores, Blocked and Re-runs, each with its count and a red P1 mark when it holds a P1 item. One section shows at a time, the last tab is remembered, and with none a tab holding a P1 item opens first. Before, 38 decisions came first and the chores sat below them.
 
 ## v1.6.78 — 2026-12-11
 
