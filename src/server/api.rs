@@ -336,6 +336,10 @@ struct HealthResponse {
     version: String,
     uptime_secs: u64,
     timestamp: DateTime<Utc>,
+    /// Response bytes the GitHub ETag caches hold now (REQ-GHSRC-006).
+    github_cache_bytes: u64,
+    /// Entries dropped to keep those caches under their cap.
+    github_cache_evictions: u64,
 }
 
 // ── Agents: queue and admission (#55) ─────────────────────────────
@@ -1536,6 +1540,10 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
         version: env!("CARGO_PKG_VERSION").to_string(),
         uptime_secs: STARTED.get().map_or(0, |t| t.elapsed().as_secs()),
         timestamp: Utc::now(),
+        github_cache_bytes: crate::ghsource::ETAG_BYTES_ALL
+            .load(std::sync::atomic::Ordering::Relaxed),
+        github_cache_evictions: crate::ghsource::ETAG_EVICTIONS_ALL
+            .load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 

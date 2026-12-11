@@ -318,6 +318,52 @@ async fn a_second_scan_reuses_etags_and_the_reserve_stops_the_scan() {
     assert_eq!(GithubConfig::default().interval_s, 120);
 }
 
+// rivet: verifies REQ-GHSRC-006
+#[tokio::test]
+async fn the_etag_cache_evicts_to_stay_under_its_cap() {
+    use std::sync::atomic::Ordering::Relaxed;
+    assert_eq!(ghsource::ETAG_CACHE_BYTES, 32 << 20);
+    // uncapped for this scan: how much one scan keeps
+    let (m, base) = mock().await;
+    *m.etags.lock().unwrap() = true;
+    let c = Client::new(&cfg(&base)).unwrap();
+    let first = ghsource::snapshot(&c, &cfg(&base)).await.unwrap();
+    let full = c.cache_bytes.load(Relaxed);
+    let sent = c.calls.load(Relaxed);
+    assert!(full > 0 && sent > 2, "{full} bytes over {sent} requests");
+    assert_eq!(c.evictions.load(Relaxed), 0);
+
+    // planted: a cap at half of that must evict and hold the cache under it
+    let cap = full / 2;
+    let c = Client::new(&cfg(&base)).unwrap();
+    c.set_cache_cap(cap);
+    ghsource::snapshot(&c, &cfg(&base)).await.unwrap();
+    assert!(
+        c.evictions.load(Relaxed) > 0,
+        "no eviction under a cap of {cap}"
+    );
+    assert!(c.cache_bytes.load(Relaxed) <= cap);
+    // the next scan is still right; evicted answers are fetched in full
+    let second = ghsource::snapshot(&c, &cfg(&base)).await.unwrap();
+    assert!(c.cache_bytes.load(Relaxed) <= cap);
+    assert!(
+        c.not_modified.load(Relaxed) < sent,
+        "some answers were evicted"
+    );
+    assert_eq!(second.runners.len(), first.runners.len());
+    assert_eq!(
+        second.queue.unwrap().queued.len(),
+        first.queue.unwrap().queued.len()
+    );
+
+    // a cap of 0 keeps nothing, and every answer counts as evicted
+    let c = Client::new(&cfg(&base)).unwrap();
+    c.set_cache_cap(0);
+    ghsource::snapshot(&c, &cfg(&base)).await.unwrap();
+    assert_eq!(c.cache_bytes.load(Relaxed), 0);
+    assert_eq!(c.evictions.load(Relaxed), u64::from(c.calls.load(Relaxed)));
+}
+
 // rivet: verifies REQ-GHSRC-004
 #[tokio::test]
 async fn running_self_hosted_work_is_seen_without_the_runner_list() {

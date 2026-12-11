@@ -4,6 +4,8 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- The GitHub ETag cache holds at most 32 MiB of response bytes per client, dropping the oldest scans' answers first; `/api/health` reports `github_cache_bytes` and `github_cache_evictions` (REQ-GHSRC-006). The cache was already bounded by two scans; the cap also bounds it in bytes, so its share of memory no longer grows with the size of the org.
+
 ## v1.6.79 — 2026-12-11
 
 - **My queue says how old its lists are** (REQ-PRREVIEW-005). It shows when the lists were last updated, in UTC and how long ago. After a failed scan it says when that scan ran and how old the lists shown are. A search GitHub answers with errors in an HTTP 200 response is named by the error type, such as RATE_LIMITED, instead of "refused the search (200 OK)"; the same wording applies to the outside-contributions and lanes scans.
