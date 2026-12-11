@@ -1,31 +1,60 @@
-# Owner approval requests and scoped grants (owner decisions approval-owner and
-# approval-design, 2026-12-11, via the coordinator, CONFIRMED readbacks). The
-# owner reopened it the same day (approval-reopen): enforce where the action
-# executes (kiln for components, beside zwinger and kapsel), a visible live-grant
-# state with a session-permanent kind, and prior-art research first. DRAFT, no
-# release, no build until the revision is approved. Seam approval-grants: warte provides the
-# request/answer flow and signs grants; zwinger and kapsel enforce them; re is
-# the first requester. Agreed by session messages and recorded here, not on
-# GitHub.
+# Owner approval requests and scoped grants. Seam approval-grants.
+# History: approval-owner (direction) and approval-design (v1 approved) on
+# 2026-12-11, then approval-reopen the same day: enforce where the action
+# executes (kiln beside zwinger and kapsel), a visible live-grant state with a
+# session kind, and prior-art research first; then the owner's three-tier model
+# (confined base, standing allowance, owner ask) and decisions in the same log.
+# This is revision 2. DRAFT, no release, no build until the owner approves it.
+# Roles: warte carries the request and the owner's answer, signs grants and
+# shows their state; zwinger, kapsel and kiln enforce where the action runs;
+# sigil provides the envelope, the key list and the verifier; re is the first
+# requester. Agreed by session messages and recorded here, not on GitHub.
+#
+# Prior art adopted: the CIBA request vocabulary (binding_message, auth_req_id,
+# expires_in, poll/ping/push) without running an OpenID Provider; RFC 9396
+# authorization_details for "what exactly"; RFC 8693's act claim; DSSE
+# envelopes (sigil's wsc-dsse); a TUF-style signed key list; MCP elicitation's
+# accept/decline/cancel answers; RFC 9162-style logs. No source found combines
+# a phone approval, a grant bound to agent, session and host, local
+# verification at several enforcers and a live view, so that combination is
+# the part designed here.
+#
+# Owner forks are listed in DD-APPROVE-001; each carries a recommendation.
 artifacts:
-  - id: REQ-APPROVE-001
+  - id: REQ-APPROVE-009
     type: requirement
-    title: An agent asks the owner for one bounded permission in plain words, never with a script to judge
+    title: "Three tiers: the confined base, a standing allowance the agent self-grants, and an owner ask beyond it"
     status: draft
-    description: "An agent that needs something outside its allowance SHALL ask through warte with: a plain-words question (one line, at most 200 characters, what it wants to do and why); the exact scope in the enforcers' vocabulary (REQ-APPROVE-004); single-use or a duration; an expiry for the request itself (at most 24 h); and nothing else of its own choosing. The requester's identity (agent name, session id, host) SHALL come from its signed agent token and the session binding, never from the request body. warte SHALL refuse a request whose question or scope carries a shell script, a here-document, more than one command, or a command that is not the exact command it names (422), so the owner never judges code. The right is approvals:request, held by no token by default."
+    description: "Each repository's agent works in three tiers. (a) The confined base: what its sandbox profile allows anyway; no grant, no entry. (b) The standing allowance: a pre-approved set of scopes (in the REQ-APPROVE-004 vocabulary, each with a kind and a use or time cap) that the agent may self-grant without asking. A self-grant is still a signed grant from warte (REQ-APPROVE-003), a logged entry and a row in the live view, and it never exceeds the operator ceiling. (c) An owner ask (REQ-APPROVE-001) only for what lies beyond the allowance. Web egress (net-host) and credentials are held tight: they enter a standing allowance only by an explicit owner decision naming the host or credential. Each repository's allowance is data in the fleet base, beside its other bars, and any change to it is a logged owner decision (REQ-APPROVE-008), never an agent's edit."
     fields:
       category: constraint
       priority: must
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
-      timestamp: 2026-12-11T23:50:00Z
+      timestamp: 2026-12-12T01:00:00Z
+
+  - id: REQ-APPROVE-001
+    type: requirement
+    title: An agent asks for one exact effect; warte renders what the owner reads, never the agent's script
+    status: draft
+    description: "An agent asking beyond its standing allowance (REQ-APPROVE-009) SHALL ask through warte with: one authorization_details object (RFC 9396 shape) whose type is one of the v1 scope kinds (REQ-APPROVE-004); the kind of grant it wants (once, timed with a duration, or session); a one-line reason of at most 200 characters; and a request lifetime (expires_in, at most 24 h). The requester's identity (agent from its signed token; session, host and, for kiln, the instance digest from its enforcer) SHALL NOT be taken from the request body. warte SHALL render the owner-facing text (the binding_message) itself from the scope, in fixed plain-words templates; the agent's reason is shown below it, marked as the agent's words. warte SHALL refuse (422) a scope carrying a script, a here-document, several commands or a pattern, and SHALL refuse path-write in v1. A request for a scope already inside the agent's allowance is self-granted, not asked. Asking is rate-limited: at most 3 open requests and 10 per hour per agent; more are refused (429) and shown to the owner as one line, not as more questions. The right approvals:request is held by no token by default. The request id follows CIBA's auth_req_id, and the agent learns the answer by poll (`warte agent approval wait`) or ping (its inbox)."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T01:00:00Z
 
   - id: REQ-APPROVE-002
     type: requirement
-    title: The owner answers from the phone; no answer by the expiry is a deny
+    title: The owner answers from the phone with once, timed or session; silence is a decline
     status: draft
-    description: "An open request SHALL appear in My actions (Decisions tab) and in the batched owner notice, with the requester, the question, the scope in plain words beside its exact form, the duration and the time left. The owner SHALL answer Allow once, Allow for the duration, or Deny, with an optional note, from a phone in one tap after reading. Before an irreversible scope (the class #467 already re-confirms) the owner SHALL confirm a second time. A request not answered by its expiry SHALL close as denied and be shown as expired. The answer SHALL go back to the requester through `warte agent approval wait <id>` (blocking, with a timeout) and its inbox. Only the owner role answers; a coordinator readback does not count for this kind, because the grant is a credential."
+    description: "An open request SHALL appear in My actions (Decisions) and in the batched owner notice with warte's rendering, the exact scope, the requester (agent, session, host), the kind asked for and the time left. The owner answers Allow once, Allow for a duration (at most 8 h), Allow for this session (ends at session end or 24 h, whichever is first), or Decline, with an optional note; the owner may narrow the kind (session to timed to once) but never widen what was asked. The owner may also answer Allow and add to allowance, which is a logged change of the repository's standing allowance (REQ-APPROVE-009). Every grant also carries a use limit (once: 1; timed and session: as set, default 20), so a grant is bounded by uses as well as by time. Irreversible scopes are confirmed twice (#467). A request with no answer by its expiry SHALL close as declined. Only the owner role answers; a coordinator readback does not count for approvals."
     fields:
       category: constraint
       priority: must
@@ -35,13 +64,13 @@ artifacts:
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
-      timestamp: 2026-12-11T23:50:00Z
+      timestamp: 2026-12-12T01:00:00Z
 
   - id: REQ-APPROVE-003
     type: requirement
-    title: An Allow becomes a grant signed by warte's grant key and bound to one agent, session and host
+    title: An Allow or a self-grant becomes one signed grant for one enforcer, agent, session and host
     status: draft
-    description: "On Allow, warte SHALL issue a grant: version, grant id, the request id, agent name, session id, host, the scope exactly as approved, not-before, expiry (now + approved duration, capped at 8 h), use (single or timed), a single-use nonce, the grant key id, and an Ed25519 signature over all of it. The grant key SHALL be separate from the agent-token key; zwinger and kapsel pin its public half (REQ-APPROVE-005). warte SHALL NOT issue a grant without a stored owner answer for that request, and SHALL issue at most one grant per request. The requester fetches it once; warte keeps the issued record (no secret) for the audit and for revocation. A Revoke by the owner before expiry SHALL be published as a revocation list signed by the same key."
+    description: "On Allow, or on a self-grant inside the standing allowance, warte SHALL issue exactly one grant (REQ-APPROVE-006) naming: the audience (the enforcer that will run the action: zwinger, kapsel or kiln, and which host), the subject (agent, session, host, and for kiln the instance digest of the component sigil signed), the act claim (the agent acting, RFC 8693), the approved authorization_details, the kind, the basis (owner answer id, or the allowance entry and its decision id), nbf and exp, the use limit, the on-lapse behaviour (refuse the next use, close the handle, or trap; default refuse), jti and kid. warte SHALL NOT issue a grant without a stored owner answer or a matching allowance entry, and the owner may Revoke at any time. A grant never exceeds the enforcer's operator ceiling: what the enforcer was started with bounds what any grant can add."
     fields:
       category: constraint
       priority: must
@@ -51,13 +80,13 @@ artifacts:
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
-      timestamp: 2026-12-11T23:50:00Z
+      timestamp: 2026-12-12T01:00:00Z
 
   - id: REQ-APPROVE-004
     type: requirement
-    title: A grant unlocks one exact command or one mediated resource, and never widens a running sandbox
+    title: Five v1 scope kinds, each reaching a running action only through its enforcer
     status: draft
-    description: "The scope vocabulary SHALL be the enforcers', minimal and shared: (1) exec-plan: one exact command bound to its kapsel plan digest (kapsel#154); (2) exec-argv: one native tool and an argv pattern with literal arguments and at most one trailing path argument; (3) net-host: one host and port, mediated by zwinger's proxy; (4) credential: one named credential, mediated by zwinger's proxy; (5) path-read: one path prefix, mediated by zwinger's serve channel. path-write is not in v1 (owner, 2026-12-11): it comes once the rest is proven, and warte SHALL refuse a request with it. Because Landlock and Seatbelt cannot widen a running session, a grant SHALL reach a running session only through a mediator (zwinger proxy or serve channel, kapsel exec); any other scope applies from the next run, and the request SHALL say so to the owner. A grant SHALL never widen filesystem access of the running sandbox itself. Expiry mid-session SHALL be claimed only for mediated grants."
+    description: "v1 authorization_details types: exec-plan {plan_digest, display} (kapsel's plan digest, kapsel#154; display is never matched); exec-argv {tool (absolute path), argv (exact), path_arg (null or an absolute prefix for one final argument)}; net-host {host, port} (zwinger's proxy); credential {name} (injected by zwinger's proxy, never handed to the agent); path-read {prefix} (zwinger's serve channel). For kiln the same kinds name a WASI interface and its scope (for example wasi:sockets for net-host, wasi:filesystem read-only for path-read), resolved by kiln into a capability handle. path-write is not in v1. No globs, regular expressions or lists. Because a running sandbox cannot be widened, a grant reaches a running action only through a mediator (zwinger's proxy or serve channel, kapsel exec, a kiln host call); otherwise it applies from the next run, and warte's rendering says which."
     fields:
       category: constraint
       priority: must
@@ -67,13 +96,13 @@ artifacts:
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
-      timestamp: 2026-12-11T23:50:00Z
+      timestamp: 2026-12-12T01:00:00Z
 
   - id: REQ-APPROVE-005
     type: requirement
-    title: Enforcers verify a grant locally with the pinned key, their own clock and a local single-use record
+    title: The enforcer that runs the action verifies the grant locally and fails closed
     status: draft
-    description: "zwinger and kapsel SHALL accept a grant only if: its signature verifies under a pinned grant public key with that key id; agent, session and host equal their own session's (never the agent's say-so); their own clock is within not-before and expiry (allowed skew at most 60 s); the grant id is not on the newest revocation list they hold; and, for single use, its nonce is not in their local use record (kapsel: under $KAPSEL_HOME), which they write before acting. Binding to one session and host makes single use enforceable without asking warte. Key distribution: the public key ships in warte's operator kit and in each enforcer's profile; rotation publishes the next key beside the current one for at least one expiry period (8 h) before the switch. Clock: the enforcer's system clock, NTP-synced; The enforcer SHALL refuse every grant while it holds no revocation list whose signed time is within 10 min of its local clock (fail closed; owner default 2026-12-11)."
+    description: "zwinger, kapsel and kiln SHALL accept a grant only if all hold: the DSSE signature verifies under a key on the signed key list they hold, with the payload type of a grant; the audience is themselves; subject agent, session, host (and for kiln the instance digest) equal their own, never the agent's say-so; their own clock (kiln: its monotonic clock) is within nbf and exp, with 60 s skew; they hold revocation state (or a log head, REQ-APPROVE-008) signed within the last 10 minutes and the jti is not revoked; the use limit is not reached in their local use record, written before acting; the action matches the scope exactly; the operator ceiling allows it. Anything unverifiable is refused. Anti-rollback of the key list SHALL be on. kiln binds the grant id into the capability handle and checks it on every host call, so expiry and revocation reach a running instance at its next call; on lapse it applies the grant's on-lapse behaviour and returns WASI not-permitted. Offline targets with no revocation channel get a per-class maximum lifetime, and every grant lifetime SHALL be shorter than that enforcer's key-list and revocation refresh interval."
     fields:
       category: constraint
       priority: must
@@ -83,17 +112,69 @@ artifacts:
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
-      timestamp: 2026-12-11T23:50:00Z
+      timestamp: 2026-12-12T01:00:00Z
+
+  - id: REQ-APPROVE-006
+    type: requirement
+    title: Grants, revocations and use reports are DSSE envelopes with a fixed claims set and a signed key list
+    status: draft
+    description: "Envelope: DSSE (sigil's wsc-dsse), Ed25519, signature over the DSSE pre-authentication encoding, so the payload type is bound and one document cannot pass as another. Payload types: application/vnd.pulseengine.grant.v1+json, application/vnd.pulseengine.revocations.v1+json, application/vnd.pulseengine.grant-event.v1+json (enforcer use reports, signed by the enforcer's own key). Grant claims (JSON, unknown or duplicate fields refused, at most 4096 bytes): v, iss (warte instance), aud, sub {agent, session, host, instance_digest?}, act {agent}, authorization_details [one object], kind (once, timed, session), basis {answer or allowance, id}, use_limit, on_lapse, nbf, exp, iat, jti (32 hex), kid. kid is the lowercase hex of the first 8 bytes of SHA-256 over the raw public key. Keys: a TUF-style key list (keys with kid, purpose grant-signer or enforcer-report, validity) signed by an offline root key the owner holds; rotation publishes a new list version that carries old and new keys for longer than the longest grant; enforcers refuse a list older than the one they hold. Revocations: {v, iss, kid, seq, iat, revoked [{jti, exp}]}, signed fresh on each fetch. Owner fork: this schema lives in sigil as a generic signed-capability schema, or in warte."
+    fields:
+      category: interface
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-003
+      - type: refines
+        target: REQ-APPROVE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T01:00:00Z
+
+  - id: REQ-APPROVE-007
+    type: requirement
+    title: The owner and the agent see every grant's state from what enforcers report
+    status: draft
+    description: "Enforcers SHALL report one signed event per use, refusal, lapse, expiry, revocation and session end (jti, enforcer, instance digest for kiln, scope kind, outcome, time), through the agent's session (kapsel --status-fd, zwinger and kiln the same) to warte. warte SHALL show, in My actions and to the agent (`warte agent approval list`): each grant's kind, basis (owner answer or allowance), scope in plain words, whether it is in effect as last reported, time left, uses left, last use, and the time of the last report, so a grant issued but never reported reads as 'not yet seen by the enforcer'. Issued and reported state are shown side by side, never merged into one guess. The owner can Revoke from the same row."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T01:00:00Z
+
+  - id: REQ-APPROVE-008
+    type: requirement
+    title: "Option: grants and owner decisions go into one private, verifiable log"
+    status: draft
+    description: "Option (owner ideas, 2026-12-11). Appended as signed DSSE entries to one private, append-only log in warte: approval requests, answers, grants (owner-answered and self-granted), enforcer use reports, expiries and revocations; and the owner's decisions, since a decision is a grant of authority: chat decisions recorded with their id, readback session and coordinator confirmation (decision-recorded.v1), factory-notice answers, standing-allowance changes and design decisions (DD-*). Two shapes: (a) a hash chain, each entry carrying the previous entry's hash (a git repository of signed entries would do); (b) a Merkle-tree log as transparency logs use (RFC 9162), giving a short inclusion proof the requester carries with the grant and a consistency proof that a new head extends the old one. warte signs each head with its time. Revocation state and the live view are derived from the head, and the head's age replaces the revocation freshness rule (one 10-minute bound). Enforcers may require a grant's inclusion under a head they hold, so a grant missing from the log is refused. Sub-option: a check that refuses work (a commit or PR) citing a decision id the log does not hold. Self-hosted, never a public log. Case against: the head must reach offline enforcers (the same bound as revocations); storage grows (about 1 KiB per entry, about 6 per grant, plus every decision) and needs a retention rule; and the decision check needs every repository's work to cite decision ids in a form a checker can read, which today is prose."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-APPROVE-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T01:00:00Z
 
   - id: DD-APPROVE-001
     type: design-decision
-    title: warte asks and signs; zwinger and kapsel enforce; the owner reads words, never scripts
+    title: warte asks, renders and signs; the enforcer at the execution point decides; the owner reads warte's words
     status: draft
-    description: "Built on what exists: the request is a factory-notice style decision with a fixed answer set (quick answers), shown where decisions already are; #467's re-confirm covers irreversible scopes; the right approvals:request follows the per-agent rights model (signed token, bound to the agent name, granted per agent). warte is the only signer and holds a separate grant key so a leak of one key does not mint the other credential. Enforcement stays local to the session because only the enforcer knows the session's real identity and its sandbox; warte never runs or proxies the action. Memory cost (working rule): per open request one row of about 1 KiB in the database and none in memory; issued grants about 1 KiB each, kept 30 days; the revocation list in memory only while non-empty, bounded by 8 h of grants. No timers per request: the existing minute sweep closes expired requests."
+    description: "Built on existing parts: owner decisions and quick answers in My actions, #467's re-confirm, the per-agent rights model, the fleet base's per-repository bars, sigil's DSSE and key handling, kapsel's plan digest and status reporting, zwinger's mediators, kiln's capability handles. Enforcement sits where the action executes because only that component knows the real session, the instance and its sandbox, and approvals enforced only in an agent's hooks can be routed around. The three tiers (REQ-APPROVE-009) keep the owner's asks rare: routine needs come from a standing allowance he set once, and asks are rate-limited. Token options: DSSE with claims (recommended: warte pre-scopes every grant and nothing re-delegates; proven code in sigil) or Biscuit (offline attenuation, Datalog checks, revocation ids; worth it only if holders must narrow or delegate). Decision modules in WebAssembly: not the default; if ever added, only modules compiled from a restricted policy language with printable source whose hash the owner saw, a pinned engine, fuel-bounded with exhaustion as a deny, canonical NaN and a fixed memory maximum, and always inside the signed claims, which the enforcer checks first, so a module can narrow but never decide its own validity. Memory (working rule): warte holds per open request one database row (about 1 KiB) and no timer; issued grants and events about 1 KiB each on disk; in memory only the live-grant set (bounded by open grants, at most 10 per agent), each repository's allowance (a few entries) and the current revocation state; the existing minute sweep closes expired requests. Owner forks, each with a recommendation: (1) DSSE claims vs Biscuit: DSSE; (2) where the claims schema lives: sigil, as a generic signed-capability schema warte fills in; (3) build sigil's grant-signer key class and claims verify function: yes, before the enforcers; (4) a once grant across an enforcer restart: a persistent use counter where the enforcer has storage, and for stateless or offline targets a lifetime shorter than a restart can happen (kiln embedded); (5) kiln's cancel path for calls already blocked in the host: not in the first version, so revocation reaches a running instance at its next host call, and the grant lifetime bounds a blocked call; (6) log retention if REQ-APPROVE-008 is built: 400 days of entries, heads kept forever; (7) the decision log: build the log with grants first and add decisions in the same release, and leave the refuse-uncited-decision check until work cites decision ids in a machine-readable form."
     fields:
-      rationale: "The owner's pain is judging code. Moving the judgement to a scoped, expiring, single-session permission in plain words keeps him in control of what is allowed, and moving enforcement to the sandbox keeps the grant from being only the agent's say-so."
-      falsification: "The design is wrong if any of these is observed: a grant is honoured outside its scope, after its expiry, a second time when single-use, by another agent, session or host, or after its revocation reached the enforcer; warte issues a grant without a stored owner answer; a request reaches the owner carrying a script or several commands; an unanswered request ends as anything but denied; a grant widens the filesystem access of a running sandbox."
+      rationale: "The owner's pain is judging scripts. He sets a standing allowance once, reads one effect in warte's words when something lies beyond it, decides its kind and length, and sees afterwards whether it is in effect, while the grant itself is checked by the component that runs the action rather than taken on the agent's word."
+      falsification: "The design is wrong if any of these is observed. 1 A grant is honoured for an effect outside its scope. 2 A grant is honoured outside nbf to exp (60 s skew) on the enforcer's clock. 3 A grant is honoured beyond its use limit, including across an enforcer restart. 4 A grant is honoured by another agent, session, host, instance or audience. 5 A grant is honoured after its revocation reached the enforcer, or with no revocation state (or head) fresher than 10 minutes. 6 A grant is honoured whose signature, payload type, kid or key list fails, or under a key list older than one already seen. 7 A grant exceeds the enforcer's operator ceiling or widens a running sandbox. 8 warte issues a grant without a stored owner answer or a matching allowance entry, or two for one request. 9 The owner is shown the agent's script, several commands or a pattern, or only the agent's own description of the effect. 10 An unanswered request ends as anything but declined. 11 Any role but the owner answers an approval or changes an allowance. 12 A path-write scope is accepted in v1. 13 A session grant outlives its session or 24 h. 14 The live view shows a grant as in effect that the enforcer reported ended, or hides that a grant was never reported. 15 An agent gets more than 3 open requests or 10 per hour in front of the owner. 16 A self-grant is issued for a scope outside the repository's allowance, or is missing from the live view. 17 With REQ-APPROVE-008 built, an entry is altered or removed without verification failing, or a grant missing from the log is honoured."
     links:
+      - type: satisfies
+        target: REQ-APPROVE-009
       - type: satisfies
         target: REQ-APPROVE-001
       - type: satisfies
@@ -106,25 +187,11 @@ artifacts:
         target: REQ-APPROVE-005
       - type: satisfies
         target: REQ-APPROVE-006
+      - type: satisfies
+        target: REQ-APPROVE-007
+      - type: satisfies
+        target: REQ-APPROVE-008
     provenance:
       created-by: ai-assisted
       model: claude-opus-5-5
-      timestamp: 2026-12-11T23:50:00Z
-
-  - id: REQ-APPROVE-006
-    type: requirement
-    title: Grants and revocation lists use one signed envelope, a fixed field set and a key id from the key
-    status: draft
-    description: "Seam approval-grants v1 wire format. Envelope \"<prefix>.<payload_b64>.<sig_b64>\": prefix wg1 (grant) or wr1 (revocation list); payload_b64 is base64url without padding (RFC 4648 section 5) of a UTF-8 JSON object of at most 4096 bytes; sig_b64 is base64url without padding of a pure Ed25519 signature (RFC 8032) over the ASCII bytes \"<prefix>.<payload_b64>\" as received. Verifiers SHALL check the signature before parsing and SHALL reject unknown or duplicate fields, a missing field, a wrong type, or an envelope over 8192 bytes. Grant fields: v=1, typ=warte-grant, kid, gid (g- and 32 hex), rid (r- and 32 hex), agent, session, host, scope, use (single or timed), nonce (32 hex), iat, nbf, exp (unix seconds, exp - nbf at most 28800). kid is the lowercase hex of the first 8 bytes of SHA-256 over the raw 32-byte public key; keys ship one per line as \"warte-grant-key 1 <kid> <base64 key>\" in grant-keys.txt in the operator kit. Revocation list fields: v=1, typ=warte-revocations, kid, seq (rising), iat (signed fresh on each fetch), revoked (gid and exp, kept until exp). Scope objects, one per grant: exec-plan {plan_digest, display}, exec-argv {tool, argv, path_arg}, net-host {host, port}, credential {name}, path-read {prefix}; no globs, regular expressions or lists."
-    fields:
-      category: interface
-      priority: must
-    links:
-      - type: refines
-        target: REQ-APPROVE-003
-      - type: refines
-        target: REQ-APPROVE-005
-    provenance:
-      created-by: ai-assisted
-      model: claude-opus-5-5
-      timestamp: 2026-12-12T00:20:00Z
+      timestamp: 2026-12-12T01:00:00Z
