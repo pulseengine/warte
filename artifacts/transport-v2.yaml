@@ -39,7 +39,7 @@ artifacts:
     title: "A revoke or re-enrolment closes the host's open transport v2 connection"
     status: verified
     release: v1.6.81
-    description: "While a transport v2 connection is open, the hub SHALL check every 30 s (Listener::recheck, RECHECK) that its host is not revoked after the certificate was issued and that the host's current security association is still the one the session was opened on. If either fails, the hub SHALL close the connection with code 1 and reason \"revoked\" and count it under tls_identity. A database error SHALL close nothing; the next check retries. Other hosts' connections SHALL be untouched."
+    description: "While a transport v2 connection is open, the hub SHALL check every 30 s (Listener::recheck, RECHECK), in one sweep over all live connections rather than a task per connection, that its host is not revoked after the certificate was issued and that the host's current security association is still the one the session was opened on. If either fails, the hub SHALL close the connection with code 1 and reason \"revoked\" and count it under tls_identity. A database error SHALL close nothing; the next check retries. Other hosts' connections SHALL be untouched. The hub SHALL hold at most Listener::max_connections live connections (MAX_CONNECTIONS, 64), handshakes included, and SHALL close one more at once with code 4 and reason \"busy\", counted under busy; the sweep's registry SHALL drop a connection when it ends (owner 2026-12-11: memory conscious)."
     fields:
       category: security
       priority: must
@@ -56,7 +56,7 @@ artifacts:
     title: Revoke, SA removal and re-enrolment each close an open session; an unchanged one stays
     status: verified
     release: v1.6.81
-    description: "tests/quic_transport.rs a_revoke_or_re_enrolment_closes_a_connection_already_open, with a 100 ms recheck: a session whose host is revoked closes as \"revoked\" (code 1) within 50 intervals; open() waits until the hub recorded the session epoch while another host's session stays open; deleting a host's SA closes its session; issuing a new SA for a host closes the session on the old one; an untouched session is still open after 15 intervals and is the only one connected. Mutation: a watch that never closes fails the test."
+    description: "tests/quic_transport.rs a_revoke_or_re_enrolment_closes_a_connection_already_open, with a 100 ms recheck: a session whose host is revoked closes as \"revoked\" (code 1) within 50 intervals; open() waits until the hub recorded the session epoch while another host's session stays open; deleting a host's SA closes its session; issuing a new SA for a host closes the session on the old one; an untouched session is still open after 15 intervals and is the only one connected. Mutation: a watch that never closes fails the test. At the end only the unchanged session is left in the sweep's registry. a_connection_past_the_cap_is_refused_and_a_closed_one_frees_its_slot: with a cap of 2, a third connection from an enrolled host closes as \"busy\" (code 4) and counts once, the live ones stay open; after one closes, a new session opens in its slot."
     links:
       - type: verifies
         target: REQ-SEC-004
