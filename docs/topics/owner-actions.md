@@ -132,7 +132,17 @@ An `agent_data` row on the posting agent; `warte agent action list` shows it.
 ## The view
 
 Since v1.6.73 (REQ-OWNERACT-005) My actions shows everything on the owner,
-ranked:
+ranked.
+
+Since v1.6.81 (REQ-OWNERACT-020) it stays current while open. Every 30 s
+while the tab is visible, and on coming back to it, the page checks whether
+the list changed. The check compares a revision over the items and their
+states, never ages. On a change:
+- **idle:** the page updates in place and keeps the tab, the phone filter
+  and the scroll position;
+- **mid-action** (an Undo counting down, a click in flight, a note being
+  typed, text selected or a Details fold open): only a "New or changed
+  items. Show" bar appears, and nothing moves until it is clicked.
 
 - **Decisions** come first: every open needs-decision notice, with its rank,
   the question, and the case against the recommendation. That is the text

@@ -697,11 +697,19 @@ pub fn ranked_view(
     format!(
         r##"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions">{tabs}</nav><section class="oa-panel" data-tab="decisions" role="tabpanel">{decisions}</section><section class="oa-panel" data-tab="chores" role="tabpanel">{chores_html}{refused}</section><section class="oa-panel" data-tab="blocked" role="tabpanel">{blocked}</section><section class="oa-panel" data-tab="closed" role="tabpanel">{closed}</section><script>
 {TABS_JS}
+{LIVE_JS}
 (function () {{
   var root = document.getElementById("owner-actions");
   if (!root) return;
   var phone = root.querySelector("input[data-phone-only]");
-  if (phone) phone.addEventListener("change", function () {{ root.classList.toggle("phone-only", phone.checked); }});
+  if (phone) {{
+    try {{ phone.checked = localStorage.getItem("warte.myactions.phone") === "1"; }} catch (e) {{}}
+    root.classList.toggle("phone-only", phone.checked);
+    phone.addEventListener("change", function () {{
+      root.classList.toggle("phone-only", phone.checked);
+      try {{ localStorage.setItem("warte.myactions.phone", phone.checked ? "1" : "0"); }} catch (e) {{}}
+    }});
+  }}
   root.querySelectorAll("li.owner-action").forEach(function (li) {{
     var s = li.querySelector(".status");
     var copy = li.querySelector("button[data-copy]");
@@ -764,6 +772,46 @@ pub fn ranked_view(
     )
 }
 
+/// The revision of what My actions lists (REQ-OWNERACT-020): FNV-1a over
+/// the keys, never over the page, whose ages change every minute. The page
+/// polls it and updates when it changes.
+pub fn revision<'a>(keys: impl IntoIterator<Item = &'a str>) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for k in keys {
+        for b in k.bytes().chain([0x1f]) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// The keys of a chore that, when they change, change what the owner sees
+/// in its card: which item, its rank, stale, and computer needed.
+pub fn chore_key(c: &priority::Chore) -> String {
+    format!(
+        "c:{}:{}:{}:{}",
+        c.id.as_deref()
+            .or(c.key.as_deref())
+            .unwrap_or(c.title.as_str()),
+        c.prio.rank,
+        c.stale,
+        c.computer
+    )
+}
+
+/// The My actions page with its revision on the root, for the poll.
+pub fn with_rev(html: &str, rev: &str) -> String {
+    html.replacen(
+        r#"id="owner-actions""#,
+        &format!(
+            r#"id="owner-actions" data-rev="{}""#,
+            crate::dashboard::fleet::esc(rev)
+        ),
+        1,
+    )
+}
+
 /// The sublevel of My actions (owner feedback 2026-12-11): one tab per
 /// section, in this order.
 pub const TABS: [(&str, &str); 4] = [
@@ -815,6 +863,64 @@ const TABS_JS: &str = r##"(function () {
   show(saved && sel[saved] ? saved : (first ? first.dataset.tab : "decisions"));
   tabs.forEach(function (t) { t.addEventListener("click", function () { show(t.dataset.tab); }); });
   if (window.MutationObserver) new MutationObserver(count).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+})();"##;
+
+/// REQ-OWNERACT-020: My actions shows new items without a reload. Every
+/// 30 s while visible (and on coming back to the tab), it fetches the page
+/// and compares `data-rev`. On a change it updates in place when the owner
+/// is idle, keeping tab, phone filter and scroll. Mid-action (an Undo
+/// counting down, a click in flight, a note being typed, text selected, a
+/// fold open) it only shows a bar; nothing moves until the owner clicks it.
+const LIVE_JS: &str = r##"(function () {
+  var root = document.getElementById("owner-actions");
+  if (!root || !root.dataset.rev) return;
+  try {
+    var y = sessionStorage.getItem("warte.myactions.y");
+    if (y !== null) { sessionStorage.removeItem("warte.myactions.y"); window.scrollTo(0, Number(y)); }
+  } catch (e) {}
+  var bar = null, busy = false;
+  function idle() {
+    if (root.querySelector(".oa-undo")) return false;
+    if (root.querySelector("button:disabled")) return false;
+    if (root.querySelector("details[open]")) return false;
+    var a = document.activeElement;
+    if (a && root.contains(a) && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type === "text"))) return false;
+    var s = window.getSelection ? window.getSelection() : null;
+    if (s && !s.isCollapsed && root.contains(s.anchorNode)) return false;
+    return true;
+  }
+  function swap() {
+    try { sessionStorage.setItem("warte.myactions.y", String(window.scrollY)); } catch (e) {}
+    if (window.htmx) htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content");
+  }
+  function check() {
+    if (busy || document.hidden || !document.body.contains(root)) return;
+    busy = true;
+    fetch("api/dashboard/owner-actions-partial", {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) { return r.ok ? r.text() : ""; })
+      .then(function (t) {
+        busy = false;
+        var m = t.match(/data-rev="([0-9a-f]+)"/);
+        if (!m || m[1] === root.dataset.rev) return;
+        if (idle()) { swap(); return; }
+        if (bar) return;
+        bar = document.createElement("p");
+        bar.className = "oa-new";
+        bar.setAttribute("role", "status");
+        bar.textContent = "New or changed items. ";
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "btn-small"; b.textContent = "Show";
+        b.addEventListener("click", swap);
+        bar.appendChild(b);
+        root.insertBefore(bar, root.querySelector(".oa-tabs"));
+      }, function () { busy = false; });
+  }
+  function vis() { if (!document.hidden) check(); }
+  var timer = setInterval(function () {
+    if (!document.body.contains(root)) { clearInterval(timer); document.removeEventListener("visibilitychange", vis); return; }
+    check();
+  }, 30000);
+  document.addEventListener("visibilitychange", vis);
 })();"##;
 
 fn lane_label(action: &str) -> &'static str {

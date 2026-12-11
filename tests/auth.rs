@@ -2675,3 +2675,50 @@ async fn the_poster_withdraws_its_own_item_and_it_leaves_the_owners_page_at_once
         "merged it <b>another</b> way"
     );
 }
+
+fn page_rev(page: &str) -> String {
+    page.split(r#"id="owner-actions" data-rev=""#)
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or_else(|| panic!("no data-rev: {page}"))
+        .to_string()
+}
+
+// rivet: verifies REQ-OWNERACT-020
+#[tokio::test]
+async fn my_actions_carries_a_revision_that_changes_only_with_what_it_lists() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    let owner = sign_in(&s, &i, "u1", "v1").await;
+    let r0 = page_rev(&owner_actions_page(&s, &owner).await);
+    assert_eq!(r0.len(), 16);
+    // nothing changed: the same revision
+    assert_eq!(page_rev(&owner_actions_page(&s, &owner).await), r0);
+    let action = json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+        "machine": "build-host", "command": "gh pr merge 12 --squash",
+        "why": "every check passed", "done_when": "pr-merged:example-org/tool#12"});
+    let (_, v) = post_owner_action(&s, "a1", &s.reader, &action).await;
+    let id = v["id"].as_str().unwrap().to_string();
+    // a new item: a new revision, and it holds while nothing else changes
+    let r1 = page_rev(&owner_actions_page(&s, &owner).await);
+    assert_ne!(r1, r0);
+    assert_eq!(page_rev(&owner_actions_page(&s, &owner).await), r1);
+    // the same post again is a duplicate and changes nothing
+    post_owner_action(&s, "a1", &s.reader, &action).await;
+    assert_eq!(page_rev(&owner_actions_page(&s, &owner).await), r1);
+    // the item leaves: another revision
+    let (code, _) = post_withdraw(
+        &s,
+        "a1",
+        &s.reader,
+        &json!({"id": id, "reason": "plan changed"}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let r2 = page_rev(&owner_actions_page(&s, &owner).await);
+    assert!(r2 != r1 && r2 != r0, "{r0} {r1} {r2}");
+    // the page polls itself only with a revision, and keeps the phone filter
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(page.contains("root.dataset.rev") && page.contains("warte.myactions.phone"));
+}

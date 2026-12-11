@@ -5,7 +5,9 @@
 
 use serde_json::json;
 use std::collections::BTreeMap;
-use warte::owneractions::{chores, closed_view, fold, priority, ranked_view, Action, OwnerAction};
+use warte::owneractions::{
+    chores, closed_view, fold, priority, ranked_view, with_rev, Action, OwnerAction,
+};
 
 const PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -80,6 +82,8 @@ fn render() -> String {
     });
     let closed = closed_view(&f, &names, now, true);
     let v = ranked_view(&decisions, &cs, "", &BTreeMap::new(), &closed, "tok", true);
+    // REQ-OWNERACT-020: with a revision, so the page polls itself
+    let v = with_rev(&v, "0000000000000001");
     format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>My actions fixture</title></head>\n<body><main id=\"content\">{v}</main></body></html>\n"
     )

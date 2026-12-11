@@ -538,3 +538,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T21:30:00Z
+
+  - id: REQ-OWNERACT-020
+    type: requirement
+    title: My actions shows new and changed items while open, without a reload, and never moves under the owner's hand
+    status: implemented
+    release: v1.6.81
+    description: "Owner feedback 2026-12-11: 'In myactions I need to reload to see new items.' My actions is excluded from the dashboard's 30 s refresh, because a full swap would wipe a running Undo or an open fold. The page SHALL carry a revision over what it lists: open decisions, answered and closed decisions, chores by id or key with rank, stale and computer, item ids with their states, and refusal counts. It SHALL never include ages. While visible, every 30 s and on becoming visible again, the page SHALL fetch itself and compare revisions. On a change while the owner is idle it SHALL update in place, keeping the tab, the phone filter and the scroll position. While an Undo counts down, a click is in flight, a note is typed, text is selected or a fold is open, it SHALL only show a 'New or changed items. Show' bar and change nothing until the owner clicks it. An unchanged revision SHALL change nothing."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-017
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T22:30:00Z
+
+  - id: TEST-OWNERACT-020
+    type: verification
+    title: The revision changes only with the list; the page updates when idle and only offers a bar mid-action
+    status: implemented
+    release: v1.6.81
+    description: "tests/auth.rs my_actions_carries_a_revision_that_changes_only_with_what_it_lists: a 16-hex revision, the same on a second fetch; a new item changes it, and it then holds; a duplicate post leaves it; a withdrawal changes it again. tests/playwright/my-actions.spec.ts 'My actions stays current while open', on the rendered fixture with Playwright's clock and a counting htmx stub: an unchanged list swaps nothing and shows no bar; a changed list swaps once within 30 s and the new item appears; with a Details fold open only the bar shows and Show swaps; a Done whose Undo is counting down when the poll lands is never replaced and the bar shows; the phone filter is stored for the next update."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-020
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T22:30:00Z

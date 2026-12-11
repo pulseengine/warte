@@ -2810,13 +2810,30 @@ pub async fn owner_actions_partial(
         csrf: &csrf,
         now_s: now,
     });
+    // REQ-OWNERACT-020: what the page lists, for its poll; no ages in it
+    let mut keys: Vec<String> = ds.iter().map(|d| format!("d:{}", d.notice)).collect();
+    keys.extend(
+        recent
+            .iter()
+            .map(|a| format!("a:{}:{}", a.notice["id"], a.answer)),
+    );
+    keys.extend(
+        closed
+            .iter()
+            .map(|c| format!("x:{}:{}", c.notice["id"], c.at)),
+    );
+    keys.extend(chores.iter().map(oa::chore_key));
+    keys.extend(f.open.iter().map(|i| format!("o:{}:{}", i.id, i.state)));
+    keys.extend(f.resolved.iter().map(|i| format!("r:{}", i.id)));
+    keys.extend(f.refused.iter().map(|(r, n)| format!("f:{r}:{n}")));
+    let rev = oa::revision(keys.iter().map(String::as_str));
     let owner = who.role == crate::login::Role::Owner;
     let blocked = oa::blocked_view(&f, &names);
     let closed = oa::closed_view(&f, &names, now, owner);
-    axum::response::Html(oa::ranked_view(
+    let html = oa::ranked_view(
         &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
-    ))
-    .into_response()
+    );
+    axum::response::Html(oa::with_rev(&html, &rev)).into_response()
 }
 
 /// Every chore on the owner, ranked (REQ-OWNERACT-005): the open posted
