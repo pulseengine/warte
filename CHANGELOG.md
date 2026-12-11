@@ -4,7 +4,18 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.80 — 2026-12-11
+
+- My actions no longer freezes: v1.6.79's tab counter rewrote its counts on every change it observed, and each rewrite was a change, so the first tab switch, Done or answer looped forever. It now writes only what differs. A browser test answers, marks Done with Undo and reopens on the rendered page and asserts the observer settles; its negative control puts v1.6.79's counter back and asserts the runaway (REQ-OWNERACT-017).
+- A red scheduled run no longer sits at P1: red scheduled runs fold into one P3 line, "scheduled runs red on N repos", since each already goes to its repository's agent; a red run on the default branch stays P1 (REQ-OWNERACT-014).
+- Decisions are answered in one place, the Decisions tab of My actions; the separate Decisions page is gone from the menu. Re-runs by agents moved from My actions to Health, signed-in only (REQ-OWNERACT-015).
+- Done waits 10 s with an Undo, and a Recently closed tab lists the last 7 days, where the owner reopens an item they closed by mistake; the copy is a new item, since a done item stays done (REQ-OWNERACT-016).
+- Release signing retries `cosign sign-blob` up to 3 times with backoff, then verifies the shipped bundle once (#279).
+- The GitHub ETag cache holds at most 32 MiB of response bytes per client, dropping the oldest scans' answers first; `/api/health` reports `github_cache_bytes` and `github_cache_evictions` (REQ-GHSRC-006). The cache was already bounded by two scans; the cap also bounds it in bytes, so its share of memory no longer grows with the size of the org.
+
 ## v1.6.79 — 2026-12-11
+
+Known defect, fixed in v1.6.80: the My actions tab counter loops on the first tab switch, Done or answer and freezes the page (REQ-OWNERACT-017).
 
 - **My queue says how old its lists are** (REQ-PRREVIEW-005). It shows when the lists were last updated, in UTC and how long ago. After a failed scan it says when that scan ran and how old the lists shown are. A search GitHub answers with errors in an HTTP 200 response is named by the error type, such as RATE_LIMITED, instead of "refused the search (200 OK)"; the same wording applies to the outside-contributions and lanes scans.
 - **My actions and Decisions fit the window** (REQ-OWNERACT-012). One long command made the page wider than the window and stretched every card, so lines had to be read by scrolling sideways. Cards now shrink to the window, and long words and commands wrap.

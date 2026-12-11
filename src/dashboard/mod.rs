@@ -1017,7 +1017,30 @@ pub async fn schedule_partial(State(state): State<crate::server::AppState>) -> R
 }
 
 /// HTMX partial: health view (factory-wide metrics).
-pub async fn health_partial(State(state): State<crate::server::AppState>) -> Response {
+pub async fn health_partial(
+    State(state): State<crate::server::AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    // re-runs name repositories and agents' reasons, so only for a signed-in
+    // viewer (REQ-OWNERACT-015; moved here from My actions)
+    let signed_in = state
+        .login
+        .as_ref()
+        .and_then(|l| l.identity_of(&headers, crate::hub::now()))
+        .is_some();
+    let reruns = if signed_in {
+        let names: std::collections::BTreeMap<String, String> = state
+            .agents
+            .list()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.id, a.name))
+            .collect();
+        crate::rerun::view(&crate::rerun::load(&state).await, &names, crate::hub::now())
+    } else {
+        String::new()
+    };
     let agents = state.agents.list().await.unwrap_or_default();
     let healthy = agents
         .iter()
@@ -1042,6 +1065,7 @@ pub async fn health_partial(State(state): State<crate::server::AppState>) -> Res
     {}
   </div>
   {}
+  {reruns}
   <p class="freshness">Rendered {}</p>
 </div>"#,
         // REQ-OPS-003: what the operator still owes, first

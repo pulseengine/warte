@@ -1036,6 +1036,7 @@ async fn rerun(t: &T, path_agent: &str, bearer: Option<&str>, body: Value) -> (u
 }
 
 // rivet: verifies REQ-GHTOKEN-009
+// rivet: verifies REQ-OWNERACT-015
 // rivet: verifies REQ-GHTOKEN-011
 #[tokio::test]
 async fn an_agent_re_runs_its_own_failed_run_through_warte_once_with_a_reason_and_the_jobs_named() {
@@ -1076,6 +1077,19 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_once_with_a_reason_an
         assert_eq!(asked["permissions"], json!({"actions": "write"}));
         assert!(g.revoked.contains(used), "the re-run token is revoked");
     }
+    // REQ-OWNERACT-015: the re-runs show under Health to a signed-in viewer
+    // only; anonymous Health never lists them
+    let health = reqwest::get(format!("{}/api/dashboard/health-partial", t.base))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(health.contains("<h2>Health</h2>"), "{health}");
+    assert!(
+        !health.contains("agent-reruns") && !health.contains("Playwright"),
+        "{health}"
+    );
     // a cancelled scheduled run may be re-run too
     let (s, v) = rerun(&t, "a1", Some(&a1), run(102)).await;
     assert_eq!(s, 201, "{v}");

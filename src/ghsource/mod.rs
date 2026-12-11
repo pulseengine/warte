@@ -73,7 +73,18 @@ struct Cached {
     next: Option<String>,
     /// The scan that last used it; older entries are dropped.
     scan: u64,
+    /// The size of the answer as GitHub sent it, counted against the cap.
+    bytes: u64,
 }
+
+/// What one client's ETag cache may hold, in response bytes as GitHub sent
+/// them (REQ-GHSRC-006). The parsed bodies take several times this in memory.
+pub const ETAG_CACHE_BYTES: u64 = 32 << 20;
+
+/// The ETag caches of every client in the process, for `/health`
+/// (REQ-GHSRC-006): bytes held now, and entries dropped to stay under a cap.
+pub static ETAG_BYTES_ALL: AtomicU64 = AtomicU64::new(0);
+pub static ETAG_EVICTIONS_ALL: AtomicU64 = AtomicU64::new(0);
 
 pub struct Client {
     http: reqwest::Client,
@@ -93,6 +104,18 @@ pub struct Client {
     reset: AtomicI64,
     scan: AtomicU64,
     cache: Mutex<HashMap<String, Cached>>,
+    cap: AtomicU64,
+    /// Response bytes the cache holds now.
+    pub cache_bytes: AtomicU64,
+    /// Entries dropped (or answers not kept) to stay under the cap; entries
+    /// a scan no longer uses go without counting here.
+    pub evictions: AtomicU64,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        ETAG_BYTES_ALL.fetch_sub(self.cache_bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
 }
 
 /// The `rel="next"` URL of a `Link` header.
@@ -135,7 +158,48 @@ impl Client {
             reset: AtomicI64::new(0),
             scan: AtomicU64::new(0),
             cache: Mutex::new(HashMap::new()),
+            cap: AtomicU64::new(ETAG_CACHE_BYTES),
+            cache_bytes: Default::default(),
+            evictions: Default::default(),
         })
+    }
+
+    /// Set the ETag cache's cap in response bytes (default [`ETAG_CACHE_BYTES`]).
+    pub fn set_cache_cap(&self, bytes: u64) {
+        self.cap.store(bytes, Ordering::Relaxed);
+    }
+
+    fn drop_bytes(&self, b: u64) {
+        self.cache_bytes.fetch_sub(b, Ordering::Relaxed);
+        ETAG_BYTES_ALL.fetch_sub(b, Ordering::Relaxed);
+    }
+
+    /// Keep `e` under `url`, dropping the entries of the oldest scans first
+    /// until the cache fits its cap; an answer larger than the cap alone is
+    /// not kept (REQ-GHSRC-006).
+    fn keep(&self, c: &mut HashMap<String, Cached>, url: &str, e: Cached) {
+        if let Some(old) = c.remove(url) {
+            self.drop_bytes(old.bytes);
+        }
+        let cap = self.cap.load(Ordering::Relaxed);
+        if e.bytes > cap {
+            self.evictions.fetch_add(1, Ordering::Relaxed);
+            ETAG_EVICTIONS_ALL.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        while self.cache_bytes.load(Ordering::Relaxed) + e.bytes > cap {
+            let Some(k) = c.iter().min_by_key(|(_, v)| v.scan).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            if let Some(old) = c.remove(&k) {
+                self.drop_bytes(old.bytes);
+                self.evictions.fetch_add(1, Ordering::Relaxed);
+                ETAG_EVICTIONS_ALL.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.cache_bytes.fetch_add(e.bytes, Ordering::Relaxed);
+        ETAG_BYTES_ALL.fetch_add(e.bytes, Ordering::Relaxed);
+        c.insert(url.to_string(), e);
     }
 
     /// Start a scan: cached answers not used by the previous scan go (run
@@ -144,7 +208,15 @@ impl Client {
     pub fn begin_scan(&self) {
         let n = self.scan.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut c) = self.cache.lock() {
-            c.retain(|_, e| e.scan + 1 >= n);
+            let mut gone = 0;
+            c.retain(|_, e| {
+                let keep = e.scan + 1 >= n;
+                if !keep {
+                    gone += e.bytes;
+                }
+                keep
+            });
+            self.drop_bytes(gone);
         }
     }
 
@@ -242,20 +314,21 @@ impl Client {
         }
         let next = next_link(h("link").as_deref());
         let new_etag = h("etag");
-        let v = r
-            .json::<Value>()
+        let raw = r
+            .bytes()
             .await
             .map_err(|e| GhError::Other(format!("GET {url}: {e}")))?;
+        let v: Value =
+            serde_json::from_slice(&raw).map_err(|e| GhError::Other(format!("GET {url}: {e}")))?;
         if let (Some(etag), Ok(mut c)) = (new_etag, self.cache.lock()) {
-            c.insert(
-                url.to_string(),
-                Cached {
-                    etag,
-                    body: v.clone(),
-                    next: next.clone(),
-                    scan,
-                },
-            );
+            let e = Cached {
+                etag,
+                body: v.clone(),
+                next: next.clone(),
+                scan,
+                bytes: raw.len() as u64,
+            };
+            self.keep(&mut c, url, e);
         }
         Ok((v, next))
     }

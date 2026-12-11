@@ -36,3 +36,17 @@ async fn uptime_counts_from_the_start() {
     let later = uptime(&base).await;
     assert!(later >= first + 2, "{first} then {later}");
 }
+
+// rivet: verifies REQ-GHSRC-006
+#[tokio::test]
+async fn health_reports_the_github_cache_size_and_evictions() {
+    let (_dir, base) = serve().await;
+    let v: serde_json::Value = reqwest::get(format!("{base}/api/health"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(v["github_cache_bytes"].is_u64(), "{v}");
+    assert!(v["github_cache_evictions"].is_u64(), "{v}");
+}

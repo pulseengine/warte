@@ -1998,6 +1998,7 @@ fn page_csrf(page: &str) -> String {
 
 // rivet: verifies REQ-OWNERACT-001
 // rivet: verifies REQ-OWNERACT-002
+// rivet: verifies REQ-OWNERACT-016
 // rivet: verifies REQ-OWNERACT-003
 #[tokio::test]
 async fn a_session_queues_an_owner_action_and_only_the_owner_marks_it_done() {
@@ -2107,9 +2108,70 @@ async fn a_session_queues_an_owner_action_and_only_the_owner_marks_it_done() {
     assert!(owner_actions_page(&s, &owner)
         .await
         .contains("Nothing waits for you."));
-    // resolved, the same action is a new item again
+    // REQ-OWNERACT-016: the owner reopens it from Recently closed; a member
+    // may not, and the copy is a new open item on the same agent
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(
+        page.contains(r#"data-tab="closed""#) && page.contains("data-reopen"),
+        "{page}"
+    );
+    assert_eq!(
+        post_owner_reopen(&s, &member, Some(&mcsrf), Some("http://SELF"), &body)
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        post_owner_reopen(&s, &owner, None, Some("http://SELF"), &body)
+            .await
+            .0,
+        403
+    );
+    let (code, v) = post_owner_reopen(&s, &owner, Some(&csrf), Some("http://SELF"), &body).await;
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(
+        (v["reopened_from"].as_str(), v["status"].as_str()),
+        (Some(id.as_str()), Some("open"))
+    );
+    assert_ne!(
+        v["id"].as_str(),
+        Some(id.as_str()),
+        "a new item; done absorbs"
+    );
+    let (code, v) = post_owner_reopen(&s, &owner, Some(&csrf), Some("http://SELF"), &body).await;
+    assert_eq!(code, 409, "{v}");
+    assert!(owner_actions_page(&s, &owner)
+        .await
+        .contains("gh pr merge 12 --squash"));
+    let mine = list_owner_actions(&s, "a1", &s.reader).await;
+    assert_eq!(mine.len(), 2);
+    // open again, the same action is that item
     let (code, v) = post_owner_action(&s, "a1", &s.reader, &action).await;
-    assert_eq!((code, v["status"].as_str()), (201, Some("open")));
+    assert_eq!((code, v["status"].as_str()), (200, Some("duplicate")));
+}
+
+async fn post_owner_reopen(
+    s: &Server,
+    cookie: &str,
+    csrf: Option<&str>,
+    origin: Option<&str>,
+    body: &Value,
+) -> (u16, Value) {
+    let host = s.base.trim_start_matches("http://").to_string();
+    let mut r = client()
+        .post(format!("{}/api/owner-actions/reopen", s.base))
+        .header("Cookie", cookie)
+        .json(body);
+    if let Some(t) = csrf {
+        r = r.header("X-Warte-CSRF", t);
+    }
+    if let Some(o) = origin {
+        r = r.header("Origin", o.replace("SELF", &host));
+    }
+    let r = r.send().await.unwrap();
+    let code = r.status().as_u16();
+    let t = r.text().await.unwrap();
+    (code, serde_json::from_str(&t).unwrap_or(Value::String(t)))
 }
 
 // rivet: verifies REQ-OWNERACT-001

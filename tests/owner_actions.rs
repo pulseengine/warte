@@ -819,7 +819,7 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
         true,
     );
     // the sublevel: one tab per section, in order, each section in its panel
-    let tabs: Vec<usize> = ["decisions", "chores", "blocked", "reruns"]
+    let tabs: Vec<usize> = ["decisions", "chores", "blocked", "closed"]
         .iter()
         .map(|k| {
             html.find(&format!(r#"class="oa-tab" data-tab="{k}""#))
@@ -827,14 +827,12 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
         })
         .collect();
     assert!(tabs.windows(2).all(|w| w[0] < w[1]), "tabs in order");
-    for k in ["decisions", "chores", "blocked", "reruns"] {
+    for k in ["decisions", "chores", "blocked", "closed"] {
         assert!(html.contains(&format!(
             r#"<section class="oa-panel" data-tab="{k}" role="tabpanel">"#
         )));
     }
-    assert!(
-        html.contains("Nothing is blocked.") && html.contains("No re-runs in the last 7 days.")
-    );
+    assert!(html.contains("Nothing is blocked.") && !html.contains("Re-runs"));
     assert!(
         html.contains(r#"li.owner-action.p1:not(.done)"#),
         "a P1 chore marks its tab"
@@ -1970,4 +1968,135 @@ fn my_actions_fit_the_window_and_commands_wrap() {
         ),
         "commands wrap instead of scrolling sideways"
     );
+}
+
+// rivet: verifies REQ-OWNERACT-014
+#[test]
+fn red_scheduled_runs_fold_into_one_p3_line_and_a_red_main_stays_p1() {
+    use warte::briefing::RedRun;
+    use warte::owneractions::priority::{red_main, red_scheduled};
+    let at = NOW - 9 * 86_400;
+    let run = |repo: &str, wf: &str, kind: &str, run: u64| RedRun {
+        repo: repo.into(),
+        workflow: wf.into(),
+        kind: kind.into(),
+        run,
+        at,
+    };
+    let a = run("kiln", "Testsuite", "schedule", 1);
+    let b = run("sigil", "Supply Chain", "schedule", 2);
+    let c = run("sigil", "Nightly", "schedule", 3);
+    let s = red_scheduled(&[&a, &b, &c], NOW).expect("one line");
+    assert_eq!(s.prio.rank, 3);
+    assert_eq!(s.title, "scheduled runs red on 2 repos");
+    assert!(
+        s.prio
+            .reason
+            .starts_with("P3: 3 scheduled runs red, oldest"),
+        "{}",
+        s.prio.reason
+    );
+    assert!(s.why.contains("Testsuite on kiln") && s.why.contains("Nightly on sigil"));
+    let u = s.unblocks.as_deref().unwrap();
+    assert!(u.starts_with("nothing waits on these"), "{u}");
+    assert!(red_scheduled(&[], NOW).is_none());
+    // a red run on the default branch still gates merges
+    let m = red_main("example-org", &run("tool", "CI", "main", 4), NOW);
+    assert_eq!(m.prio.rank, 1);
+    assert!(m
+        .unblocks
+        .unwrap()
+        .contains("every merge on tool lands on red"));
+}
+
+// rivet: verifies REQ-OWNERACT-016
+#[test]
+fn recently_closed_lists_seven_days_and_only_the_owners_done_reopens() {
+    use warte::owneractions::{closed_view, recently_closed, reopenable};
+    let at = |d: i64| {
+        chrono::DateTime::from_timestamp(NOW - d * 86_400, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let done_at = |id: &str, by: &str, days: i64| json!({"schema_version": 1, "id": id, "resolved_by": by, "at": at(days)});
+    let b = OwnerAction {
+        action: Action::Push,
+        machine: "any".into(),
+        done_when: "manual".into(),
+        command: "git push origin feat/x".into(),
+        ..good()
+    };
+    let rows = vec![
+        ("row-a1".to_string(), stored("i1", &at(9), &good())),
+        ("row-a1".to_string(), stored("i2", &at(9), &b)),
+        ("row-a1".to_string(), stored("i3", &at(9), &good())),
+    ];
+    let dones = vec![
+        ("row-a1".to_string(), done_at("i1", "owner", 1)),
+        ("row-a1".to_string(), done_at("i2", "warte", 2)),
+        ("row-a1".to_string(), done_at("i3", "owner", 8)),
+    ];
+    let f = fold(&rows, &dones, None, NOW);
+    let ids: Vec<&str> = recently_closed(&f, NOW)
+        .iter()
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(ids, ["i1", "i2"], "newest first, 7 days");
+    assert_eq!(reopenable(&f, "i1", NOW).unwrap().id, "i1");
+    assert!(reopenable(&f, "i2", NOW)
+        .unwrap_err()
+        .contains("its condition closed it"));
+    assert!(reopenable(&f, "i3", NOW).unwrap_err().contains("7 days"));
+    assert!(reopenable(&f, "", NOW).is_err());
+    // once a copy is open again, a second reopen is refused
+    let mut rows2 = rows.clone();
+    rows2.push(("row-a1".to_string(), stored("i4", &at(0), &good())));
+    let f2 = fold(&rows2, &dones, None, NOW);
+    assert!(reopenable(&f2, "i1", NOW)
+        .unwrap_err()
+        .contains("open again already"));
+    let names = BTreeMap::from([("row-a1".to_string(), "a1".to_string())]);
+    let v = closed_view(&f, &names, NOW, true);
+    assert_eq!(v.matches("data-reopen").count(), 1, "{v}");
+    assert!(v.contains("you marked it done") && v.contains("its condition held"));
+    assert!(!closed_view(&f, &names, NOW, false).contains("data-reopen"));
+    let empty = fold(&[], &[], None, NOW);
+    assert!(closed_view(&empty, &names, NOW, true).contains("Nothing closed in the last 7 days."));
+}
+
+// rivet: verifies REQ-OWNERACT-015
+#[test]
+fn decisions_are_answered_in_my_actions_only_and_the_menu_has_no_second_page() {
+    let menu = include_str!("../templates/dashboard.html");
+    assert!(menu.contains("api/dashboard/owner-actions-partial"));
+    assert!(
+        !menu.contains("api/dashboard/decisions-partial"),
+        "one place for decisions"
+    );
+    assert_eq!(
+        warte::owneractions::TABS.map(|t| t.0),
+        ["decisions", "chores", "blocked", "closed"],
+        "no Re-runs tab: re-runs live under Health"
+    );
+}
+
+// rivet: verifies REQ-OWNERACT-016
+// rivet: verifies REQ-OWNERACT-017
+#[test]
+fn the_tab_counter_writes_only_changes_and_done_waits_ten_seconds_for_undo() {
+    let html = warte::owneractions::ranked_view("", &[], "", &BTreeMap::new(), "", "tok", true);
+    // each count write is guarded; an unguarded one re-fed the observer and
+    // froze the page on the first change (checked by hand in Chrome: frozen
+    // before, a Done, its countdown and Undo after)
+    assert!(
+        html.contains(r#"if (el.textContent !== txt) el.textContent = txt;"#),
+        "{html}"
+    );
+    assert!(html.contains("if (mark.hidden !== hide) mark.hidden = hide;"));
+    assert!(!html.contains(r#"t.querySelector(".n").textContent ="#));
+    assert!(html.contains("new MutationObserver(count)"));
+    // Done sends nothing for 10 s; Undo cancels
+    assert!(html.contains("var left = 10") && html.contains(r#"undo.textContent = "Undo""#));
+    assert!(html.contains("clearInterval(tick); send();") && html.contains(r#""Not done.""#));
+    assert!(html.contains("api/owner-actions/reopen"));
 }

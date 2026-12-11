@@ -783,6 +783,13 @@ li.owner-action .status.err { color: var(--err); }
 details.owner-actions-blocked { margin: .4rem 0 1rem; color: var(--dim); }
 details.owner-actions-blocked summary { cursor: pointer; font: 700 .72rem var(--mono); letter-spacing: .1em; text-transform: uppercase; }
 details.owner-actions-blocked ul { list-style: none; padding-left: .8rem; display: grid; gap: .3rem; }
+/* Recently closed (REQ-OWNERACT-016): quieter cards, Reopen for the owner's own Done */
+#owner-actions ul.owner-actions-closed { list-style: none; padding: 0; margin: .3rem 0 1rem; display: grid; gap: .4rem; }
+li.owner-action-closed { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--ok); border-radius: 8px; padding: .45rem .8rem; line-height: 1.5; color: var(--dim); }
+li.owner-action-closed b { color: var(--text); }
+li.owner-action-closed .status.ok { color: var(--ok); font-weight: 700; }
+li.owner-action-closed .status.err { color: var(--err); }
+li.owner-action .oa-undo { margin-left: .4rem; }
 
 /* a scan that failed: the lists below are older than they look (REQ-PRREVIEW-005) */
 .reviews p.warn, .outside p.warn {

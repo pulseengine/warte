@@ -1178,6 +1178,23 @@ artifacts:
       model: claude-opus-5-5
       timestamp: 2026-11-03T18:28:09Z
 
+  - id: REQ-GHSRC-006
+    type: requirement
+    title: The GitHub ETag cache has a byte cap, and /api/health reports its size and evictions
+    status: verified
+    release: v1.6.80
+    description: Each GitHub client's ETag cache SHALL hold at most ETAG_CACHE_BYTES (32 MiB) of response bytes as GitHub sent them, dropping the entries of the oldest scans first and not keeping an answer larger than the cap alone. /api/health SHALL report github_cache_bytes (held now, all clients) and github_cache_evictions (entries dropped to stay under a cap), so memory series can measure the cache and not only RSS. An evicted answer costs a full request on the next scan, never a wrong result.
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-GHSRC-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T12:00:00Z
+
   - id: REQ-PROBE-006
     type: requirement
     title: Probe reports are signed and verified against the enrolled certificate

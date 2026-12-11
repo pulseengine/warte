@@ -35,7 +35,7 @@ const GROUP_OF: Record<string, string> = {
   Queue: "CI", "My queue": "CI", Outside: "CI", Airport: "CI", "CI history": "CI", "Critical Path": "CI",
   Jobs: "CI", Resources: "CI", Schedule: "CI", Ask: "CI",
   Machines: "Machines", Health: "Machines", Architecture: "Machines", Security: "Machines",
-  Agents: "Agents", Decisions: "Agents", Costs: "Agents", Skills: "Agents", Friction: "Agents",
+  Agents: "Agents", Costs: "Agents", Skills: "Agents", Friction: "Agents",
   Compliance: "Compliance", Seams: "Compliance",
 };
 

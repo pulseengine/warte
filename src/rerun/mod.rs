@@ -163,6 +163,6 @@ pub fn view(
         })
         .collect();
     format!(
-        r#"<div class="overview" id="agent-reruns"><h3>Re-runs by agents, last 7 days</h3><p class="dim">Failed or cancelled runs warte re-ran for an agent, at most once per run, with the reason the agent gave and the jobs restarted.</p><ul>{items}</ul></div>"#
+        r#"<div class="overview" id="agent-reruns"><h3>Re-runs by agents, last 7 days</h3><p class="dim">Agents asked warte to start these failed or cancelled runs again; warte does that at most once per run. Each line says which agent asked, why, and which jobs ran again. Nothing here needs you.</p><ul>{items}</ul></div>"#
     )
 }

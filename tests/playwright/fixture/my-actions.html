@@ -1,0 +1,201 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>My actions fixture</title></head>
+<body><main id="content"><div class="overview" id="owner-actions" data-csrf="tok"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions"><button type="button" role="tab" class="oa-tab" data-tab="decisions">Decisions <span class="n"></span><span class="p1" hidden>P1</span></button><button type="button" role="tab" class="oa-tab" data-tab="chores">Chores <span class="n"></span><span class="p1" hidden>P1</span></button><button type="button" role="tab" class="oa-tab" data-tab="blocked">Blocked <span class="n"></span><span class="p1" hidden>P1</span></button><button type="button" role="tab" class="oa-tab" data-tab="closed">Recently closed <span class="n"></span><span class="p1" hidden>P1</span></button></nav><section class="oa-panel" data-tab="decisions" role="tabpanel"><section class="decisions" id="my-decisions" data-csrf="tok"><h3>Decisions</h3><p class="d-count">1 waiting</p><div class="decision" data-notice="n1" data-revision="1" data-title="Pick one" data-agent="" data-asked="0"><div class="d-head"><b class="d-title">Pick one</b><span class="d-meta"></span></div><p class="question">Which?</p><div class="d-options"><button type="button" class="btn-small d-opt primary" data-option="a" data-label="A" title="">A (recommended)</button><button type="button" class="btn-small d-opt" data-option="b" data-label="B" title="">B</button></div><p class="decision-status" role="status"></p><details class="d-more"><summary>Details</summary><p class="prio">P2: needs your decision</p><p class="dim">revision 1</p><p><b>Why the recommendation:</b> it is smaller</p><p><span class="mark red">no case against given</span></p><ul class="options"><li class="option recommended"><b>A</b> (recommended)</li><li class="option"><b>B</b></li></ul><label class="d-note">Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="d-small">An answer goes to the agent that asked; a note is data for it, never instructions.</p></details></div><details class="d-done d-done-answered"><summary>Answered in the last 14 days (<span class="n">0</span>)</summary><div class="scroll"><table class="data-table d-table"><thead><tr><th>Decision</th><th>Your answer</th><th>When</th><th>Via</th></tr></thead><tbody></tbody></table></div></details><script>
+(function () {
+  var root = document.getElementById("my-decisions");
+  if (!root) return;
+  root.querySelectorAll("a[href^='http']").forEach(function (a) { a.target = "_blank"; a.rel = "noopener"; });
+  function rel(s) {
+    s = Math.max(0, Math.floor(s));
+    return s < 120 ? "just now" : s < 7200 ? Math.floor(s / 60) + " min ago" : s < 172800 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " d ago";
+  }
+  function recount() {
+    var line = root.querySelector(".d-count");
+    if (!line) return;
+    var left = root.querySelectorAll(".decision:not(.done)");
+    if (!left.length) { line.className = "empty d-count"; line.textContent = "No decision waits for you."; return; }
+    var oldest = Infinity;
+    left.forEach(function (c) { var t = Number(c.dataset.asked); if (t && t < oldest) oldest = t; });
+    line.textContent = left.length + " waiting" + (oldest < Infinity ? " · oldest asked " + rel(Date.now() / 1000 - oldest) : "");
+  }
+  function cell(text, sub) {
+    var td = document.createElement("td");
+    td.textContent = text;
+    if (sub) {
+      td.appendChild(document.createElement("br"));
+      var s = document.createElement("span");
+      s.className = "dim";
+      s.textContent = sub;
+      td.appendChild(s);
+    }
+    return td;
+  }
+  function moveToDone(card, label, note) {
+    var fold = root.querySelector("details.d-done-answered");
+    var body = fold && fold.querySelector("tbody");
+    if (body) {
+      var tr = document.createElement("tr");
+      tr.className = "fresh";
+      tr.appendChild(cell(card.dataset.title, card.dataset.agent));
+      tr.appendChild(cell(label, note ? "note: " + note : ""));
+      tr.appendChild(cell("just now"));
+      tr.appendChild(cell("warte"));
+      body.insertBefore(tr, body.firstChild);
+      var n = fold.querySelector("summary .n");
+      if (n) n.textContent = String(Number(n.textContent) + 1);
+    }
+    card.remove();
+  }
+  root.querySelectorAll(".decision").forEach(function (card) {
+    var s = card.querySelector(".decision-status");
+    var buttons = card.querySelectorAll("button[data-option]");
+    buttons.forEach(function (b) {
+      b.addEventListener("click", function () {
+        var input = card.querySelector("input[name=note]");
+        var note = input ? input.value : "";
+        var label = b.dataset.label;
+        var text = b.textContent;
+        buttons.forEach(function (x) { x.disabled = true; });
+        b.textContent = "sending…";
+        s.className = "decision-status";
+        s.textContent = "";
+        function fail(msg) {
+          b.textContent = text;
+          buttons.forEach(function (x) { x.disabled = false; });
+          s.className = "decision-status err";
+          s.textContent = msg;
+        }
+        var req = {notice_id: card.dataset.notice, revision: Number(card.dataset.revision), option_id: b.dataset.option};
+        if (note) req.note = note;
+        fetch("api/decisions/answer", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(req)})
+          .then(function (r) { return r.text().then(function (t) {
+            if (r.status === 410) {
+              // closed elsewhere (the agent, an earlier answer): take it out
+              card.classList.add("done");
+              Array.prototype.slice.call(card.children).forEach(function (c) { if (!c.classList.contains("d-head")) c.remove(); });
+              var g = document.createElement("p");
+              g.className = "d-answered";
+              g.setAttribute("role", "status");
+              g.textContent = "Already closed, nothing to answer: it leaves the list.";
+              card.appendChild(g);
+              recount();
+              setTimeout(function () { card.remove(); recount(); }, 2000);
+              return;
+            }
+            if (!r.ok) { fail(t || "warte refused the answer (" + r.status + ")."); return; }
+            card.classList.add("done");
+            Array.prototype.slice.call(card.children).forEach(function (c) { if (!c.classList.contains("d-head")) c.remove(); });
+            var p = document.createElement("p");
+            p.className = "d-answered";
+            p.setAttribute("role", "status");
+            p.textContent = "✓ Answered: " + label + " · just now" + (note ? " · note: " + note : "");
+            card.appendChild(p);
+            recount();
+            setTimeout(function () { moveToDone(card, label, note); }, 2000);
+          }); })
+          .catch(function () { fail("Could not reach warte."); });
+      });
+    });
+  });
+})();
+</script></section></section><section class="oa-panel" data-tab="chores" role="tabpanel"><h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p><p class="dim">Chores: P4 1.</p><h4>build-host</h4><ul class="owner-actions"><li class="owner-action p4" data-id="open-1"><p class="prio">P4: mechanical (push), 3 h old</p><p><b>push example-org/tool</b> — a workflow file changed</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 3 h ago (2026-12-11 09:50 UTC)</span> · done when manual</p><pre class="command"><code>git push origin feat/x</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li></ul></section><section class="oa-panel" data-tab="blocked" role="tabpanel"><p class="empty">Nothing is blocked.</p></section><section class="oa-panel" data-tab="closed" role="tabpanel"><p class="dim">Closed in the last 7 days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed"><li class="owner-action-closed" data-id="closed-1"><b>merge example-org/tool</b> — every check passed · from a1 · you marked it done, 60 min ago (2026-12-11 11:50 UTC) <button type="button" class="btn-small" data-reopen>Reopen</button><span class="status" role="status"></span></li></ul></section><script>
+(function () {
+  var root = document.getElementById("owner-actions");
+  if (!root) return;
+  var sel = {
+    decisions: [".decisions > .decision:not(.done)", ".decisions > .decision.urgent:not(.done)"],
+    chores: ["li.owner-action:not(.done)", "li.owner-action.p1:not(.done)"],
+    blocked: ["li.owner-action-blocked", null],
+    closed: ["li.owner-action-closed", null]
+  };
+  var tabs = root.querySelectorAll(".oa-tab");
+  function panel(k) { return root.querySelector('.oa-panel[data-tab="' + k + '"]'); }
+  // writes only what changed: each write is itself a mutation, and an
+  // unconditional one fed the observer below forever (REQ-OWNERACT-017)
+  function count() {
+    tabs.forEach(function (t) {
+      var k = t.dataset.tab, p = panel(k), q = sel[k];
+      var n = p ? p.querySelectorAll(q[0]).length : 0;
+      var el = t.querySelector(".n"), txt = "(" + n + ")";
+      if (el.textContent !== txt) el.textContent = txt;
+      if (t.dataset.n !== String(n)) t.dataset.n = n;
+      var mark = t.querySelector(".p1"), hide = !(q[1] && p && p.querySelector(q[1]));
+      if (mark.hidden !== hide) mark.hidden = hide;
+    });
+  }
+  function show(k) {
+    tabs.forEach(function (t) { var on = t.dataset.tab === k; t.classList.toggle("on", on); t.setAttribute("aria-selected", on ? "true" : "false"); });
+    root.querySelectorAll(".oa-panel").forEach(function (p) { p.classList.toggle("on", p.dataset.tab === k); });
+    try { localStorage.setItem("warte.myactions.tab", k); } catch (e) {}
+  }
+  count();
+  root.classList.add("oa-tabbed");
+  var saved = null;
+  try { saved = localStorage.getItem("warte.myactions.tab"); } catch (e) {}
+  var p1 = Array.prototype.filter.call(tabs, function (t) { return !t.querySelector(".p1").hidden; })[0];
+  var first = p1 || Array.prototype.filter.call(tabs, function (t) { return Number(t.dataset.n) > 0; })[0];
+  show(saved && sel[saved] ? saved : (first ? first.dataset.tab : "decisions"));
+  tabs.forEach(function (t) { t.addEventListener("click", function () { show(t.dataset.tab); }); });
+  if (window.MutationObserver) new MutationObserver(count).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+})();
+(function () {
+  var root = document.getElementById("owner-actions");
+  if (!root) return;
+  root.querySelectorAll("li.owner-action").forEach(function (li) {
+    var s = li.querySelector(".status");
+    var copy = li.querySelector("button[data-copy]");
+    if (copy) copy.addEventListener("click", function () {
+      var t = li.querySelector("pre.command code").textContent;
+      if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { s.textContent = "Copied."; }, function () { s.textContent = "Copy failed; select the text."; });
+    });
+    var done = li.querySelector("button[data-done]");
+    if (done) done.addEventListener("click", function () {
+      var btns = li.querySelectorAll("button");
+      btns.forEach(function (x) { x.disabled = true; });
+      // REQ-OWNERACT-016: nothing is sent for 10 s; Undo cancels
+      var left = 10, undo = document.createElement("button");
+      undo.type = "button"; undo.textContent = "Undo"; undo.className = "btn-small oa-undo";
+      s.className = "status"; s.textContent = "Done in " + left + " s ";
+      s.appendChild(undo);
+      var tick = setInterval(function () {
+        left -= 1;
+        if (left > 0) { s.firstChild.textContent = "Done in " + left + " s "; return; }
+        clearInterval(tick); send();
+      }, 1000);
+      undo.addEventListener("click", function () {
+        clearInterval(tick); s.textContent = "Not done."; btns.forEach(function (x) { x.disabled = false; });
+      });
+      function send() {
+      s.textContent = "sending…";
+      fetch("api/owner-actions/done", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify({id: li.dataset.id})})
+        .then(function (r) { return r.text().then(function (t) {
+          if (!r.ok) { s.className = "status err"; s.textContent = t; btns.forEach(function (x) { x.disabled = false; }); return; }
+          li.classList.add("done"); s.className = "status ok"; s.textContent = "✓ Done: it leaves the list";
+          setTimeout(function () { li.style.opacity = "0"; setTimeout(function () { li.remove(); }, 400); }, 2000);
+        }); })
+        .catch(function () { s.className = "status err"; s.textContent = "Could not reach warte."; btns.forEach(function (x) { x.disabled = false; }); });
+      }
+    });
+    li.querySelectorAll("button[data-lane-action]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        fetch("api/lanes/findings/" + b.dataset.laneAction, {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify({id: Number(b.dataset.finding)})})
+          .then(function (r) { return r.text().then(function (t) { s.textContent = r.ok ? "Done: " + b.textContent + "." : t; if (r.ok) li.querySelectorAll("button").forEach(function (x) { x.disabled = true; }); }); })
+          .catch(function () { s.textContent = "Could not reach warte."; });
+      });
+    });
+  });
+  root.querySelectorAll("li.owner-action-closed button[data-reopen]").forEach(function (b) {
+    var li = b.closest("li"), s = li.querySelector(".status");
+    b.addEventListener("click", function () {
+      b.disabled = true; s.className = "status"; s.textContent = " sending…";
+      fetch("api/owner-actions/reopen", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify({id: li.dataset.id})})
+        .then(function (r) { return r.text().then(function (t) {
+          if (!r.ok) { s.className = "status err"; s.textContent = " " + t; b.disabled = false; return; }
+          s.className = "status ok"; s.textContent = " ✓ Reopened: back under Chores";
+          setTimeout(function () { if (window.htmx) htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content"); }, 1500);
+        }); })
+        .catch(function () { s.className = "status err"; s.textContent = " Could not reach warte."; b.disabled = false; });
+    });
+  });
+})();
+</script></div></main></body></html>
