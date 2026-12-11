@@ -87,6 +87,18 @@ pub fn open(rows: &[(String, Value)], answers: &[Value], always_open: &[String])
     out
 }
 
+const GONE: [&str; 3] = [
+    "notice_id: no such decision",
+    "notice_id: the decision is no longer open",
+    "notice_id: already answered",
+];
+
+/// Whether an [`answer`] refusal means the decision cannot be answered at
+/// all any more (closed, answered, unknown), not that the page must reload.
+pub fn is_gone(e: &str) -> bool {
+    GONE.contains(&e)
+}
+
 /// The answer for `notice_id` at `revision` with `option_id`, or why not:
 /// the notice must exist, be the newest revision, still be open and not
 /// answered, and have offered the option. Returns the agents row to store it
@@ -111,16 +123,16 @@ pub fn answer(
     }
     let latest = newest(rows);
     let Some((agent_row, n)) = latest.get(notice_id) else {
-        return Err("notice_id: no such decision".into());
+        return Err(GONE[0].into());
     };
     if !is_open(n) {
-        return Err("notice_id: the decision is no longer open".into());
+        return Err(GONE[1].into());
     }
     if n["revision"].as_u64() != Some(revision) {
         return Err("revision: the decision changed; reload it".into());
     }
     if answered(answers, notice_id, revision) {
-        return Err("notice_id: already answered".into());
+        return Err(GONE[2].into());
     }
     let offered = n["options"]
         .as_array()
@@ -749,6 +761,19 @@ const ANSWER_JS: &str = r#"
         if (note) req.note = note;
         fetch("api/decisions/answer", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(req)})
           .then(function (r) { return r.text().then(function (t) {
+            if (r.status === 410) {
+              // closed elsewhere (the agent, an earlier answer): take it out
+              card.classList.add("done");
+              Array.prototype.slice.call(card.children).forEach(function (c) { if (!c.classList.contains("d-head")) c.remove(); });
+              var g = document.createElement("p");
+              g.className = "d-answered";
+              g.setAttribute("role", "status");
+              g.textContent = "Already closed, nothing to answer: it leaves the list.";
+              card.appendChild(g);
+              recount();
+              setTimeout(function () { card.remove(); recount(); }, 2000);
+              return;
+            }
             if (!r.ok) { fail(t || "warte refused the answer (" + r.status + ")."); return; }
             card.classList.add("done");
             Array.prototype.slice.call(card.children).forEach(function (c) { if (!c.classList.contains("d-head")) c.remove(); });

@@ -669,6 +669,7 @@ fn pr(repo: &str, n: u64, why: &str, build: &str, labels: &[&str]) -> warte::rev
 }
 
 // rivet: verifies REQ-OWNERACT-005
+// rivet: verifies REQ-OWNERACT-013
 #[test]
 fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     use warte::owneractions::priority::{self, Ctx, MergeRule};
@@ -813,9 +814,36 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
         &merged,
         "",
         &BTreeMap::new(),
+        "",
         "tok",
         true,
     );
+    // the sublevel: one tab per section, in order, each section in its panel
+    let tabs: Vec<usize> = ["decisions", "chores", "blocked", "reruns"]
+        .iter()
+        .map(|k| {
+            html.find(&format!(r#"class="oa-tab" data-tab="{k}""#))
+                .unwrap_or_else(|| panic!("tab {k}"))
+        })
+        .collect();
+    assert!(tabs.windows(2).all(|w| w[0] < w[1]), "tabs in order");
+    for k in ["decisions", "chores", "blocked", "reruns"] {
+        assert!(html.contains(&format!(
+            r#"<section class="oa-panel" data-tab="{k}" role="tabpanel">"#
+        )));
+    }
+    assert!(
+        html.contains("Nothing is blocked.") && html.contains("No re-runs in the last 7 days.")
+    );
+    assert!(
+        html.contains(r#"li.owner-action.p1:not(.done)"#),
+        "a P1 chore marks its tab"
+    );
+    assert!(
+        html.contains("var first = p1 ||"),
+        "with nothing remembered, a tab holding a P1 item opens first"
+    );
+    assert!(html.contains(r#"localStorage.setItem("warte.myactions.tab", k)"#));
     let d = html.find("<h3>Decisions</h3>").unwrap();
     let ch = html.find("<h3>Chores</h3>").unwrap();
     assert!(d < ch, "decisions first");
@@ -1697,7 +1725,8 @@ fn my_actions_shows_ready_items_folds_the_blocked_and_hides_the_stale() {
     assert!(text.contains("[open, stale: superseded by s2]"), "{text}");
     // nothing blocked: no fold
     let f = fold(&rows[..1], &[], None, NOW);
-    assert!(!warte::owneractions::view(&f, &names, "tok").contains("blocked"));
+    let v = warte::owneractions::view(&f, &names, "tok");
+    assert!(!v.contains("owner-actions-blocked") && v.contains("Nothing is blocked."));
 }
 
 // rivet: verifies REQ-OWNERACT-007
@@ -1920,4 +1949,25 @@ async fn one_agent_cannot_spend_the_hours_reads_for_all() {
     assert_eq!(global.used(NOW), 4);
     // the default pass without per-agent shares is unchanged
     assert_eq!(resolve::AGENT_CHECKS_PER_HOUR * 3, resolve::CHECKS_PER_HOUR);
+}
+
+// rivet: verifies REQ-OWNERACT-012
+#[test]
+fn my_actions_fit_the_window_and_commands_wrap() {
+    let css = include_str!("../templates/dashboard.css");
+    // a grid track of `1fr` (or none) grows to its widest child: one long
+    // command made the page 1920 px wide in a 900 px window
+    assert!(
+        css.contains(
+            "#owner-actions ul.owner-actions, .decision { grid-template-columns: minmax(0, 1fr); }"
+        ),
+        "the card lists and decision cards shrink to the window"
+    );
+    assert!(css.contains(".decision, #owner-actions li { overflow-wrap: anywhere; }"));
+    assert!(
+        css.contains(
+            "#owner-actions pre.command { white-space: pre-wrap; overflow-wrap: anywhere; }"
+        ),
+        "commands wrap instead of scrolling sideways"
+    );
 }

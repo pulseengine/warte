@@ -792,3 +792,20 @@ details.owner-actions-blocked ul { list-style: none; padding-left: .8rem; displa
   padding: .45rem .7rem;
   border-radius: 4px;
 }
+
+/* My actions and Decisions fit the window: a long command or word wraps
+   instead of widening the page (owner feedback 2026-12-11) */
+#owner-actions ul.owner-actions, .decision { grid-template-columns: minmax(0, 1fr); }
+#owner-actions, #owner-actions li, .decisions, .decision, .decision > * { min-width: 0; }
+.decision, #owner-actions li { overflow-wrap: anywhere; }
+li.owner-action pre.command, #owner-actions pre.command { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* My actions sublevel: one tab per section (owner feedback 2026-12-11).
+   Panels hide only once the script runs, so without it all stay visible. */
+.oa-tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1rem; border-bottom: 1px solid var(--border); padding-bottom: .5rem; }
+.oa-tab { font: 600 .78rem var(--mono); letter-spacing: .06em; color: var(--dim); background: none; border: 1px solid transparent; border-radius: 6px; padding: .35rem .7rem; cursor: pointer; }
+.oa-tab:hover { color: var(--text); border-color: var(--border); }
+.oa-tab.on { color: var(--accent); border-color: var(--accent-dim); background: var(--raise); }
+.oa-tab .n { color: inherit; opacity: .8; }
+.oa-tab .p1 { margin-left: .35rem; font: 700 .62rem var(--mono); padding: .05rem .35rem; border-radius: 4px; background: rgba(255, 77, 106, .15); color: var(--err); }
+#owner-actions.oa-tabbed .oa-panel:not(.on) { display: none; }

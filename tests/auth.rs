@@ -1338,8 +1338,8 @@ async fn only_the_owner_answers_a_decision_from_this_page_and_it_reaches_the_age
         post_answer(&s, &owner, Some(&csrf), Some("http://SELF"), &good)
             .await
             .0,
-        409,
-        "answered once"
+        410,
+        "answered once: a second answer is 410, so the page takes the card out"
     );
     let stored: Value = client()
         .get(format!(
