@@ -199,6 +199,48 @@ async fn a_scan_asks_who_i_am_then_each_search_and_skips_drafts_and_my_own() {
     tokio::spawn(async move { axum::serve(l, bad).await.unwrap() });
     let e = scan(&http, &cfg(&base), "s3cret-token").await.unwrap_err();
     assert!(!e.contains("s3cret"), "{e}");
+    // HTTP 200 with GraphQL errors names the error's type, never "refused (200 OK)"
+    // and never GitHub's message
+    assert!(!e.contains("200") && !e.contains("Bad credentials"), "{e}");
+    assert_eq!(e, "GitHub answered the search with an error");
+    assert_eq!(
+        warte::reviews::graphql_error(&json!([{"type": "RATE_LIMITED", "message": "x"}])),
+        "GitHub answered the search with an error (RATE_LIMITED)"
+    );
+    assert_eq!(
+        warte::reviews::graphql_error(&json!([{"type": "<b>bad</b> type"}])),
+        "GitHub answered the search with an error"
+    );
+}
+
+// rivet: verifies REQ-PRREVIEW-005
+#[test]
+fn a_failed_scan_says_when_it_failed_and_how_old_the_lists_are() {
+    use warte::reviews::{view_with, DoneMarks};
+    let now = 1_765_440_000; // 2025-12-11 08:00 UTC
+    let failed = |scanned_at: i64| Queue {
+        accounts: vec![Snapshot {
+            scanned_at,
+            error: Some("GitHub answered the search with an error (RATE_LIMITED)".into()),
+            failed_at: now - 120,
+            ..snap("me@github.com", vec![item("me@github.com", 1, "assigned")])
+        }],
+    };
+    let v = view_with(&failed(now - 50 * 60), None, &DoneMarks::new(), None, now);
+    assert!(
+        v.contains("me@github.com: the last scan, 2 min ago (2025-12-11 07:58 UTC), failed: GitHub answered the search with an error (RATE_LIMITED). Its lists are from the last scan that worked, 50 min ago (2025-12-11 07:10 UTC)."),
+        "{v}"
+    );
+    assert!(
+        v.contains("updated 50 min ago (2025-12-11 07:10 UTC)"),
+        "{v}"
+    );
+    let never = view_with(&failed(0), None, &DoneMarks::new(), None, now);
+    assert!(
+        never.contains("No scan has worked yet, so it lists nothing."),
+        "{never}"
+    );
+    assert!(never.contains("not scanned yet"), "{never}");
 }
 
 // rivet: verifies REQ-PRREVIEW-001
@@ -459,6 +501,7 @@ fn snap(account: &str, items: Vec<Item>) -> Snapshot {
         prs: vec![],
         items,
         error: None,
+        failed_at: 0,
     }
 }
 
@@ -558,7 +601,10 @@ fn done_items_hide_until_they_change_and_only_the_owner_gets_the_buttons() {
         html.contains("1 marked done, back when they change"),
         "{html}"
     );
-    assert!(html.contains("scanned 5 min ago"), "{html}");
+    assert!(
+        html.contains("updated 5 min ago (1970-01-01 00:00 UTC)"),
+        "{html}"
+    );
     assert!(html.contains(r#"data-done-url="https://example.test" data-updated="u8""#));
     assert!(html.contains(r#"id="queue-refresh""#));
     assert!(html.contains(r#"target="_blank" rel="noopener""#));

@@ -147,8 +147,11 @@ async fn graphql(
         .json()
         .await
         .map_err(|_| format!("GitHub answered {status} without JSON"))?;
-    if !status.is_success() || v.get("errors").is_some() {
+    if !status.is_success() {
         return Err(format!("GitHub refused the search ({status})"));
+    }
+    if let Some(e) = v.get("errors") {
+        return Err(crate::reviews::graphql_error(e));
     }
     Ok(v)
 }

@@ -4,6 +4,8 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **My queue says how old its lists are** (REQ-PRREVIEW-005). It shows when the lists were last updated, in UTC and how long ago. After a failed scan it says when that scan ran and how old the lists shown are. A search GitHub answers with errors in an HTTP 200 response is named by the error type, such as RATE_LIMITED, instead of "refused the search (200 OK)"; the same wording applies to the outside-contributions and lanes scans.
+
 ## v1.6.78 — 2026-12-11
 
 - **Fix: an owner action could show ready on an answer its own pass had replaced** (REQ-OWNERACT-010, found by the model below). In v1.6.77 an item could show the owner its command for up to one pass (10 minutes) while the newest answer for one of its conditions was false or missing. It took all of these: two agents' items wait on the same condition; the first agent has used its 40 reads that hour; the stored answer is true; and the fresh read, made later in the pass for the second agent's item, says false or nothing. warte now makes all of a pass's reads first and then decides every item from the newest answers. The read budget is unchanged.

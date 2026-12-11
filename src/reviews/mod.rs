@@ -475,11 +475,14 @@ pub struct Snapshot {
     /// The source's label (`login@host` unless configured).
     pub account: String,
     pub reviewer: String,
+    /// When the lists were last read successfully (Unix seconds, 0 = never).
     pub scanned_at: i64,
     pub prs: Vec<Pr>,
     pub items: Vec<Item>,
     /// Why the last scan failed, if it did (never the token).
     pub error: Option<String>,
+    /// When that failed scan ran (Unix seconds; 0 when the last scan worked).
+    pub failed_at: i64,
 }
 
 /// Every source's latest scan, in configured order.
@@ -551,10 +554,30 @@ async fn graphql(
         .json()
         .await
         .map_err(|_| format!("GitHub answered {status} without JSON"))?;
-    if !status.is_success() || v.get("errors").is_some() {
+    if !status.is_success() {
         return Err(format!("GitHub refused the search ({status})"));
     }
+    if let Some(e) = v.get("errors") {
+        return Err(graphql_error(e));
+    }
     Ok(v)
+}
+
+/// A search GitHub answered with HTTP 200 but with GraphQL errors: name the
+/// first error's type (a code such as RATE_LIMITED), never its message.
+pub fn graphql_error(errors: &Value) -> String {
+    let kind: String = errors[0]["type"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_uppercase() || *c == '_')
+        .take(40)
+        .collect();
+    if kind.is_empty() {
+        "GitHub answered the search with an error".into()
+    } else {
+        format!("GitHub answered the search with an error ({kind})")
+    }
 }
 
 /// One scan of one source: the person's login there, then each search. The
@@ -664,6 +687,7 @@ pub async fn scan_as(
         prs,
         items: order_items(items),
         error: None,
+        failed_at: 0,
     })
 }
 
@@ -744,7 +768,10 @@ pub fn spawn(cfg: ReviewsConfig, app: Option<crate::ghtoken::GithubAppConfig>, s
                             }
                             q.accounts[k] = snap;
                         }
-                        Err(e) => q.accounts[k].error = Some(e),
+                        Err(e) => {
+                            q.accounts[k].error = Some(e);
+                            q.accounts[k].failed_at = crate::hub::now();
+                        }
                     }
                 }
             }
@@ -945,8 +972,21 @@ pub fn view_with(
         .iter()
         .filter_map(|s| {
             s.error.as_ref().map(|e| {
+                let when = if s.failed_at > 0 {
+                    format!(", {},", crate::decisions::ago_s(s.failed_at, now))
+                } else {
+                    String::new()
+                };
+                let lists = if s.scanned_at > 0 {
+                    format!(
+                        "Its lists are from the last scan that worked, {}.",
+                        crate::decisions::ago_s(s.scanned_at, now)
+                    )
+                } else {
+                    "No scan has worked yet, so it lists nothing.".into()
+                };
                 format!(
-                    r#"<p class="warn">{}: the last scan failed: {}. Its lists are from the scan before.</p>"#,
+                    r#"<p class="warn">{}: the last scan{when} failed: {}. {lists}</p>"#,
                     esc(&s.account),
                     esc(e)
                 )
@@ -972,14 +1012,7 @@ pub fn view_with(
     let who: Vec<String> = shown.iter().map(|s| esc(&s.account)).collect();
     let oldest_scan = shown.iter().map(|s| s.scanned_at).filter(|t| *t > 0).min();
     let scanned = match oldest_scan {
-        Some(t) => {
-            let m = (now - t).max(0) / 60;
-            if m == 0 {
-                "scanned just now".to_string()
-            } else {
-                format!("scanned {m} min ago")
-            }
-        }
+        Some(t) => format!("updated {}", crate::decisions::ago_s(t, now)),
         None => "not scanned yet".to_string(),
     };
     let hidden_note = if n_hidden > 0 {
