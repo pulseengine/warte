@@ -72,7 +72,7 @@ artifacts:
     release: v1.6.82
     description: "warte SHALL build against a relay-sec whose verify rejects a frame whose header channel id is not the receiver's (VerifyError::WrongChannel, relay falcon-v1.143.1, wire format unchanged). The hub's datagram channel is CH_DATAGRAM (1) and its ledger stream CH_LEDGER (2); a frame sealed for one and sent on the other SHALL be refused before it reaches the assembler, counted under wrong_channel (not bad_tag), and SHALL not use up a counter of the channel it arrived on. Health SHALL show wrong_channel and busy beside the other refusal counts. Memory: one counter, no new state."
     fields:
-      category: security
+      category: constraint
       priority: must
     links:
       - type: refines

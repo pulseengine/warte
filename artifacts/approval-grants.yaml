@@ -1,0 +1,107 @@
+# Owner approval requests and scoped grants (owner decision approval-owner,
+# 2026-12-11, via the coordinator, CONFIRMED readback). DESIGN ON PAPER: no
+# code until the owner has seen it. Seam approval-grants: warte provides the
+# request/answer flow and signs grants; zwinger and kapsel enforce them; re is
+# the first requester. Agreed by session messages and recorded here, not on
+# GitHub. Options still open are marked "Option" in the descriptions.
+artifacts:
+  - id: REQ-APPROVE-001
+    type: requirement
+    title: An agent asks the owner for one bounded permission in plain words, never with a script to judge
+    status: draft
+    description: "An agent that needs something outside its allowance SHALL ask through warte with: a plain-words question (one line, at most 200 characters, what it wants to do and why); the exact scope in the enforcers' vocabulary (REQ-APPROVE-004); single-use or a duration; an expiry for the request itself (at most 24 h); and nothing else of its own choosing. The requester's identity (agent name, session id, host) SHALL come from its signed agent token and the session binding, never from the request body. warte SHALL refuse a request whose question or scope carries a shell script, a here-document, more than one command, or a command that is not the exact command it names (422), so the owner never judges code. The right is approvals:request, held by no token by default."
+    fields:
+      category: constraint
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:50:00Z
+
+  - id: REQ-APPROVE-002
+    type: requirement
+    title: The owner answers from the phone; no answer by the expiry is a deny
+    status: draft
+    description: "An open request SHALL appear in My actions (Decisions tab) and in the batched owner notice, with the requester, the question, the scope in plain words beside its exact form, the duration and the time left. The owner SHALL answer Allow once, Allow for the duration, or Deny, with an optional note, from a phone in one tap after reading. Before an irreversible scope (the class #467 already re-confirms) the owner SHALL confirm a second time. A request not answered by its expiry SHALL close as denied and be shown as expired. The answer SHALL go back to the requester through `warte agent approval wait <id>` (blocking, with a timeout) and its inbox. Only the owner role answers; a coordinator readback does not count for this kind, because the grant is a credential."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:50:00Z
+
+  - id: REQ-APPROVE-003
+    type: requirement
+    title: An Allow becomes a grant signed by warte's grant key and bound to one agent, session and host
+    status: draft
+    description: "On Allow, warte SHALL issue a grant: version, grant id, the request id, agent name, session id, host, the scope exactly as approved, not-before, expiry (now + approved duration, capped at 8 h), use (single or timed), a single-use nonce, the grant key id, and an Ed25519 signature over all of it. The grant key SHALL be separate from the agent-token key; zwinger and kapsel pin its public half (REQ-APPROVE-005). warte SHALL NOT issue a grant without a stored owner answer for that request, and SHALL issue at most one grant per request. The requester fetches it once; warte keeps the issued record (no secret) for the audit and for revocation. A Revoke by the owner before expiry SHALL be published as a revocation list signed by the same key."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:50:00Z
+
+  - id: REQ-APPROVE-004
+    type: requirement
+    title: A grant unlocks one exact command or one mediated resource, and never widens a running sandbox
+    status: draft
+    description: "The scope vocabulary SHALL be the enforcers', minimal and shared: (1) exec-plan: one exact command bound to its kapsel plan digest (kapsel#154); (2) exec-argv: one native tool and an argv pattern with literal arguments and at most one trailing path argument; (3) net-host: one host and port, mediated by zwinger's proxy; (4) credential: one named credential, mediated by zwinger's proxy; (5) path-read / path-write: one path prefix, mediated by zwinger's serve channel. Because Landlock and Seatbelt cannot widen a running session, a grant SHALL reach a running session only through a mediator (zwinger proxy or serve channel, kapsel exec); any other scope applies from the next run, and the request SHALL say so to the owner. A grant SHALL never widen filesystem access of the running sandbox itself. Expiry mid-session SHALL be claimed only for mediated grants. Option, open with zwinger and kapsel: whether path-write is offered at all in the first version."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:50:00Z
+
+  - id: REQ-APPROVE-005
+    type: requirement
+    title: Enforcers verify a grant locally with the pinned key, their own clock and a local single-use record
+    status: draft
+    description: "zwinger and kapsel SHALL accept a grant only if: its signature verifies under a pinned grant public key with that key id; agent, session and host equal their own session's (never the agent's say-so); their own clock is within not-before and expiry (allowed skew at most 60 s); the grant id is not on the newest revocation list they hold; and, for single use, its nonce is not in their local use record (kapsel: under $KAPSEL_HOME), which they write before acting. Binding to one session and host makes single use enforceable without asking warte. Key distribution: the public key ships in warte's operator kit and in each enforcer's profile; rotation publishes the next key beside the current one for at least one expiry period (8 h) before the switch. Clock: the enforcer's system clock, NTP-synced; Option, open with kapsel: also refuse when warte's signed time on the revocation list is more than 10 min from the local clock."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:50:00Z
+
+  - id: DD-APPROVE-001
+    type: design-decision
+    title: warte asks and signs; zwinger and kapsel enforce; the owner reads words, never scripts
+    status: draft
+    description: "Built on what exists: the request is a factory-notice style decision with a fixed answer set (quick answers), shown where decisions already are; #467's re-confirm covers irreversible scopes; the right approvals:request follows the per-agent rights model (signed token, bound to the agent name, granted per agent). warte is the only signer and holds a separate grant key so a leak of one key does not mint the other credential. Enforcement stays local to the session because only the enforcer knows the session's real identity and its sandbox; warte never runs or proxies the action. Memory cost (working rule): per open request one row of about 1 KiB in the database and none in memory; issued grants about 1 KiB each, kept 30 days; the revocation list in memory only while non-empty, bounded by 8 h of grants. No timers per request: the existing minute sweep closes expired requests."
+    fields:
+      rationale: "The owner's pain is judging code. Moving the judgement to a scoped, expiring, single-session permission in plain words keeps him in control of what is allowed, and moving enforcement to the sandbox keeps the grant from being only the agent's say-so."
+      falsification: "The design is wrong if any of these is observed: a grant is honoured outside its scope, after its expiry, a second time when single-use, by another agent, session or host, or after its revocation reached the enforcer; warte issues a grant without a stored owner answer; a request reaches the owner carrying a script or several commands; an unanswered request ends as anything but denied; a grant widens the filesystem access of a running sandbox."
+    links:
+      - type: satisfies
+        target: REQ-APPROVE-001
+      - type: satisfies
+        target: REQ-APPROVE-002
+      - type: satisfies
+        target: REQ-APPROVE-003
+      - type: satisfies
+        target: REQ-APPROVE-004
+      - type: satisfies
+        target: REQ-APPROVE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:50:00Z
