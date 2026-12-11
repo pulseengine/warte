@@ -13,6 +13,9 @@ use warte::hub::quic::{self, Listener, SaStore, ALPN, CH_DATAGRAM, CH_LEDGER};
 use warte::hub::telemetry::{encode_snapshot, SeqCounters};
 use warte::hub::{now, Hub};
 
+/// The test station's recheck interval (REQ-SEC-004); the server's is 30 s.
+const RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
 struct Station {
     _dir: tempfile::TempDir,
     hub: Hub,
@@ -45,6 +48,7 @@ async fn station() -> Station {
         sas: sas.clone(),
         epoch: quic::EpochFile::new(dir.path().join("quic-epoch")),
         counts: hub.quic.clone(),
+        recheck: RECHECK,
     });
     let addr = quic::spawn("127.0.0.1:0".parse().unwrap(), cfg, l).unwrap();
     Station {
@@ -295,6 +299,65 @@ async fn a_foreign_or_revoked_certificate_is_refused_and_v1_can_be_switched_off(
         Some("v1-udp"),
         "a v1 packet got in"
     );
+}
+
+/// An open session for `host`: the connection, after a good handshake.
+async fn open(s: &Station, host: &str) -> quinn::Connection {
+    let (spi, k) = s.sas.issue(host).await.unwrap();
+    let conn = connect(s, client_cert(&s.ca, host).await).await.unwrap();
+    assert!(handshake(&conn, spi, key(&k), 1).await.is_some());
+    conn
+}
+
+/// Whether the hub closed `conn` as revoked within ten recheck intervals.
+async fn closed_as_revoked(conn: &quinn::Connection) -> bool {
+    match tokio::time::timeout(RECHECK * 10, conn.closed()).await {
+        Ok(quinn::ConnectionError::ApplicationClosed(c)) => {
+            c.error_code == 1u32.into() && c.reason.as_ref() == b"revoked"
+        }
+        _ => false,
+    }
+}
+
+// rivet: verifies REQ-SEC-004
+#[tokio::test]
+async fn a_revoke_or_re_enrolment_closes_a_connection_already_open() {
+    let s = station().await;
+    // the host's revocation, as `warte probe revoke` writes it
+    let a = open(&s, "agent1").await;
+    let b = open(&s, "agent2").await;
+    warte::probe::enroll::revoke(&s.db, "agent1", now() + 1)
+        .await
+        .unwrap();
+    assert!(
+        closed_as_revoked(&a).await,
+        "a revoked host's session ran on"
+    );
+    assert!(
+        b.close_reason().is_none(),
+        "another host's session was closed"
+    );
+    // its security association deleted, the CLI's second half
+    s.sas.revoke("agent2").await.unwrap();
+    assert!(
+        closed_as_revoked(&b).await,
+        "a session without its SA ran on"
+    );
+    // re-enrolment replaces the SA: the old session ends
+    let c = open(&s, "agent3").await;
+    s.sas.issue("agent3").await.unwrap();
+    assert!(
+        closed_as_revoked(&c).await,
+        "a session on a replaced SA ran on"
+    );
+    // control: nothing changes, the session stays open past many checks
+    let d = open(&s, "agent4").await;
+    tokio::time::sleep(RECHECK * 15).await;
+    assert!(
+        d.close_reason().is_none(),
+        "an unchanged session was closed"
+    );
+    assert_eq!(s.hub.quic.connected.load(Ordering::Relaxed), 1);
 }
 
 // rivet: verifies REQ-SEC-003

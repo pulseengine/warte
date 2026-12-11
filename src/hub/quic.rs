@@ -272,7 +272,13 @@ pub struct Listener {
     pub sas: SaStore,
     pub epoch: EpochFile,
     pub counts: Arc<Counts>,
+    /// How often a live connection checks that its host is neither revoked
+    /// nor re-enrolled (REQ-SEC-004): [`RECHECK`] in the server.
+    pub recheck: std::time::Duration,
 }
+
+/// The server's interval for [`Listener::recheck`].
+pub const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Listener {
     /// Serve one connection until it closes.
@@ -330,7 +336,33 @@ impl Listener {
                 }
             })
         };
+        // A revoke or re-enrolment also ends a connection already open
+        // (REQ-SEC-004): the check at the handshake alone would let it run on.
+        let watch = {
+            let me = self.clone();
+            let conn = conn.clone();
+            let spi = sa.spi;
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(me.recheck).await;
+                    let revoked = crate::probe::enroll::revoked(&me.db, &host, issued_at).await;
+                    let current = me.sas.by_host(&host).await;
+                    let ok = matches!(revoked, Ok(false))
+                        && matches!(&current, Ok(Some(s)) if s.spi == spi);
+                    // a database error keeps the connection; the next check retries
+                    if revoked.is_err() || current.is_err() {
+                        continue;
+                    }
+                    if !ok {
+                        me.counts.tls_identity.fetch_add(1, Ordering::Relaxed);
+                        conn.close(1u32.into(), b"revoked");
+                        return;
+                    }
+                }
+            })
+        };
         let _ = conn.closed().await;
+        watch.abort();
         datagrams.abort();
         streams.abort();
         c.connected.fetch_sub(1, Ordering::Relaxed);

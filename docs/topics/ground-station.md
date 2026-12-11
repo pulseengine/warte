@@ -66,7 +66,9 @@ operator sets `require_quic`.
   a file only its user can read and never logs it; the hub keeps it in its
   database beside the SPI.
 - `warte probe revoke <name>` revokes the certificate, the SPI and `k_id`; a
-  revoked agent's connections are refused from then on.
+  revoked agent's connections are refused from then on, and one already open
+  is closed within 30 seconds ("revoked", code 1). Re-enrolling a host closes
+  its open connection on the old SPI the same way (since v1.6.81).
 
 ### Connection
 
