@@ -614,6 +614,10 @@ fn inventory(i: &crate::probe::inventory::Inventory) -> String {
     let failed = i.scheduled.iter().filter(|j| j.failed).count();
     let varve = match &i.shadowing {
         None => "varve: no agent session seen".to_string(),
+        Some(s) if s.pinned == Some(false) && s.shims_on_path => {
+            "varve: shims in an unpinned session".into()
+        }
+        Some(s) if s.pinned == Some(false) => "varve: last session unpinned, no shims".into(),
         Some(s) if !s.shims_on_path => "varve: shims not on agents' PATH".into(),
         Some(s) if s.tools.is_empty() => "varve: pinned".into(),
         Some(s) => format!("varve: {} shadowed", s.tools.len()),

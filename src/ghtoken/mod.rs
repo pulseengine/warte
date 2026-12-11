@@ -305,9 +305,9 @@ pub enum Grant {
 
 /// Why `workflows:write` is refused: withdrawn by the owner on 2026-12-02
 /// (REQ-GHTOKEN-005). Workflow files change through the owner's own push.
-/// At most this many agent re-runs of one run (REQ-GHTOKEN-009): a flaky or
+/// At most this many agent re-runs of one run (REQ-GHTOKEN-009, once since REQ-GHTOKEN-011): a flaky or
 /// broken job cannot loop; a further re-run is the owner's.
-pub const MAX_RERUNS_PER_RUN: usize = 2;
+pub const MAX_RERUNS_PER_RUN: usize = 1;
 
 /// What a re-run through warte did.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -316,6 +316,30 @@ pub struct RerunDone {
     pub conclusion: String,
     /// The event that started the run.
     pub event: String,
+    /// The names of the failed, cancelled or timed-out jobs restarted
+    /// (REQ-GHTOKEN-011), at most 20, each at most 100 characters.
+    pub jobs: Vec<String>,
+}
+
+/// The names of the failed, cancelled and timed-out jobs in GitHub's job
+/// list of a run (REQ-GHTOKEN-011): the ones rerun-failed-jobs starts again.
+/// At most 20 names, each cut to 100 characters, control characters dropped.
+pub fn failed_jobs(list: &serde_json::Value) -> Vec<String> {
+    list["jobs"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter(|j| {
+            matches!(
+                j["conclusion"].as_str(),
+                Some("failure" | "cancelled" | "timed_out")
+            )
+        })
+        .filter_map(|j| j["name"].as_str())
+        .map(|n| n.chars().filter(|c| !c.is_control()).take(100).collect())
+        .take(20)
+        .collect()
 }
 
 /// Whether an agent may re-run a run, from GitHub's answer (REQ-GHTOKEN-009):
@@ -1050,6 +1074,7 @@ impl Broker {
         agent: &str,
         repo: &str,
         run: u64,
+        reason: &str,
         prior: usize,
         now: i64,
     ) -> Result<RerunDone, Refused> {
@@ -1131,7 +1156,12 @@ impl Broker {
         self.revoke(&got.token).await;
         match done {
             Ok(d) => {
-                let why = format!("run {run}, {} by {}", d.conclusion, d.event);
+                let why = format!(
+                    "run {run}, {} by {}; jobs: {}; reason: {reason}",
+                    d.conclusion,
+                    d.event,
+                    d.jobs.join(", ")
+                );
                 self.log(agent, "rerun", &repos, &perms, None, Some(&why));
                 Ok(d)
             }
@@ -1169,6 +1199,27 @@ impl Broker {
         let conclusion = v["conclusion"].as_str();
         let event = v["event"].as_str().unwrap_or("");
         rerun_allowed(status, conclusion, event).map_err(|e| refuse(409, e))?;
+        // the jobs that will start again, for the record (REQ-GHTOKEN-011)
+        let r = self
+            .http
+            .get(format!("{url}/jobs?filter=latest&per_page=100"))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|_| refuse(502, "GitHub could not be reached"))?;
+        if r.status().as_u16() != 200 {
+            return Err(refuse(
+                502,
+                format!("GitHub answered {} for the run's jobs", r.status().as_u16()),
+            ));
+        }
+        let v: serde_json::Value = r
+            .json()
+            .await
+            .map_err(|_| refuse(502, "GitHub's job list did not parse"))?;
+        let jobs = failed_jobs(&v);
         let r = self
             .http
             .post(format!("{url}/rerun-failed-jobs"))
@@ -1182,6 +1233,7 @@ impl Broker {
             201 => Ok(RerunDone {
                 conclusion: conclusion.unwrap_or_default().to_string(),
                 event: event.to_string(),
+                jobs,
             }),
             s => Err(refuse(502, format!("GitHub answered {s} to the re-run"))),
         }
@@ -1537,7 +1589,7 @@ pub mod cli {
                 format,
             } => return crate::routing::client::inbox(conn, kinds, &format).await,
             AgentClientCommands::Action { action } => {
-                return crate::owneractions::client::run(action).await
+                return crate::owneractions::client::run(*action).await
             }
             AgentClientCommands::WorkflowChange { action } => {
                 return match action {
@@ -1555,9 +1607,12 @@ pub mod cli {
             AgentClientCommands::Findings { action } => {
                 return crate::lanes::client::run(action).await
             }
-            AgentClientCommands::Rerun { repo, run, conn } => {
-                return crate::rerun::client(conn, repo, run).await
-            }
+            AgentClientCommands::Rerun {
+                repo,
+                run,
+                reason,
+                conn,
+            } => return crate::rerun::client(conn, repo, run, reason).await,
             AgentClientCommands::Ack {
                 id,
                 action,

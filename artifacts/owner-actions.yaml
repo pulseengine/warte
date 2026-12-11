@@ -152,3 +152,147 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-03T23:00:00Z
+
+  - id: REQ-OWNERACT-006
+    type: requirement
+    title: "owner-action.v3 adds after-conditions, expect_sha and the label and tag-go actions, with a strict condition grammar"
+    status: verified
+    release: v1.6.77
+    description: "POST /api/agents/{id}/owner-actions and `warte agent action post` SHALL accept schema_version 3: v2's fields, plus after (at most 10 conditions, all of which must hold before the item is ready), expect_sha (40 hex, push items only, with a done_when branch-at on the item's repository) and the actions label and tag-go; v3 SHALL need unblocks like v2. Conditions v1, in after and in a v3 done_when, SHALL be pr-merged:<repo>#<n>, run-success:<repo>:<run-id>, branch-at:<repo>:<branch>:<sha40>, workflow-green:<repo>:<file .yml|.yaml>:<sha40|branch> (the latest run of that workflow on that head sha or branch completed with conclusion success; actions read), tag:<repo>:<tag> (the tag ref exists; contents read), rule:<repo>:<branch>:merge_queue and rule:<repo>:<branch>:context=<name> (from the branch's active rulesets; metadata read; classic branch protection is not read), item:<id> (that owner action is resolved; an id naming no owner action SHALL be refused with 422), and manual in done_when only. Anything else SHALL be refused with the field named; unknown fields SHALL stay refused; v1 and v2 posts SHALL be accepted and serialized exactly as before, and SHALL refuse the v3 fields. The CLI SHALL add --after COND (repeatable) and --expect-sha. Values are data and are never executed."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: REQ-OWNERACT-007
+    type: requirement
+    title: "Each open owner action is ready, blocked or stale; the owner sees ready items, a folded count of blocked ones, and never stale ones"
+    status: verified
+    release: v1.6.77
+    description: "At intake and in the 10-minute pass warte SHALL compute each open item's state: blocked when an after condition does not hold or is unknown, recording the first such condition; stale when a newer push item from any agent for the same repository and branch, open or resolved, carries another expect_sha, or when the branch on GitHub is neither at expect_sha nor descends from it; else ready. Each distinct condition SHALL be read at most once per pass however many items share it, with the resolver's account scope and read-only App tokens, and at most 120 reads SHALL be made an hour, of which the items of one agent SHALL use at most 40 (each read charged to the agent whose item needed it); past that the last stored answer SHALL stand, and a condition without one SHALL be unknown. Migration 023 SHALL store the states, the answers per condition and the sent notice windows. My actions SHALL rank only ready items as before, and fold the blocked ones under a details element headed 'N blocked', one line each naming the item and the condition it waits on, with no command and no button. Stale items SHALL never be shown to the owner, nor listed at GET /api/owner-actions; the posting agent SHALL see them, with state and reason, in `warte agent action list` and its list route. GET /api/owner-actions SHALL give state and waiting_on per item. An agent SHALL hold at most 100 open items for a v3 post and 20 for a v1 or v2 post; stale items SHALL not count and SHALL not be the item a new post duplicates, and a push with another expect_sha SHALL be a new item."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: REQ-OWNERACT-008
+    type: requirement
+    title: "One batched 'N owner actions ready' notice per decision window"
+    status: verified
+    release: v1.6.77
+    description: "After a pass, with [notify] and the owner's attention schedule ([owner_actions] owner, else the only stored schedule), warte SHALL send at most one ntfy message per decision window of that schedule when items became ready since the last sent notice. The text SHALL be 'N owner actions ready', with no command, repository or title. Outside a window it SHALL send nothing, except when an item of an always-open kind (as [glance] always_open decides for decisions: the item's action, or red-main for a rerun of a red default-branch run) became ready. Each sent window SHALL be recorded before sending, so it is never sent twice. Windows follow the schedule's windows, days and timezone (from the system's zone files), and an off period has none. Without [notify] or a schedule nothing SHALL be sent."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: REQ-OWNERACT-009
+    type: requirement
+    title: "The right owner_actions:write posts and lists the token's own owner actions; agents:data stays accepted"
+    status: verified
+    release: v1.6.77
+    description: "POST /api/agents/{id}/owner-actions and /owner-actions/list SHALL require owner_actions:write or agents:data, bound to the token's own agent. owner_actions:write SHALL be a known right that warte token mint accepts, listed in the operator docs, the API reference and the agent contract."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: DD-OWNERACT-002
+    type: design-decision
+    title: "States are computed by one generic pass over a GitHub reader; answers are cached per condition key; the notice reuses the attention schedule"
+    status: verified
+    release: v1.6.77
+    description: "resolve::evaluate takes a GithubRead (the App reader in warte, a table in tests), the open items, the resolved ids and which items to read now; every other item keeps the stored answers, so intake reads only the new item. Answers live in owner_action_conditions keyed by the condition's text; the hourly cap is a process-wide budget counted before each read. Supersede is computed without GitHub; the branch check is one compare call (expect_sha...branch: identical or ahead holds). The notice computes the window start from the schedule's windows and timezone, reading TZif files and their POSIX footer because warte has no time zone dependency, and claims the window row before it sends."
+    fields:
+      rationale: "Owner decision 2026-12-10: dependency-aware owner actions, so a session can queue the whole chain ahead and the owner sees only what can be done now."
+    links:
+      - type: satisfies
+        target: REQ-OWNERACT-006
+      - type: satisfies
+        target: REQ-OWNERACT-007
+      - type: satisfies
+        target: REQ-OWNERACT-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: TEST-OWNERACT-004
+    type: verification
+    title: "The v3 shape and every new condition kind, accepted and refused at the edges; v1 and v2 unchanged"
+    status: verified
+    release: v1.6.77
+    description: "tests/owner_actions.rs conditions_v1_accept_each_new_kind_and_refuse_the_edges: workflow-green with a sha (lowercased) and a branch, tag, rule merge_queue and context (spaces and colons kept), item, the old forms; each round-trips; 25 bad forms refused under after (manual, missing or extra parts, bad workflow files, bad branch and tag names, a bad rule, an empty or padded or control-character or 101-character context, bad item ids). v3_adds_after_expect_sha_label_and_tag_go_and_v1_v2_stay_as_they_were: 10 conditions pass and 11 are refused; manual in after, a v3 without unblocks, v3 fields on v1 and v2, expect_sha on a merge, 39 hex, without branch-at or on another repository, an unknown field and version 4 refused; tag-go not reversible, label reversible; v1 serializes with its old keys only; the client keeps v1 and v2 at their version. github_answers_decide_the_new_conditions: paths, permissions and answers for workflow-green (latest run only, none is not green), tag (404 is not held, 403 unknown), rules and the branch compare. tests/auth.rs v3_items_wait_on_their_conditions_and_stale_ones_show_to_their_poster_only: item:<unknown> is 422."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: TEST-OWNERACT-005
+    type: verification
+    title: "Blocked to ready, stale by supersede and by a foreign branch head, one read per condition and the hourly cap, the fold and the caps"
+    status: verified
+    release: v1.6.77
+    description: "tests/owner_actions.rs with a table GitHub reader: an_item_is_blocked_until_its_after_conditions_hold_then_ready (blocked on a running workflow, then on an item, then ready; unknown and another account's repository stay blocked; v1 is ready); a_newer_push_for_the_same_branch_from_any_agent_makes_the_older_stale (the same expect_sha does not supersede; the shared branch check read once; a newer push already resolved still supersedes); a_push_whose_branch_moved_elsewhere_is_stale (identical and ahead ready, diverged and behind stale, 404 not stale); each_condition_is_read_once_per_pass_and_at_most_120_an_hour (three items, one read; with 2 reads allowed the third uses the stored answer, the next pass reads nothing and an item without a stored answer is blocked; an hour later reads resume; items not read now keep stored answers); my_actions_shows_ready_items_folds_the_blocked_and_hides_the_stale (the fold names the condition, escaped, no command, one Done button, the stale item absent but serialized with state and reason for its poster); v3_may_hold_100_open_items_and_v1_v2_twenty; one_agent_cannot_spend_the_hours_reads_for_all (with 2 reads per agent, an agent with 4 conditions gets 2 read and 2 blocked, never ready; another agent's condition is still read, and so is a condition the first agent was refused when another agent's item needs it). tests/auth.rs: blocked in the poster's list, the owner's API and the page without its command; the owner's Done makes it ready with its command; a newer push from another agent hides the older from the owner's page and API and the poster lists it stale with the reason; v3_posts_may_hold_100_open_items_and_v1_v2_posts_20 (the 21st v2 post and the 101st v3 post are 429)."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: TEST-OWNERACT-006
+    type: verification
+    title: "Decision windows and the notice: one per window, never twice, none outside, numbers only"
+    status: verified
+    release: v1.6.77
+    description: "tests/owner_actions.rs decision_windows_follow_the_schedule_its_days_its_zone_and_off_periods: a window's start, its end excluded, a window across midnight on its day only, a zone east of UTC, an off period, an unreadable zone and no windows; the POSIX rule at both DST changes of 2026, UTC0 and a <+0530> zone; a zone file before and after a transition and its footer. the_notice_is_one_per_window_never_twice_none_outside_and_numbers_only: once in a window, never again for it even when urgent, nothing when nothing is new, nothing outside a window unless urgent, the next window again; the text is the number and fixed words only; a rerun of a red run is of kind red-main."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: TEST-OWNERACT-007
+    type: verification
+    title: "owner_actions:write and agents:data each open the owner-action routes, for the token's own agent only"
+    status: verified
+    release: v1.6.77
+    description: "tests/agent_token.rs owner_action_routes_take_owner_actions_write_and_still_agents_data: each right alone posts and lists, neither writes as another agent (403), a token with neither is 403; the right is known. every_route_refuses_a_token_lacking_its_right_with_403 and every_route_accepts_a_token_with_its_right list both routes with owner_actions:write; docs_and_contract_list_each_routes_right finds it in the API reference and the contract."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z

@@ -4,6 +4,35 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+## v1.6.77 — 2026-12-11
+
+- **Owner actions that wait for each other** (REQ-OWNERACT-006..009, `warte docs owner-actions`). A session can queue a whole chain ahead; the owner sees an item only when it can be done.
+  - `owner-action.v3` (`"schema_version": 3`) adds `after`: up to 10 conditions that must all hold first (`--after COND`, repeatable). It also adds `expect_sha` for push items (`--expect-sha`) and the actions `label` and `tag-go`. v1 and v2 posts are unchanged.
+  - Conditions v1 work in `after` and in a v3 `done_when`. The new kinds:
+    - `workflow-green:<repo>:<file>:<sha|branch>`: the latest run of that workflow there succeeded;
+    - `tag:<repo>:<tag>`: the tag exists;
+    - `rule:<repo>:<branch>:merge_queue` and `rule:<repo>:<branch>:context=<name>`: from the branch's active rulesets. Classic branch protection is not read, so keep those items `manual`;
+    - `item:<id>`: that owner action is resolved.
+  - Each open item is **ready**, **blocked** (with the condition it waits on) or **stale**. A push is stale when a newer push for the same branch carries another `expect_sha`, or when the branch is neither at `expect_sha` nor after it.
+  - warte computes the states at intake and every 10 minutes. It reads each distinct condition once per pass, and makes at most 120 reads an hour, at most 40 of them for one agent's items; past that the last answer stands.
+  - My actions ranks only ready items. Below them, a folded "N blocked" lists one line per blocked item with what it waits on, and no command. Stale items show only to their poster, in `warte agent action list`.
+  - `GET /api/owner-actions` gives `state` and `waiting_on` per item.
+  - An agent may hold 100 open items for a v3 post; v1 and v2 posts keep the limit of 20.
+  - With `[notify]` and the owner's attention schedule (`[owner_actions] owner`, else the only stored schedule), warte sends at most one "N owner actions ready" per decision window. The message carries the number only. Outside a window it sends nothing, unless an item of an always-open kind became ready.
+  - The new right `owner_actions:write` posts and lists the token's own owner actions. `agents:data` is still accepted.
+  - Migration 023 adds the item states, the answers per condition and the sent notice windows.
+- **Decisions you can read and see answered** (REQ-DECIDE-003, owner feedback 2026-12-10). My actions and the Decisions page now draw decisions the same way.
+  - Each card is compact: the title, the agent and repository, and an age badge ("asked 2 d ago", or "updated 3 h ago" after a revision), then the question and the options as buttons, the recommended one highlighted. The context, the rank, why the recommendation, the case against, each option's pros and cons and the note field are under Details.
+  - A decision older than 7 days carries an amber "check it still applies" badge; it is never hidden. The asking agent's last heartbeat shows when warte has one.
+  - A click disables the buttons and says "sending…". The card then folds to its title with "✓ Answered: …" in green and moves into the Answered list about 2 s later, without a reload. An error shows under the buttons, and they work again.
+  - A count line says how many wait and how long ago the oldest was asked.
+  - Folded below: what you answered in the last 14 days (with your note), and what closed without an answer: withdrawn or superseded by the agent, answered outside warte, or a revision replaced by a newer one.
+- **Chores look like the decisions** (owner feedback 2026-12-10). Each chore is a card with its rank colour and "posted 3 h ago" instead of a raw timestamp. Done disables the buttons and says "sending…", then "✓ Done" in green, and the card leaves after 2 s; an error shows warte's message and enables the buttons again.
+- **Re-runs: once per run, with a reason, and the jobs named** (REQ-GHTOKEN-011, owner decision 2026-12-10). Agents may re-run a run once (was twice). `warte agent rerun` needs `--reason`, one line of at most 200 characters; without one the API answers 422. warte reads the run's job list first and records the failed, cancelled and timed-out jobs it restarts. The `rerun.v1` row, the audit line and My actions show the reason and the jobs.
+- **varve drift follows the session's pin** (REQ-PROBE-020). The toolchain record carries `pinned` (from `PE_VARVE_PINNED=1`). A pinned session without varve's shims on its PATH is flagged as before; an unpinned session is flagged only when the shims are on its PATH. Records without `pinned` keep the old rule.
+- **The schema version in the startup log** (REQ-STORE-004). `warte serve` logs `database schema at migration 023` at startup.
+- Docs: the adversarial-lanes routes answer 401 to a request without a valid token, with or without `[lanes]`; the 404 without `[lanes]` applies to valid lane tokens.
+
 ## v1.6.76 — 2026-12-10
 
 - **Adversarial review lanes on release candidates** (REQ-LANE-001..007, owner decision 2026-12-09, `warte docs adversarial-lanes`). With `[lanes]`, warte finds open pull requests to the default branch that change a version (`Cargo.toml` package version, `package.json`, `pyproject.toml`, `MODULE.bazel` `module(…)`), with one GraphQL search per account per scan and at most 60 file listings an hour, never twice for one head. Dependabot, `security/` branches and `[lanes] skip` repositories get no lane. After 3 clean lanes a repository gets a lane on every second candidate, after 6 on every fourth; skipped candidates are recorded.

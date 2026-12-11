@@ -47,6 +47,11 @@ pub struct Shadowing {
     pub at: i64,
     /// varve's shim directory is on the agents' PATH at all.
     pub shims_on_path: bool,
+    /// The session started inside a varve-pinned tree (`PE_VARVE_PINNED=1`
+    /// in its environment). `None`: recorded by a warte before 1.6.77,
+    /// judged by the old rule (shims expected everywhere).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
     pub tools: Vec<Shadowed>,
 }
 
@@ -131,6 +136,7 @@ pub fn public(i: &Inventory) -> serde_json::Value {
         "shadowing": i.shadowing.as_ref().map(|s| serde_json::json!({
             "at": s.at,
             "shims_on_path": s.shims_on_path,
+            "pinned": s.pinned,
             "tools": s.tools.iter().map(|t| serde_json::json!({
                 "tool": t.tool,
                 "version": t.version,
@@ -199,9 +205,14 @@ pub fn record_shadowing(now: i64) {
         return;
     };
     let (on_path, found) = shadowed(&path, &shims);
+    let pinned = std::env::var_os("PE_VARVE_PINNED").is_some_and(|v| v == "1");
+    // an unpinned session without the shims is as intended: what else is
+    // on its PATH is not varve's business
+    let found = if pinned || on_path { found } else { vec![] };
     let rec = Shadowing {
         at: now,
         shims_on_path: on_path,
+        pinned: Some(pinned),
         // absolute here; shown with `~` once the probe reads it
         tools: found
             .into_iter()

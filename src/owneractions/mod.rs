@@ -6,8 +6,18 @@
 //! posting agent. The rules here are pure functions over the stored rows.
 
 pub mod client;
+pub mod notice;
 pub mod priority;
 pub mod resolve;
+
+/// An open item whose conditions all hold: shown to the owner (REQ-OWNERACT-007).
+pub const READY: &str = "ready";
+/// An open item waiting on an `after` condition: folded away, no command.
+pub const BLOCKED: &str = "blocked";
+/// An open push item superseded or whose branch moved: shown to its poster only.
+pub const STALE: &str = "stale";
+/// A resolved item.
+pub const RESOLVED: &str = "resolved";
 
 pub use warte_check::owner_action::*;
 
@@ -30,6 +40,11 @@ pub struct OwnerActionsConfig {
     /// A pull request with this label is merged by a gate, not the owner.
     #[serde(default = "default_automerge")]
     pub automerge_label: String,
+    /// The owner's login subject, whose attention schedule times the
+    /// "owner actions ready" notice (REQ-OWNERACT-008). Without it, the only
+    /// stored schedule when there is exactly one.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 fn default_automerge() -> String {
@@ -46,6 +61,11 @@ impl OwnerActionsConfig {
         }
         if !self.merge_repos.iter().all(|r| check_repo(r).is_ok()) {
             return Err("[owner_actions] merge_repos: each is owner/name".into());
+        }
+        if self.owner.as_deref().is_some_and(|o| {
+            o.trim().is_empty() || o.len() > 200 || o.chars().any(char::is_whitespace)
+        }) {
+            return Err("[owner_actions] owner: a login subject".into());
         }
         let l = self.automerge_label.trim();
         if l.is_empty() || l.chars().count() > 50 || l.chars().any(char::is_control) {
@@ -118,6 +138,22 @@ pub struct Item {
     /// Set once resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved: Option<Done>,
+    /// `ready`, `blocked` or `stale` while open, `resolved` once resolved
+    /// (REQ-OWNERACT-007). `stale` here is a superseded push; the boolean
+    /// `stale` above is an item older than 7 days.
+    pub state: String,
+    /// Blocked: the first condition that does not hold; stale: why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
+    /// The parsed `after` conditions (v3).
+    #[serde(skip)]
+    pub after: Vec<DoneWhen>,
+}
+
+impl Item {
+    pub fn is_stale(&self) -> bool {
+        self.state == STALE
+    }
 }
 
 /// Every stored action, sorted into open and resolved, with the refused rows
@@ -175,8 +211,19 @@ pub fn fold(
             continue;
         }
         let stale = epoch(&s.received_at).is_some_and(|t| now - t > STALE_DAYS * 86_400);
+        let after = s.item.after_conds().unwrap_or_default();
+        let resolved = done.get(&(agent.clone(), s.id.clone())).cloned();
+        // until a pass says otherwise: blocked on the first condition
+        let (state, waiting_on) = match (&resolved, after.first()) {
+            (Some(_), _) => (RESOLVED, None),
+            (None, Some(c)) => (BLOCKED, Some(c.to_string())),
+            (None, None) => (READY, None),
+        };
         items.push(Item {
-            resolved: done.get(&(agent.clone(), s.id.clone())).cloned(),
+            resolved,
+            state: state.into(),
+            waiting_on,
+            after,
             agent_row: agent.clone(),
             id: s.id,
             received_at: s.received_at,
@@ -197,11 +244,36 @@ pub fn fold(
     out
 }
 
-/// The open item a new action merges into, if any.
+/// The stored states (id → (state, waiting_on)) over the open items; an
+/// item without a stored state keeps the one fold gave it.
+pub fn apply_states(f: &mut Folded, states: &BTreeMap<String, (String, Option<String>)>) {
+    for i in &mut f.open {
+        if let Some((s, w)) = states.get(&i.id) {
+            if [READY, BLOCKED, STALE].contains(&s.as_str()) {
+                i.state = s.clone();
+                i.waiting_on = w.clone();
+            }
+        }
+    }
+}
+
+/// The open item a new action merges into, if any. A stale item is no
+/// longer one: the new action is a new item.
 pub fn duplicate_of<'a>(open: &'a [Item], new: &OwnerAction, dw: &DoneWhen) -> Option<&'a Item> {
     let key = new.dedup_key(dw);
     open.iter()
+        .filter(|i| !i.is_stale())
         .find(|i| i.action.dedup_key(&i.done_when) == key)
+}
+
+/// The most open items an agent may have before a post of this version is
+/// refused: 100 for v3, 20 for v1 and v2 (REQ-OWNERACT-007).
+pub fn open_cap(schema_version: u32) -> usize {
+    if schema_version >= 3 {
+        MAX_OPEN_PER_AGENT_V3
+    } else {
+        MAX_OPEN_PER_AGENT
+    }
 }
 
 /// Open items by machine label, `any` last, each group oldest first.
@@ -260,7 +332,40 @@ pub fn view(f: &Folded, agent_names: &BTreeMap<String, String>, csrf: &str) -> S
         ..Default::default()
     };
     let chores = chores(f, agent_names, &ctx, vec![]);
-    ranked_view("", &chores, &f.refused, csrf, false)
+    let blocked = blocked_view(f, agent_names);
+    ranked_view("", &chores, &blocked, &f.refused, csrf, false)
+}
+
+/// The blocked items, folded (REQ-OWNERACT-007): one line each, what the
+/// item is and the condition it waits on. No command and no button: it is
+/// not the owner's turn yet. Stale items are never shown.
+pub fn blocked_view(f: &Folded, agent_names: &BTreeMap<String, String>) -> String {
+    let esc = crate::dashboard::fleet::esc;
+    let blocked: Vec<&Item> = f.open.iter().filter(|i| i.state == BLOCKED).collect();
+    if blocked.is_empty() {
+        return String::new();
+    }
+    let lines: String = blocked
+        .iter()
+        .map(|i| {
+            let agent = agent_names
+                .get(&i.agent_row)
+                .map(String::as_str)
+                .unwrap_or(&i.agent_row);
+            format!(
+                r#"<li class="owner-action-blocked"><b>{} {}</b> — {} · waits on <code>{}</code> · from {}</li>"#,
+                esc(i.action.action.as_str()),
+                esc(&i.action.repo),
+                esc(&i.action.why),
+                esc(i.waiting_on.as_deref().unwrap_or("a condition")),
+                esc(agent),
+            )
+        })
+        .collect();
+    format!(
+        r#"<details class="owner-actions-blocked"><summary>{} blocked</summary><ul>{lines}</ul></details>"#,
+        blocked.len()
+    )
 }
 
 /// The posted items as ranked chores, merged with the collected ones.
@@ -270,10 +375,11 @@ pub fn chores(
     ctx: &priority::Ctx,
     collected: Vec<priority::Chore>,
 ) -> Vec<priority::Chore> {
-    let waits = priority::waiting(&f.open);
-    let posted = f
-        .open
+    let open: Vec<Item> = f.open.iter().filter(|i| !i.is_stale()).cloned().collect();
+    let waits = priority::waiting(&open);
+    let posted = open
         .iter()
+        .filter(|i| i.state == READY)
         .map(|i| {
             let agent = agent_names
                 .get(&i.agent_row)
@@ -292,6 +398,7 @@ pub fn chores(
 pub fn ranked_view(
     decisions: &str,
     chores: &[priority::Chore],
+    blocked: &str,
     refused: &BTreeMap<String, usize>,
     csrf: &str,
     owner: bool,
@@ -384,7 +491,7 @@ pub fn ranked_view(
                         _ => r#"<p class="dim">warte closes it when the condition clears.</p>"#.to_string(),
                     };
                     format!(
-                        r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · {}{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
+                        r#"<li class="owner-action p{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · <span class="age">posted {}</span>{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
                         c.prio.rank,
                         if c.stale { " stale" } else { "" },
                         esc(c.id.as_deref().unwrap_or("")),
@@ -397,7 +504,7 @@ pub fn ranked_view(
                         if c.reversible { "yes" } else { "no" },
                         esc(&c.from),
                         posted_by,
-                        esc(&c.at),
+                        esc(&crate::decisions::ago(&c.at, crate::hub::now())),
                         c.done_when
                             .as_deref()
                             .map(|d| format!(" · done when {}", esc(d)))
@@ -416,7 +523,7 @@ pub fn ranked_view(
         )
     };
     format!(
-        r#"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2>{decisions}{chores_html}{refused}<script>
+        r#"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2>{decisions}{chores_html}{blocked}{refused}<script>
 (function () {{
   var root = document.getElementById("owner-actions");
   if (!root) return;
@@ -429,9 +536,16 @@ pub fn ranked_view(
     }});
     var done = li.querySelector("button[data-done]");
     if (done) done.addEventListener("click", function () {{
+      var btns = li.querySelectorAll("button");
+      btns.forEach(function (x) {{ x.disabled = true; }});
+      s.className = "status"; s.textContent = "sending…";
       fetch("api/owner-actions/done", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify({{id: li.dataset.id}})}})
-        .then(function (r) {{ return r.text().then(function (t) {{ s.textContent = r.ok ? "Done." : t; if (r.ok) li.querySelectorAll("button").forEach(function (x) {{ x.disabled = true; }}); }}); }})
-        .catch(function () {{ s.textContent = "Could not reach warte."; }});
+        .then(function (r) {{ return r.text().then(function (t) {{
+          if (!r.ok) {{ s.className = "status err"; s.textContent = t; btns.forEach(function (x) {{ x.disabled = false; }}); return; }}
+          li.classList.add("done"); s.className = "status ok"; s.textContent = "✓ Done: it leaves the list";
+          setTimeout(function () {{ li.style.opacity = "0"; setTimeout(function () {{ li.remove(); }}, 400); }}, 2000);
+        }}); }})
+        .catch(function () {{ s.className = "status err"; s.textContent = "Could not reach warte."; btns.forEach(function (x) {{ x.disabled = false; }}); }});
     }});
 {lane_js}  }});
 }})();

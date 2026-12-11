@@ -852,17 +852,32 @@ pub fn findings_with(seen: &[Seen], now: i64, disk: &crate::config::DiskLevels) 
                     inventory::origin(&t.path)
                 )
             };
-            if !sh.shims_on_path {
+            if sh.pinned == Some(false) {
+                // unpinned sessions must have no shims: they refuse to run
+                // without a pin
+                if sh.shims_on_path {
+                    out.push(f(
+                        host,
+                        "amber",
+                        "varve's shims are on the PATH of an unpinned agent session".into(),
+                    ));
+                }
+            } else if !sh.shims_on_path {
                 // one finding: the cause is the PATH, not each tool
                 let list: Vec<String> = sh.tools.iter().map(named).collect();
+                let head = if sh.pinned == Some(true) {
+                    "varve's shims are not on a pinned agent session's PATH"
+                } else {
+                    "varve's shims are not on agents' PATH"
+                };
                 out.push(f(
                     host,
                     "amber",
                     if list.is_empty() {
-                        "varve's shims are not on agents' PATH".into()
+                        head.into()
                     } else {
                         format!(
-                            "varve's shims are not on agents' PATH: {} tool(s) run unpinned ({})",
+                            "{head}: {} tool(s) run unpinned ({})",
                             list.len(),
                             list.join(", ")
                         )

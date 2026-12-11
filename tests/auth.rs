@@ -2163,3 +2163,188 @@ async fn one_agent_may_have_at_most_twenty_open_owner_actions() {
         201
     );
 }
+
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+fn v3_item(command: &str, after: &[&str]) -> Value {
+    json!({"schema_version": 3, "action": "tag-go", "repo": "example-org/tool",
+        "machine": "any", "command": command, "why": "the release is ready",
+        "done_when": "manual", "unblocks": "the release ships", "after": after})
+}
+
+fn v3_push(expect: &str, new: &str, command: &str) -> Value {
+    json!({"schema_version": 3, "action": "push", "repo": "example-org/tool",
+        "machine": "build-host", "command": command, "why": "the fix is ready",
+        "done_when": format!("branch-at:example-org/tool:main:{new}"),
+        "unblocks": "the fix lands", "expect_sha": expect})
+}
+
+// rivet: verifies REQ-OWNERACT-006
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn v3_items_wait_on_their_conditions_and_stale_ones_show_to_their_poster_only() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    register(&s, "a2", &s.reader2).await;
+    let first = json!({"schema_version": 1, "action": "rerun", "repo": "example-org/tool",
+        "machine": "any", "command": "gh run rerun 9", "why": "red", "done_when": "manual"});
+    let (code, v) = post_owner_action(&s, "a1", &s.reader, &first).await;
+    assert_eq!(code, 201, "{v}");
+    let a = v["id"].as_str().unwrap().to_string();
+    // planted: an item condition naming no owner action
+    let (code, v) = post_owner_action(
+        &s,
+        "a1",
+        &s.reader,
+        &v3_item("gh release create v9", &["item:no-such-item"]),
+    )
+    .await;
+    assert_eq!(code, 422, "{v}");
+    assert!(v.as_str().unwrap().starts_with("after:"), "{v}");
+    let (code, v) = post_owner_action(
+        &s,
+        "a1",
+        &s.reader,
+        &v3_item(
+            "gh release create v9 --notes-file NOTES",
+            &[&format!("item:{a}")],
+        ),
+    )
+    .await;
+    assert_eq!((code, v["status"].as_str()), (201, Some("open")), "{v}");
+    let b = v["id"].as_str().unwrap().to_string();
+    let mine = list_owner_actions(&s, "a1", &s.reader).await;
+    let item_b = mine.iter().find(|x| x["id"] == b.as_str()).unwrap();
+    assert_eq!(item_b["state"], "blocked");
+    assert_eq!(item_b["waiting_on"], format!("item:{a}"));
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(page.contains("<summary>1 blocked</summary>"), "{page}");
+    assert!(page.contains(&format!("waits on <code>item:{a}</code>")));
+    assert!(!page.contains("NOTES"), "no command for a blocked item");
+    let open: Value = client()
+        .get(format!("{}/api/owner-actions", s.base))
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ob = open["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == b.as_str())
+        .unwrap();
+    assert_eq!(ob["state"], "blocked");
+    assert_eq!(ob["waiting_on"], format!("item:{a}"));
+    // the owner does the first: the second is ready, with its command
+    let csrf = page_csrf(&page);
+    assert_eq!(
+        post_owner_done(
+            &s,
+            &owner,
+            Some(&csrf),
+            Some("http://SELF"),
+            &json!({"id": a})
+        )
+        .await,
+        201
+    );
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(
+        page.contains("NOTES") && !page.contains("blocked</summary>"),
+        "{page}"
+    );
+
+    // a newer push for the same branch from another agent: the older is stale
+    let (code, v) = post_owner_action(
+        &s,
+        "a1",
+        &s.reader,
+        &v3_push(SHA_A, SHA_B, "git push OLD-PUSH"),
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+    let p1 = v["id"].as_str().unwrap().to_string();
+    assert!(owner_actions_page(&s, &owner).await.contains("OLD-PUSH"));
+    let (code, v) = post_owner_action(
+        &s,
+        "a2",
+        &s.reader2,
+        &v3_push(SHA_C, SHA_B, "git push NEW-PUSH"),
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+    let p2 = v["id"].as_str().unwrap().to_string();
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(
+        page.contains("NEW-PUSH") && !page.contains("OLD-PUSH"),
+        "{page}"
+    );
+    let open: Value = client()
+        .get(format!("{}/api/owner-actions", s.base))
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !open.to_string().contains(&p1),
+        "stale is hidden from the owner"
+    );
+    // the poster sees it, and why
+    let mine = list_owner_actions(&s, "a1", &s.reader).await;
+    let stale = mine.iter().find(|x| x["id"] == p1.as_str()).unwrap();
+    assert_eq!(stale["state"], "stale");
+    assert_eq!(stale["waiting_on"], format!("superseded by {p2}"));
+    assert!(list_owner_actions(&s, "a2", &s.reader2)
+        .await
+        .iter()
+        .all(|x| x["id"] != p1.as_str()));
+}
+
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn v3_posts_may_hold_100_open_items_and_v1_v2_posts_20() {
+    let (_i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    let v2 = |n: u32| {
+        json!({"schema_version": 2, "action": "rerun", "repo": "example-org/tool",
+            "machine": "any", "command": format!("gh run rerun {n}"), "why": "red",
+            "done_when": "manual", "unblocks": "green again"})
+    };
+    for n in 1..=20 {
+        let (code, v) = post_owner_action(&s, "a1", &s.reader, &v2(n)).await;
+        assert_eq!(code, 201, "{n}: {v}");
+    }
+    let (code, v) = post_owner_action(&s, "a1", &s.reader, &v2(21)).await;
+    assert_eq!(code, 429, "{v}");
+    assert!(v.as_str().unwrap().contains("20 open owner actions"), "{v}");
+    // v3 posts go on to 100 open items
+    for n in 21..=100 {
+        let (code, v) = post_owner_action(
+            &s,
+            "a1",
+            &s.reader,
+            &v3_item(&format!("gh release create v{n}"), &[]),
+        )
+        .await;
+        assert_eq!(code, 201, "{n}: {v}");
+    }
+    let (code, v) =
+        post_owner_action(&s, "a1", &s.reader, &v3_item("gh release create v101", &[])).await;
+    assert_eq!(code, 429, "{v}");
+    assert!(
+        v.as_str().unwrap().contains("100 open owner actions"),
+        "{v}"
+    );
+    assert_eq!(list_owner_actions(&s, "a1", &s.reader).await.len(), 100);
+}

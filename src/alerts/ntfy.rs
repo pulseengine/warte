@@ -113,6 +113,49 @@ pub fn message(cfg: &NotifyConfig, n: &serde_json::Value) -> serde_json::Value {
     m
 }
 
+/// The access token, when one is configured; Err when its file is
+/// unreadable or not mode 600 (then nothing is sent).
+fn token(cfg: &NotifyConfig) -> Result<Option<String>, ()> {
+    match cfg.token_file.as_deref().map(crate::reviews::read_token) {
+        None => Ok(None),
+        Some(Ok(t)) => Ok(Some(t)),
+        Some(Err(_)) => {
+            tracing::warn!("ntfy token file unreadable or not mode 600; no push sent");
+            Err(())
+        }
+    }
+}
+
+async fn publish(
+    http: &reqwest::Client,
+    cfg: &NotifyConfig,
+    token: Option<&str>,
+    m: &serde_json::Value,
+) -> bool {
+    let mut req = http
+        .post(&cfg.ntfy_url)
+        .timeout(std::time::Duration::from_secs(10))
+        .json(m);
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => true,
+        Ok(r) => {
+            tracing::warn!(status = r.status().as_u16(), "ntfy push refused");
+            false
+        }
+        Err(e) => {
+            tracing::warn!(
+                timeout = e.is_timeout(),
+                connect = e.is_connect(),
+                "ntfy push failed"
+            );
+            false
+        }
+    }
+}
+
 /// Publish the notices to the topic; returns how many were accepted. A
 /// failure is logged with the status only, never a body or the token.
 pub async fn deliver(
@@ -120,32 +163,41 @@ pub async fn deliver(
     cfg: &NotifyConfig,
     notices: &[serde_json::Value],
 ) -> usize {
-    let token = match cfg.token_file.as_deref().map(crate::reviews::read_token) {
-        None => None,
-        Some(Ok(t)) => Some(t),
-        Some(Err(_)) => {
-            tracing::warn!("ntfy token file unreadable or not mode 600; no push sent");
-            return 0;
-        }
+    let Ok(token) = token(cfg) else {
+        return 0;
     };
     let mut ok = 0;
     for n in notices {
-        let mut req = http
-            .post(&cfg.ntfy_url)
-            .timeout(std::time::Duration::from_secs(10))
-            .json(&message(cfg, n));
-        if let Some(t) = &token {
-            req = req.bearer_auth(t);
-        }
-        match req.send().await {
-            Ok(r) if r.status().is_success() => ok += 1,
-            Ok(r) => tracing::warn!(status = r.status().as_u16(), "ntfy push refused"),
-            Err(e) => tracing::warn!(
-                timeout = e.is_timeout(),
-                connect = e.is_connect(),
-                "ntfy push failed"
-            ),
+        if publish(http, cfg, token.as_deref(), &message(cfg, n)).await {
+            ok += 1;
         }
     }
     ok
+}
+
+/// The ntfy JSON message for a plain text (REQ-OWNERACT-008).
+pub fn text_message(cfg: &NotifyConfig, title: &str, text: &str) -> serde_json::Value {
+    let mut m = serde_json::json!({
+        "topic": cfg.topic,
+        "title": title,
+        "message": text,
+        "priority": 3,
+    });
+    if let Some(c) = &cfg.click {
+        m["click"] = serde_json::json!(c);
+    }
+    m
+}
+
+/// Publish one plain text to the topic; true when it was accepted.
+pub async fn send_text(
+    http: &reqwest::Client,
+    cfg: &NotifyConfig,
+    title: &str,
+    text: &str,
+) -> bool {
+    let Ok(token) = token(cfg) else {
+        return false;
+    };
+    publish(http, cfg, token.as_deref(), &text_message(cfg, title, text)).await
 }

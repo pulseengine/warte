@@ -79,3 +79,50 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-05T09:00:00Z
+
+  - id: REQ-DECIDE-003
+    type: requirement
+    title: A decision card is compact, says how old it is, shows the answer where it was clicked, and keeps what was answered or closed in view
+    status: verified
+    release: v1.6.77
+    description: "Owner feedback 2026-12-10. My actions and the Decisions page SHALL render decisions with one function. Above the cards a count line SHALL say how many wait and how long ago the oldest was asked. Each card SHALL show, outside a Details fold, the title, the agent and repository, an age badge (asked, or updated for a later revision), the question and the options as buttons with the recommended one primary; the context, rank reason, why the recommendation, the case against or the red 'no case against given' mark, each option's description, pros and cons, the note field and the note rule SHALL be inside the fold. A decision whose newest revision is older than 7 days SHALL carry an amber 'check it still applies' badge and SHALL never be hidden for its age; the asking agent's last heartbeat SHALL show when warte has one. A click SHALL disable the buttons and mark the clicked one sending; success SHALL fold the card to its title with the answer in green and move it into the Answered fold after about 2 s without a reload; an error SHALL show warte's message under the buttons and enable them again. Both views SHALL list, folded, the decisions answered in the last 14 days and those that closed without a warte answer in that time: withdrawn or superseded by the agent, answered outside warte, or an unanswered revision replaced by a newer one. All notice text SHALL be escaped."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-DECIDE-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: TEST-DECIDE-003
+    type: verification
+    title: The compact card, the outdated badge, the done-and-gone folds, the in-place answer and escaping
+    status: verified
+    release: v1.6.77
+    description: "tests/decisions.rs, on both page and view: the_card_shows_title_question_options_and_age_and_folds_the_rest (title, chips, age badge, question, buttons and the count line before Details; context, rank, why, Against, pros, cons, note and the note rule inside; a revision says updated, the heartbeat shows, the count line counts from revision 1); a_decision_older_than_seven_days_says_check_it_still_applies (badge at 8 days, not at 6, the card still listed); my_actions_lists_what_was_answered_and_what_closed_without_an_answer (answered fold with answer, note and time; withdrawn, superseded and replaced listed newest first, older than 14 days left out; the fold renders empty); an_answer_shows_in_place_and_moves_to_the_answered_fold (sending, disable, the green answered line, the error line under the buttons, the 2 s move, CSRF header, no innerHTML); a_script_in_title_question_or_option_label_is_escaped."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z
+
+  - id: DD-DECIDE-002
+    type: design-decision
+    title: One render function for both Decisions views; done-and-gone read from the notice rows; last seen from heartbeats only
+    status: verified
+    release: v1.6.77
+    description: "decisions::view and decisions::page both call one render over a Board (open, answered, closed, last seen), so My actions and the Decisions page cannot drift. Closed-without-an-answer is derived from the stored notice revisions (the newest revision's status, and the newest earlier revision when no answer row matches it); nothing new is stored. The agent's last seen is its agents-row heartbeat only, because warte itself writes rows on an agent's row (answers, alerts, lanes). The answer script sets text with textContent only."
+    fields:
+      rationale: "The owner could not see what a click did, what was done, or how old a decision was; the fix must hold in both places the decisions show."
+    links:
+      - type: satisfies
+        target: REQ-DECIDE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-10T12:00:00Z

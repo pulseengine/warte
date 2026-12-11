@@ -789,6 +789,7 @@ async fn machines_publish_no_paths_pids_or_dirs_and_no_cross_origin_reads() {
             shadowing: Some(warte::probe::inventory::Shadowing {
                 at: 1,
                 shims_on_path: true,
+                pinned: None,
                 tools: vec![warte::probe::inventory::Shadowed {
                     tool: "rivet".into(),
                     path: "/Users/secret/.cargo/bin/rivet".into(),

@@ -3,7 +3,8 @@
 //! run there with `warte agent rerun --repo R --run N`; warte checks, re-runs
 //! the failed and cancelled jobs with a token it never hands out, and stores a
 //! `rerun.v1` row on the agent that the owner sees in My actions. Agents may
-//! re-run one run at most [`crate::ghtoken::MAX_RERUNS_PER_RUN`] times.
+//! re-run one run at most [`crate::ghtoken::MAX_RERUNS_PER_RUN`] times, each
+//! with a one-line reason (REQ-GHTOKEN-011).
 
 use crate::cli::AgentConn;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,27 @@ pub const KIND: &str = "rerun.v1";
 pub struct Request {
     pub repo: String,
     pub run: u64,
+    /// One line, why the run should go again (REQ-GHTOKEN-011).
+    pub reason: String,
+}
+
+/// The longest reason warte takes.
+pub const MAX_REASON: usize = 200;
+
+/// A reason is one line of 1 to [`MAX_REASON`] characters with no control
+/// characters; the refusal says what is wrong.
+pub fn valid_reason(reason: &str) -> Result<(), &'static str> {
+    let r = reason.trim();
+    if r.is_empty() {
+        return Err("a re-run needs a reason: one line, why the run should go again");
+    }
+    if r.chars().any(char::is_control) {
+        return Err("the reason is one line, without control characters");
+    }
+    if r.chars().count() > MAX_REASON {
+        return Err("the reason is at most 200 characters");
+    }
+    Ok(())
 }
 
 /// One re-run warte made, stored on the asking agent.
@@ -31,6 +53,13 @@ pub struct Row {
     pub conclusion: String,
     /// The event that started the run.
     pub event: String,
+    /// Why the agent asked (REQ-GHTOKEN-011); empty in rows before v1.6.77.
+    #[serde(default)]
+    pub reason: String,
+    /// The failed, cancelled or timed-out jobs restarted; empty in rows
+    /// before v1.6.77.
+    #[serde(default)]
+    pub jobs: Vec<String>,
 }
 
 /// The re-runs agents made of `run` in `repo`, whichever agent asked.
@@ -57,12 +86,16 @@ pub async fn load(state: &crate::server::AppState) -> Vec<(String, Value)> {
 
 /// `warte agent rerun`: exit 0 when warte re-ran the run, 1 when it refused
 /// (the reason on stderr), 2 when warte cannot be reached.
-pub async fn client(conn: AgentConn, repo: String, run: u64) -> i32 {
+pub async fn client(conn: AgentConn, repo: String, run: u64, reason: String) -> i32 {
     if !crate::ghtoken::valid_repo(&repo) {
         eprintln!("warte agent rerun: --repo is owner/name");
         return 1;
     }
-    let body = serde_json::to_value(Request { repo, run }).unwrap_or(Value::Null);
+    if let Err(why) = valid_reason(&reason) {
+        eprintln!("warte agent rerun: {why}");
+        return 1;
+    }
+    let body = serde_json::to_value(Request { repo, run, reason }).unwrap_or(Value::Null);
     match crate::routing::client::post(conn, "rerun", body).await {
         Ok(v) => {
             println!(
@@ -106,8 +139,18 @@ pub fn view(
         .iter()
         .map(|(a, r)| {
             let agent = agent_names.get(a).map(String::as_str).unwrap_or(a);
+            let jobs = if r.jobs.is_empty() {
+                String::new()
+            } else {
+                format!("; jobs: {}", esc(&r.jobs.join(", ")))
+            };
+            let reason = if r.reason.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<br><span class="dim">why: {}</span>"#, esc(&r.reason))
+            };
             format!(
-                r#"<li>{} · {} re-ran <a href="https://github.com/{}/actions/runs/{}" rel="noopener noreferrer" target="_blank">run {}</a> in {} ({} by {})</li>"#,
+                r#"<li>{} · {} re-ran <a href="https://github.com/{}/actions/runs/{}" rel="noopener noreferrer" target="_blank">run {}</a> in {} ({} by {}{jobs}){reason}</li>"#,
                 esc(&r.at),
                 esc(agent),
                 esc(&r.repo),
@@ -120,6 +163,6 @@ pub fn view(
         })
         .collect();
     format!(
-        r#"<div class="overview" id="agent-reruns"><h3>Re-runs by agents, last 7 days</h3><p class="dim">Failed or cancelled runs warte re-ran for an agent, at most twice per run.</p><ul>{items}</ul></div>"#
+        r#"<div class="overview" id="agent-reruns"><h3>Re-runs by agents, last 7 days</h3><p class="dim">Failed or cancelled runs warte re-ran for an agent, at most once per run, with the reason the agent gave and the jobs restarted.</p><ul>{items}</ul></div>"#
     )
 }

@@ -154,6 +154,9 @@ These rights belong to agents and peers rather than the operator's jobs:
 
 - `agents:register`, `agents:heartbeat`, `agents:data`: an agent registering,
   reporting that it is alive, and storing its data;
+- `owner_actions:write`: a session posting and listing its own owner actions
+  (`warte agent action post|list`, REQ-OWNERACT-009); `agents:data` is still
+  accepted on those routes, so default tokens keep working;
 - `agents:read`: with `[auth]`, list the agents and read the token's own
   agent's row and data (`GET /api/agents`, `/api/agents/{id}`,
   `/api/agents/{id}/data`); with or without `[auth]`, read the token's own

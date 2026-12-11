@@ -24,6 +24,8 @@ fn good() -> OwnerAction {
         unblocks: None,
         reversible: None,
         waits_on: vec![],
+        after: vec![],
+        expect_sha: None,
     }
 }
 
@@ -162,7 +164,7 @@ fn a_good_action_passes_and_every_intake_rule_refuses() {
     }
     refused(
         OwnerAction {
-            schema_version: 3,
+            schema_version: 4,
             ..good()
         },
         "schema_version",
@@ -523,6 +525,7 @@ fn the_resolver_reads_the_owner_actions_account_without_routing() {
         account: Some(a.into()),
         merge_repos: vec![],
         automerge_label: "automerge".into(),
+        owner: None,
     };
     // [owner_actions] alone resolves, without [routing]
     let c = warte::Config {
@@ -621,7 +624,7 @@ fn v2_adds_unblocks_reversible_and_waits_on_and_v1_keeps_working() {
     );
     refused(
         OwnerAction {
-            schema_version: 3,
+            schema_version: 4,
             ..good()
         },
         "schema_version",
@@ -808,6 +811,7 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     let html = warte::owneractions::ranked_view(
         "<h3>Decisions</h3>",
         &merged,
+        "",
         &BTreeMap::new(),
         "tok",
         true,
@@ -820,6 +824,17 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     assert!(html.contains("can be undone: no") && html.contains("can be undone: yes"));
     assert!(html.contains("Chores: P1 1, P2 2, P3 1, P4 5."), "{html}");
     assert!(!html.contains("<i>change"), "titles escaped");
+}
+
+fn decisions_view(open: &[warte::decisions::Decision]) -> String {
+    warte::decisions::view(&warte::decisions::Board {
+        open,
+        answered: &[],
+        closed: &[],
+        last_seen: &BTreeMap::new(),
+        csrf: "tok",
+        now_s: 0,
+    })
 }
 
 // rivet: verifies REQ-OWNERACT-005
@@ -846,7 +861,7 @@ fn a_decision_shows_its_case_against_or_a_red_mark() {
                        "options": [{"id": "a", "label": "A"}]}),
         urgent: false,
     };
-    let html = warte::decisions::view(std::slice::from_ref(&d), "tok");
+    let html = decisions_view(std::slice::from_ref(&d));
     assert!(html.contains("P2: needs your decision"));
     assert!(html.contains("<b>Against:</b> &lt;script&gt;"), "{html}");
     let none = warte::decisions::Decision {
@@ -855,7 +870,7 @@ fn a_decision_shows_its_case_against_or_a_red_mark() {
         urgent: true,
         ..d
     };
-    let html = warte::decisions::view(&[none], "tok");
+    let html = decisions_view(&[none]);
     assert!(html.contains("no case against given"));
     assert!(html.contains("P1: an always-open kind"));
 }
@@ -897,4 +912,1009 @@ fn merge_repos_must_be_read_by_the_review_scan() {
     assert!(bad("merge_repos = [\"no-slash\"]").contains("merge_repos"));
     assert!(bad("automerge_label = \" \"").contains("automerge_label"));
     assert!(toml::from_str::<OwnerActionsConfig>("surprise = 1").is_err());
+}
+
+// ---------- owner-action.v3 (REQ-OWNERACT-006..009) ----------
+
+fn v3(a: OwnerAction) -> OwnerAction {
+    OwnerAction {
+        schema_version: 3,
+        unblocks: Some("the release can go on".into()),
+        ..a
+    }
+}
+
+const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const SHA_D: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+// rivet: verifies REQ-OWNERACT-006
+#[test]
+fn conditions_v1_accept_each_new_kind_and_refuse_the_edges() {
+    let p = |s: &str| DoneWhen::parse_cond("after", s, false);
+    let upper = SHA_A.to_uppercase();
+    assert_eq!(
+        p(&format!("workflow-green:example-org/tool:ci.yml:{upper}")).unwrap(),
+        DoneWhen::WorkflowGreen {
+            repo: "example-org/tool".into(),
+            workflow: "ci.yml".into(),
+            at: SHA_A.into()
+        }
+    );
+    assert_eq!(
+        p("workflow-green:example-org/tool:release.yaml:feat/x").unwrap(),
+        DoneWhen::WorkflowGreen {
+            repo: "example-org/tool".into(),
+            workflow: "release.yaml".into(),
+            at: "feat/x".into()
+        }
+    );
+    assert_eq!(
+        p("tag:example-org/tool:v1.6.77").unwrap(),
+        DoneWhen::Tag {
+            repo: "example-org/tool".into(),
+            tag: "v1.6.77".into()
+        }
+    );
+    assert_eq!(
+        p("rule:example-org/tool:main:merge_queue").unwrap(),
+        DoneWhen::RuleMergeQueue {
+            repo: "example-org/tool".into(),
+            branch: "main".into()
+        }
+    );
+    // a context name may hold spaces, slashes and colons
+    assert_eq!(
+        p("rule:example-org/tool:main:context=ci / build (ubuntu): x").unwrap(),
+        DoneWhen::RuleContext {
+            repo: "example-org/tool".into(),
+            branch: "main".into(),
+            context: "ci / build (ubuntu): x".into()
+        }
+    );
+    let id = "0193a0b2-7c1d-7e2f-8a9b-0c1d2e3f4a5b";
+    assert_eq!(
+        p(&format!("item:{id}")).unwrap(),
+        DoneWhen::Item { id: id.into() }
+    );
+    // the old forms are conditions too
+    assert!(p("pr-merged:example-org/tool#12").is_ok());
+    assert!(p("run-success:example-org/tool:9").is_ok());
+    assert!(p(&format!("branch-at:example-org/tool:main:{SHA_A}")).is_ok());
+    // each round-trips
+    for s in [
+        format!("workflow-green:example-org/tool:ci.yml:{SHA_A}"),
+        "workflow-green:example-org/tool:ci.yml:main".into(),
+        "tag:example-org/tool:v1.6.77".into(),
+        "rule:example-org/tool:release/1.x:merge_queue".into(),
+        "rule:example-org/tool:main:context=build".into(),
+        format!("item:{id}"),
+    ] {
+        assert_eq!(p(&s).unwrap().to_string(), s);
+    }
+    let ctx101 = format!("rule:example-org/tool:main:context={}", "c".repeat(101));
+    let ctx100 = format!("rule:example-org/tool:main:context={}", "c".repeat(100));
+    assert!(p(&ctx100).is_ok());
+    let item81 = format!("item:{}", "a".repeat(81));
+    for bad in [
+        // manual is for done_when only
+        "manual",
+        "workflow-green:example-org/tool:ci.yml",
+        "workflow-green:example-org/tool:ci.txt:main",
+        "workflow-green:example-org/tool:.yml:main",
+        "workflow-green:example-org/tool:dir/ci.yml:main",
+        "workflow-green:example-org/tool:ci.yml:a..b",
+        "workflow-green:example-org/tool:ci.yml:main:x",
+        "workflow-green:tool:ci.yml:main",
+        "tag:example-org/tool:",
+        "tag:example-org/tool:v1..2",
+        "tag:example-org/tool:v1:2",
+        "tag:example-org/tool:-v1",
+        "tag:tool:v1",
+        "rule:example-org/tool:main:merge-queue",
+        "rule:example-org/tool:main",
+        "rule:example-org/tool:main:context=",
+        "rule:example-org/tool:main:context= x",
+        "rule:example-org/tool:main:context=a\u{7}b",
+        &ctx101,
+        "rule:example-org/tool:a#b:merge_queue",
+        "item:",
+        "item:../x",
+        &item81,
+        "tags:example-org/tool:v1",
+        "Item:abc",
+    ] {
+        let e = p(bad).unwrap_err();
+        assert!(e.starts_with("after:"), "{bad}: {e}");
+    }
+    // done_when takes manual and the new kinds in v3 only
+    assert_eq!(
+        DoneWhen::parse_cond("done_when", "manual", true).unwrap(),
+        DoneWhen::Manual
+    );
+    assert!(DoneWhen::parse("tag:example-org/tool:v1").is_err());
+}
+
+// rivet: verifies REQ-OWNERACT-006
+#[test]
+fn v3_adds_after_expect_sha_label_and_tag_go_and_v1_v2_stay_as_they_were() {
+    let ok = v3(OwnerAction {
+        after: (0..10)
+            .map(|n| format!("tag:example-org/tool:v{n}"))
+            .collect(),
+        ..good()
+    });
+    assert!(ok.check(None).is_ok());
+    assert_eq!(ok.after_conds().unwrap().len(), 10);
+    refused(
+        OwnerAction {
+            after: (0..11)
+                .map(|n| format!("tag:example-org/tool:v{n}"))
+                .collect(),
+            ..ok.clone()
+        },
+        "after",
+    );
+    refused(
+        OwnerAction {
+            after: vec!["manual".into()],
+            ..ok.clone()
+        },
+        "after",
+    );
+    // v3 needs unblocks like v2
+    refused(
+        OwnerAction {
+            unblocks: None,
+            ..ok.clone()
+        },
+        "unblocks",
+    );
+    // the new done_when kinds in v3
+    assert!(v3(OwnerAction {
+        done_when: "rule:example-org/tool:main:merge_queue".into(),
+        ..good()
+    })
+    .check(None)
+    .is_ok());
+    // planted: v3 fields on v1 and v2
+    for a in [
+        OwnerAction {
+            after: vec!["tag:example-org/tool:v1".into()],
+            ..good()
+        },
+        OwnerAction {
+            action: Action::Label,
+            ..v2(good(), "u")
+        },
+        OwnerAction {
+            action: Action::TagGo,
+            ..good()
+        },
+        OwnerAction {
+            done_when: "tag:example-org/tool:v1".into(),
+            ..v2(good(), "u")
+        },
+    ] {
+        assert!(a.check(None).is_err(), "{a:?}");
+    }
+    // expect_sha: push only, 40 hex, with branch-at on the item's repo
+    let push = v3(OwnerAction {
+        action: Action::Push,
+        command: "git push origin HEAD:main".into(),
+        done_when: format!("branch-at:example-org/tool:main:{SHA_B}"),
+        expect_sha: Some(SHA_A.into()),
+        ..good()
+    });
+    assert!(push.check(None).is_ok());
+    assert_eq!(
+        push.push_branch(),
+        Some(("example-org/tool".into(), "main".into(), SHA_A.into()))
+    );
+    refused(
+        OwnerAction {
+            action: Action::Merge,
+            ..push.clone()
+        },
+        "expect_sha",
+    );
+    refused(
+        OwnerAction {
+            expect_sha: Some(SHA_A[..39].into()),
+            ..push.clone()
+        },
+        "expect_sha",
+    );
+    refused(
+        OwnerAction {
+            done_when: "manual".into(),
+            ..push.clone()
+        },
+        "expect_sha",
+    );
+    refused(
+        OwnerAction {
+            done_when: format!("branch-at:example-org/other:main:{SHA_B}"),
+            ..push.clone()
+        },
+        "expect_sha",
+    );
+    refused(
+        OwnerAction {
+            expect_sha: Some(SHA_A.into()),
+            ..v2(good(), "u")
+        },
+        "schema_version",
+    );
+    // label and tag-go: the wire names, and their undo defaults
+    let mut v = serde_json::to_value(v3(good())).unwrap();
+    v["action"] = json!("tag-go");
+    let tg: OwnerAction = serde_json::from_value(v).unwrap();
+    assert_eq!(tg.action, Action::TagGo);
+    assert!(tg.check(None).is_ok() && !tg.is_reversible());
+    assert!(OwnerAction {
+        action: Action::Label,
+        ..v3(good())
+    }
+    .is_reversible());
+    assert_eq!(Action::parse("tag-go"), Some(Action::TagGo));
+    // planted: an unknown field in v3, and version 4
+    let mut v = serde_json::to_value(&ok).unwrap();
+    v["run_after"] = json!(true);
+    assert!(serde_json::from_value::<OwnerAction>(v).is_err());
+    refused(
+        OwnerAction {
+            schema_version: 4,
+            ..ok
+        },
+        "schema_version",
+    );
+    // v1 and v2 serialize as before: no v3 keys
+    let keys = |a: &OwnerAction| -> Vec<String> {
+        let mut k: Vec<String> = serde_json::to_value(a)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        k.sort();
+        k
+    };
+    assert_eq!(
+        keys(&good()),
+        [
+            "action",
+            "command",
+            "done_when",
+            "machine",
+            "repo",
+            "schema_version",
+            "url",
+            "why"
+        ]
+    );
+    assert!(!keys(&v2(good(), "u"))
+        .iter()
+        .any(|k| k == "after" || k == "expect_sha"));
+    // the client keeps v1 and v2 posts at their version
+    use warte::owneractions::client::version;
+    assert_eq!(version(Action::Merge, false, false), 1);
+    assert_eq!(version(Action::Merge, true, false), 2);
+    assert_eq!(version(Action::Merge, true, true), 3);
+    assert_eq!(version(Action::Label, false, false), 3);
+}
+
+// rivet: verifies REQ-OWNERACT-006
+#[test]
+fn github_answers_decide_the_new_conditions() {
+    use resolve::Check;
+    let c = |s: &str| Check::Cond(DoneWhen::parse_cond("after", s, false).unwrap());
+    let wf = c("workflow-green:example-org/tool:ci.yml:feat/a&b");
+    let (perm, path) = wf.request().unwrap();
+    assert_eq!(perm, resolve::Perm::ActionsPulls);
+    assert_eq!(
+        path,
+        "/repos/example-org/tool/actions/workflows/ci.yml/runs?branch=feat%2Fa%26b&per_page=1"
+    );
+    let wf_sha = c(&format!("workflow-green:example-org/tool:ci.yml:{SHA_A}"));
+    assert!(wf_sha
+        .request()
+        .unwrap()
+        .1
+        .contains(&format!("head_sha={SHA_A}")));
+    let run = |s: &str, c: &str| json!({"workflow_runs": [{"status": s, "conclusion": c}, {"status": "completed", "conclusion": "success"}]});
+    assert_eq!(wf.answer(200, &run("completed", "success")), Some(true));
+    // the latest run counts, not an older green one
+    assert_eq!(wf.answer(200, &run("completed", "failure")), Some(false));
+    assert_eq!(wf.answer(200, &run("in_progress", "")), Some(false));
+    assert_eq!(wf.answer(200, &json!({"workflow_runs": []})), Some(false));
+    assert_eq!(wf.answer(500, &run("completed", "success")), None);
+    let tag = c("tag:example-org/tool:v1.6.77");
+    assert_eq!(
+        tag.request().unwrap(),
+        (
+            resolve::Perm::Contents,
+            "/repos/example-org/tool/git/ref/tags/v1.6.77".to_string()
+        )
+    );
+    assert_eq!(
+        tag.answer(200, &json!({"ref": "refs/tags/v1.6.77"})),
+        Some(true)
+    );
+    // a missing tag is an answer; a refusal is not
+    assert_eq!(tag.answer(404, &json!({})), Some(false));
+    assert_eq!(tag.answer(403, &json!({})), None);
+    let rules = json!([
+        {"type": "merge_queue", "parameters": {}},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "build"}]}}
+    ]);
+    let mq = c("rule:example-org/tool:main:merge_queue");
+    assert_eq!(
+        mq.request().unwrap(),
+        (
+            resolve::Perm::Metadata,
+            "/repos/example-org/tool/rules/branches/main?per_page=100".to_string()
+        )
+    );
+    assert_eq!(mq.answer(200, &rules), Some(true));
+    assert_eq!(mq.answer(200, &json!([])), Some(false));
+    assert_eq!(mq.answer(404, &json!({})), None);
+    let ctx = c("rule:example-org/tool:main:context=build");
+    assert_eq!(ctx.answer(200, &rules), Some(true));
+    assert_eq!(
+        c("rule:example-org/tool:main:context=lint").answer(200, &rules),
+        Some(false)
+    );
+    let contains = Check::Contains {
+        repo: "example-org/tool".into(),
+        branch: "main".into(),
+        sha: SHA_A.into(),
+    };
+    assert_eq!(
+        contains.request().unwrap().1,
+        format!("/repos/example-org/tool/compare/{SHA_A}...main")
+    );
+    for (s, want) in [
+        ("identical", Some(true)),
+        ("ahead", Some(true)),
+        ("behind", Some(false)),
+        ("diverged", Some(false)),
+        ("other", None),
+    ] {
+        assert_eq!(contains.answer(200, &json!({"status": s})), want, "{s}");
+    }
+    assert_eq!(contains.answer(404, &json!({})), None);
+    // item conditions read nothing on GitHub
+    assert!(c("item:abc").request().is_none());
+}
+
+/// A GitHub that answers from a table and counts the reads.
+#[derive(Default)]
+struct FakeGh {
+    answers: BTreeMap<String, (u16, Value)>,
+    calls: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl resolve::GithubRead for FakeGh {
+    async fn get(&mut self, _perm: resolve::Perm, path: &str) -> Option<(u16, Value)> {
+        self.calls.push(path.to_string());
+        self.answers.get(path).cloned()
+    }
+}
+
+async fn pass_with(
+    gh: &mut FakeGh,
+    budget: &resolve::Budget,
+    cached: BTreeMap<String, Option<bool>>,
+    open: &[warte::owneractions::Item],
+    resolved: &[warte::owneractions::Item],
+) -> (resolve::Outcome, Vec<(String, Option<bool>)>) {
+    let mut p = resolve::Pass::new(gh, "example-org", NOW, budget.clone(), cached);
+    let out = resolve::evaluate(&mut p, open, resolved, |_| true).await;
+    (out, p.checked)
+}
+
+fn state(out: &resolve::Outcome, id: &str) -> (String, Option<String>) {
+    out.states[id].clone()
+}
+
+const WF_PATH: &str =
+    "/repos/example-org/tool/actions/workflows/ci.yml/runs?branch=main&per_page=1";
+
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn an_item_is_blocked_until_its_after_conditions_hold_then_ready() {
+    let wf = "workflow-green:example-org/tool:ci.yml:main";
+    let a = v3(OwnerAction {
+        done_when: "manual".into(),
+        after: vec![wf.into(), "item:i0".into()],
+        ..good()
+    });
+    let rows = vec![(
+        "row-a1".to_string(),
+        stored("i1", "2026-12-03T09:00:00Z", &a),
+    )];
+    let f = fold(&rows, &[], None, NOW);
+    // before any pass: blocked on its first condition
+    assert_eq!(f.open[0].state, "blocked");
+    assert_eq!(f.open[0].waiting_on.as_deref(), Some(wf));
+    let budget = resolve::Budget::new(120);
+    let mut gh = FakeGh::default();
+    gh.answers.insert(
+        WF_PATH.into(),
+        (
+            200,
+            json!({"workflow_runs": [{"status": "in_progress", "conclusion": null}]}),
+        ),
+    );
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &[]).await;
+    assert_eq!(state(&out, "i1"), ("blocked".into(), Some(wf.into())));
+    // the workflow turns green: now it waits on the other item
+    gh.answers.insert(
+        WF_PATH.into(),
+        (
+            200,
+            json!({"workflow_runs": [{"status": "completed", "conclusion": "success"}]}),
+        ),
+    );
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &[]).await;
+    assert_eq!(
+        state(&out, "i1"),
+        ("blocked".into(), Some("item:i0".into()))
+    );
+    // that item is resolved: ready
+    let i0 = fold(
+        &[(
+            "row-a1".to_string(),
+            stored("i0", "2026-12-03T08:00:00Z", &good()),
+        )],
+        &[("row-a1".to_string(), done("i0", "owner"))],
+        None,
+        NOW,
+    )
+    .resolved;
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &i0).await;
+    assert_eq!(state(&out, "i1"), ("ready".into(), None));
+    // unknown (GitHub does not answer) is blocked, never ready
+    gh.answers.clear();
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &i0).await;
+    assert_eq!(state(&out, "i1").0, "blocked");
+    // a repository outside the account is not read, and stays blocked
+    let other = v3(OwnerAction {
+        done_when: "manual".into(),
+        after: vec!["tag:other-org/tool:v1".into()],
+        ..good()
+    });
+    let rows = vec![(
+        "row-a1".to_string(),
+        stored("i2", "2026-12-03T09:00:00Z", &other),
+    )];
+    let f = fold(&rows, &[], None, NOW);
+    let mut gh = FakeGh::default();
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &[]).await;
+    assert!(gh.calls.is_empty());
+    assert_eq!(state(&out, "i2").0, "blocked");
+    // a v1 item has no conditions: ready
+    let rows = vec![(
+        "row-a1".to_string(),
+        stored("i3", "2026-12-03T09:00:00Z", &good()),
+    )];
+    let f = fold(&rows, &[], None, NOW);
+    assert_eq!(f.open[0].state, "ready");
+}
+
+fn push(expect: &str, new: &str, cmd: &str) -> OwnerAction {
+    v3(OwnerAction {
+        action: Action::Push,
+        command: format!("git push origin {cmd}:main"),
+        url: None,
+        done_when: format!("branch-at:example-org/tool:main:{new}"),
+        expect_sha: Some(expect.into()),
+        ..good()
+    })
+}
+
+fn compare_path(sha: &str) -> String {
+    format!("/repos/example-org/tool/compare/{sha}...main")
+}
+
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn a_newer_push_for_the_same_branch_from_any_agent_makes_the_older_stale() {
+    let rows = vec![
+        (
+            "row-a1".to_string(),
+            stored("p1", "2026-12-03T09:00:00Z", &push(SHA_A, SHA_B, "one")),
+        ),
+        // another agent, later, another expect_sha
+        (
+            "row-a2".to_string(),
+            stored("p2", "2026-12-03T10:00:00Z", &push(SHA_C, SHA_D, "two")),
+        ),
+        // the same expect_sha later does not supersede p2
+        (
+            "row-a2".to_string(),
+            stored("p3", "2026-12-03T11:00:00Z", &push(SHA_C, SHA_B, "three")),
+        ),
+    ];
+    let f = fold(&rows, &[], None, NOW);
+    let mut gh = FakeGh::default();
+    gh.answers
+        .insert(compare_path(SHA_C), (200, json!({"status": "identical"})));
+    let budget = resolve::Budget::new(120);
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &[]).await;
+    assert_eq!(
+        state(&out, "p1"),
+        ("stale".into(), Some("superseded by p2".into()))
+    );
+    assert_eq!(state(&out, "p2"), ("ready".into(), None));
+    assert_eq!(state(&out, "p3"), ("ready".into(), None));
+    // the branch check is read once for p2 and p3 together
+    assert_eq!(
+        gh.calls
+            .iter()
+            .filter(|c| **c == compare_path(SHA_C))
+            .count(),
+        1
+    );
+    // a newer push already done still supersedes an older open one
+    let rows = vec![
+        (
+            "row-a1".to_string(),
+            stored("q1", "2026-12-03T09:00:00Z", &push(SHA_A, SHA_B, "one")),
+        ),
+        (
+            "row-a2".to_string(),
+            stored("q2", "2026-12-03T10:00:00Z", &push(SHA_C, SHA_D, "two")),
+        ),
+    ];
+    let f = fold(
+        &rows,
+        &[("row-a2".to_string(), done("q2", "warte"))],
+        None,
+        NOW,
+    );
+    let mut gh = FakeGh::default();
+    let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &f.resolved).await;
+    assert_eq!(
+        state(&out, "q1"),
+        ("stale".into(), Some("superseded by q2".into()))
+    );
+}
+
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn a_push_whose_branch_moved_elsewhere_is_stale() {
+    let rows = vec![(
+        "row-a1".to_string(),
+        stored("p1", "2026-12-03T09:00:00Z", &push(SHA_A, SHA_B, "one")),
+    )];
+    let f = fold(&rows, &[], None, NOW);
+    let budget = resolve::Budget::new(120);
+    for (status, answer, want) in [
+        (200, "identical", "ready"),
+        (200, "ahead", "ready"),
+        (200, "diverged", "stale"),
+        (200, "behind", "stale"),
+        // unknown is not stale
+        (404, "", "ready"),
+    ] {
+        let mut gh = FakeGh::default();
+        gh.answers
+            .insert(compare_path(SHA_A), (status, json!({"status": answer})));
+        let (out, _) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &[]).await;
+        assert_eq!(state(&out, "p1").0, want, "{status} {answer}");
+        if want == "stale" {
+            assert!(state(&out, "p1")
+                .1
+                .unwrap()
+                .contains("no longer at or after"));
+        }
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn each_condition_is_read_once_per_pass_and_at_most_120_an_hour() {
+    // three items share one condition: one read
+    let shared = |cmd: &str| {
+        v3(OwnerAction {
+            command: cmd.into(),
+            done_when: "manual".into(),
+            after: vec!["workflow-green:example-org/tool:ci.yml:main".into()],
+            ..good()
+        })
+    };
+    let rows: Vec<(String, Value)> = ["x", "y", "z"]
+        .iter()
+        .enumerate()
+        .map(|(n, c)| {
+            (
+                "row-a1".to_string(),
+                stored(&format!("s{n}"), "2026-12-03T09:00:00Z", &shared(c)),
+            )
+        })
+        .collect();
+    let f = fold(&rows, &[], None, NOW);
+    let mut gh = FakeGh::default();
+    gh.answers.insert(
+        WF_PATH.into(),
+        (
+            200,
+            json!({"workflow_runs": [{"status": "completed", "conclusion": "success"}]}),
+        ),
+    );
+    let budget = resolve::Budget::new(resolve::CHECKS_PER_HOUR);
+    let (out, checked) = pass_with(&mut gh, &budget, BTreeMap::new(), &f.open, &[]).await;
+    assert_eq!(gh.calls, [WF_PATH]);
+    assert_eq!(checked.len(), 1);
+    assert!(out.states.values().all(|(s, _)| s == "ready"));
+    assert_eq!(resolve::CHECKS_PER_HOUR, 120);
+
+    // the hourly cap: 2 reads allowed, 3 distinct conditions
+    let tagged = |n: u32| {
+        v3(OwnerAction {
+            command: format!("gh release create v{n}"),
+            done_when: "manual".into(),
+            after: vec![format!("tag:example-org/tool:v{n}")],
+            ..good()
+        })
+    };
+    let rows: Vec<(String, Value)> = (1..=3)
+        .map(|n| {
+            (
+                "row-a1".to_string(),
+                stored(&format!("t{n}"), "2026-12-03T09:00:00Z", &tagged(n)),
+            )
+        })
+        .collect();
+    let f = fold(&rows, &[], None, NOW);
+    let mut gh = FakeGh::default();
+    for n in 1..=3 {
+        gh.answers.insert(
+            format!("/repos/example-org/tool/git/ref/tags/v{n}"),
+            (200, json!({"ref": format!("refs/tags/v{n}")})),
+        );
+    }
+    let budget = resolve::Budget::new(2);
+    // past the cap with a stored answer: it stands
+    let cached = BTreeMap::from([("tag:example-org/tool:v3".to_string(), Some(true))]);
+    let (out, _) = pass_with(&mut gh, &budget, cached, &f.open, &[]).await;
+    assert_eq!(gh.calls.len(), 2);
+    assert!(out.states.values().all(|(s, _)| s == "ready"));
+    // the hour is spent: no read, no stored answer for v3 is unknown
+    let cached = BTreeMap::from([
+        ("tag:example-org/tool:v1".to_string(), Some(true)),
+        ("tag:example-org/tool:v2".to_string(), None),
+    ]);
+    let (out, checked) = pass_with(&mut gh, &budget, cached, &f.open, &[]).await;
+    assert_eq!(gh.calls.len(), 2, "no read past the cap");
+    assert!(checked.is_empty());
+    assert_eq!(state(&out, "t1").0, "ready");
+    assert_eq!(state(&out, "t2").0, "blocked");
+    assert_eq!(state(&out, "t3").0, "blocked");
+    assert_eq!(budget.used(NOW), 2);
+    // an hour later reads are allowed again
+    assert!(budget.take(NOW + 3601));
+    // an item not read this time keeps the stored answer and reads nothing
+    let mut gh = FakeGh::default();
+    let mut p = resolve::Pass::new(
+        &mut gh,
+        "example-org",
+        NOW,
+        resolve::Budget::new(120),
+        BTreeMap::from([("tag:example-org/tool:v1".to_string(), Some(true))]),
+    );
+    let out = resolve::evaluate(&mut p, &f.open, &[], |_| false).await;
+    assert_eq!(p.reads, 0);
+    assert_eq!(state(&out, "t1").0, "ready");
+    assert_eq!(state(&out, "t2").0, "blocked");
+}
+
+// rivet: verifies REQ-OWNERACT-007
+#[test]
+fn my_actions_shows_ready_items_folds_the_blocked_and_hides_the_stale() {
+    let ready = OwnerAction {
+        command: "gh pr merge 12 --squash".into(),
+        ..good()
+    };
+    let blocked = v3(OwnerAction {
+        command: "gh release create v9 BLOCKED-CMD".into(),
+        why: "<i>tag</i> the release".into(),
+        done_when: "manual".into(),
+        after: vec!["tag:example-org/tool:v9".into()],
+        ..good()
+    });
+    let stale = push(SHA_A, SHA_B, "STALE-CMD");
+    let rows = vec![
+        (
+            "row-a1".to_string(),
+            stored("r1", "2026-12-03T09:00:00Z", &ready),
+        ),
+        (
+            "row-a1".to_string(),
+            stored("b1", "2026-12-03T09:10:00Z", &blocked),
+        ),
+        (
+            "row-a2".to_string(),
+            stored("s1", "2026-12-03T09:20:00Z", &stale),
+        ),
+    ];
+    let mut f = fold(&rows, &[], None, NOW);
+    let states = BTreeMap::from([
+        (
+            "b1".to_string(),
+            (
+                "blocked".to_string(),
+                Some("tag:example-org/tool:v9".to_string()),
+            ),
+        ),
+        (
+            "s1".to_string(),
+            ("stale".to_string(), Some("superseded by s2".to_string())),
+        ),
+    ]);
+    warte::owneractions::apply_states(&mut f, &states);
+    let names = BTreeMap::from([
+        ("row-a1".to_string(), "a1".to_string()),
+        ("row-a2".to_string(), "a2".to_string()),
+    ]);
+    let html = warte::owneractions::view(&f, &names, "tok");
+    assert!(html.contains("gh pr merge 12 --squash"), "{html}");
+    assert!(html.contains("<summary>1 blocked</summary>"), "{html}");
+    assert!(
+        html.contains(r#"<span class="age">posted "#),
+        "an age, not a raw timestamp: {html}"
+    );
+    assert!(
+        html.contains("sending…") && html.contains("✓ Done"),
+        "the Done click shows what happens"
+    );
+    assert!(html.contains("waits on <code>tag:example-org/tool:v9</code>"));
+    assert!(html.contains("&lt;i&gt;tag&lt;/i&gt;"), "escaped");
+    // no command and no button for a blocked item, nothing of a stale one
+    assert!(!html.contains("BLOCKED-CMD"), "{html}");
+    assert!(!html.contains("STALE-CMD") && !html.contains("superseded"));
+    assert_eq!(html.matches("data-done>Done").count(), 1);
+    assert!(html.contains("P2 1"), "only the ready item is counted");
+    // the poster still has the stale item, with its state
+    let s = f.open.iter().find(|i| i.id == "s1").unwrap();
+    let v = serde_json::to_value(s).unwrap();
+    assert_eq!(v["state"], "stale");
+    assert_eq!(v["waiting_on"], "superseded by s2");
+    // a push prepared against another head is not a duplicate
+    let other_head = push(SHA_C, SHA_B, "STALE-CMD");
+    let dw = DoneWhen::parse(&other_head.done_when).unwrap();
+    assert_ne!(stale.dedup_key(&dw), other_head.dedup_key(&dw));
+    // a stale item is no longer the one a new action merges into
+    let dw = DoneWhen::parse(&stale.done_when).unwrap();
+    assert!(duplicate_of(&f.open, &stale, &dw).is_none());
+    // the list text says it
+    let text = warte::owneractions::client::text(&[v]);
+    assert!(text.contains("[open, stale: superseded by s2]"), "{text}");
+    // nothing blocked: no fold
+    let f = fold(&rows[..1], &[], None, NOW);
+    assert!(!warte::owneractions::view(&f, &names, "tok").contains("blocked"));
+}
+
+// rivet: verifies REQ-OWNERACT-007
+#[test]
+fn v3_may_hold_100_open_items_and_v1_v2_twenty() {
+    use warte::owneractions::open_cap;
+    assert_eq!(open_cap(1), 20);
+    assert_eq!(open_cap(2), 20);
+    assert_eq!(open_cap(3), 100);
+}
+
+fn tzif(times: &[i64], idx: &[u8], types: &[(i32, u8)], footer: &str) -> Vec<u8> {
+    let block = |wide: bool| {
+        let mut b = b"TZif2".to_vec();
+        b.extend([0u8; 15]);
+        for n in [0, 0, 0, times.len(), types.len(), 4] {
+            b.extend((n as u32).to_be_bytes());
+        }
+        for t in times {
+            if wide {
+                b.extend(t.to_be_bytes());
+            } else {
+                b.extend((*t as i32).to_be_bytes());
+            }
+        }
+        b.extend(idx);
+        for (off, dst) in types {
+            b.extend(off.to_be_bytes());
+            b.extend([*dst, 0]);
+        }
+        b.extend(b"CET\0");
+        b
+    };
+    let mut b = block(false);
+    b.extend(block(true));
+    b.extend(format!("\n{footer}\n").bytes());
+    b
+}
+
+// rivet: verifies REQ-OWNERACT-008
+#[test]
+fn decision_windows_follow_the_schedule_its_days_its_zone_and_off_periods() {
+    use warte::attention::window::{posix_offset, tzif_offset, window_start_with};
+    let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+    let doc = json!({
+        "windows": [{"from": "09:00", "to": "11:00"}, {"from": "22:00", "to": "02:00", "days": ["fri"]}],
+        "off": [{"from": "2026-12-24T00:00:00Z", "to": "2026-12-27T00:00:00Z"}]
+    });
+    let utc = |_| Some(0);
+    // 2026-12-03 is a Thursday
+    assert_eq!(
+        window_start_with(&doc, t("2026-12-03T09:30:00Z"), utc),
+        Some(t("2026-12-03T09:00:00Z"))
+    );
+    assert_eq!(
+        window_start_with(&doc, t("2026-12-03T11:00:00Z"), utc),
+        None
+    );
+    // across midnight, on the day it starts only
+    assert_eq!(
+        window_start_with(&doc, t("2026-12-05T01:00:00Z"), utc),
+        Some(t("2026-12-04T22:00:00Z"))
+    );
+    assert_eq!(
+        window_start_with(&doc, t("2026-12-03T23:00:00Z"), utc),
+        None
+    );
+    // a zone one hour east of UTC: 09:30 there is 08:30 UTC
+    assert_eq!(
+        window_start_with(&doc, t("2026-12-03T08:30:00Z"), |_| Some(3600)),
+        Some(t("2026-12-03T08:00:00Z"))
+    );
+    // an off period, an unreadable zone, no windows
+    assert_eq!(
+        window_start_with(&doc, t("2026-12-24T09:30:00Z"), utc),
+        None
+    );
+    assert_eq!(
+        window_start_with(&doc, t("2026-12-03T09:30:00Z"), |_| None),
+        None
+    );
+    assert_eq!(
+        window_start_with(&json!({}), t("2026-12-03T09:30:00Z"), utc),
+        None
+    );
+    // the POSIX rule of a zone file's footer
+    let r = "CET-1CEST,M3.5.0,M10.5.0/3";
+    assert_eq!(posix_offset(r, t("2026-01-15T12:00:00Z")), Some(3600));
+    assert_eq!(posix_offset(r, t("2026-07-15T12:00:00Z")), Some(7200));
+    assert_eq!(posix_offset(r, t("2026-03-29T00:59:59Z")), Some(3600));
+    assert_eq!(posix_offset(r, t("2026-03-29T01:00:00Z")), Some(7200));
+    assert_eq!(posix_offset(r, t("2026-10-25T00:59:59Z")), Some(7200));
+    assert_eq!(posix_offset(r, t("2026-10-25T01:00:00Z")), Some(3600));
+    assert_eq!(posix_offset("UTC0", t("2026-07-15T12:00:00Z")), Some(0));
+    assert_eq!(posix_offset("<+0530>-5:30", 0), Some(19_800));
+    // a zone file: transitions, then the footer
+    let one = t("2026-03-29T01:00:00Z");
+    let b = tzif(&[one], &[1], &[(3600, 0), (7200, 1)], "");
+    assert_eq!(tzif_offset(&b, one - 1), Some(3600));
+    assert_eq!(tzif_offset(&b, one), Some(7200));
+    let b = tzif(&[], &[], &[(3600, 0)], r);
+    assert_eq!(tzif_offset(&b, t("2026-07-01T00:00:00Z")), Some(7200));
+    assert_eq!(tzif_offset(&b, t("2026-12-01T00:00:00Z")), Some(3600));
+    assert_eq!(tzif_offset(b"not a zone", 0), None);
+}
+
+// rivet: verifies REQ-OWNERACT-008
+#[test]
+fn the_notice_is_one_per_window_never_twice_none_outside_and_numbers_only() {
+    use std::collections::BTreeSet;
+    use warte::owneractions::notice::{decide, kinds, text};
+    let mut sent: BTreeSet<i64> = BTreeSet::new();
+    // in a window with newly ready items: once
+    assert_eq!(
+        decide(Some(100), |w| sent.contains(&w), 3, false, 150),
+        Some(100)
+    );
+    sent.insert(100);
+    // never twice for that window, even for an urgent one
+    assert_eq!(decide(Some(100), |w| sent.contains(&w), 5, true, 200), None);
+    // nothing new: nothing
+    assert_eq!(decide(Some(400), |w| sent.contains(&w), 0, true, 450), None);
+    // outside a window: nothing, unless an always-open kind became ready
+    assert_eq!(decide(None, |w| sent.contains(&w), 3, false, 300), None);
+    assert_eq!(decide(None, |w| sent.contains(&w), 3, true, 300), Some(300));
+    // the next window sends again
+    assert_eq!(
+        decide(Some(500), |w| sent.contains(&w), 1, false, 510),
+        Some(500)
+    );
+    // numbers only
+    assert_eq!(text(3), "3 owner actions ready");
+    assert_eq!(text(1), "1 owner action ready");
+    assert!(text(42)
+        .split(' ')
+        .all(|w| w.parse::<u32>().is_ok() || ["owner", "actions", "ready"].contains(&w)));
+    // a rerun of a red default-branch run is of the kind red-main
+    let a = OwnerAction {
+        action: Action::Rerun,
+        done_when: "run-success:example-org/tool:9".into(),
+        ..good()
+    };
+    let rows = vec![(
+        "row-a1".to_string(),
+        stored("k1", "2026-12-03T09:00:00Z", &a),
+    )];
+    let f = fold(&rows, &[], None, NOW);
+    let red = BTreeSet::from([("tool".to_string(), 9u64)]);
+    assert_eq!(kinds(&f.open[0], &red), ["rerun", "red-main"]);
+    assert_eq!(kinds(&f.open[0], &BTreeSet::new()), ["rerun"]);
+}
+
+// rivet: verifies REQ-OWNERACT-007
+#[tokio::test]
+async fn one_agent_cannot_spend_the_hours_reads_for_all() {
+    // agent a1 waits on 4 tags, agent a2 on 1; each agent may read 2 an hour
+    let tag = |n: u32| {
+        v3(OwnerAction {
+            done_when: "manual".into(),
+            after: vec![format!("tag:example-org/tool:v{n}")],
+            ..good()
+        })
+    };
+    let mut rows: Vec<(String, Value)> = (1..=4)
+        .map(|n| {
+            (
+                "row-a1".to_string(),
+                stored(
+                    &format!("a{n}"),
+                    &format!("2026-12-03T09:0{n}:00Z"),
+                    &tag(n),
+                ),
+            )
+        })
+        .collect();
+    rows.push((
+        "row-a2".to_string(),
+        stored("b1", "2026-12-03T09:09:00Z", &tag(9)),
+    ));
+    // a2 also waits on v4, which a1 was refused: a2 still reads it
+    rows.push((
+        "row-a2".to_string(),
+        stored("b2", "2026-12-03T09:10:00Z", &tag(4)),
+    ));
+    let f = fold(&rows, &[], None, NOW);
+    let mut gh = FakeGh::default();
+    for n in [1, 2, 3, 4, 9] {
+        gh.answers.insert(
+            format!("/repos/example-org/tool/git/ref/tags/v{n}"),
+            (200, json!({"ref": format!("refs/tags/v{n}")})),
+        );
+    }
+    let global = resolve::Budget::new(120);
+    let agents = resolve::AgentBudgets::new(2);
+    let mut p = resolve::Pass::new(&mut gh, "example-org", NOW, global.clone(), BTreeMap::new())
+        .with_agents(agents.clone());
+    let out = resolve::evaluate(&mut p, &f.open, &[], |_| true).await;
+    assert_eq!(p.reads, 4, "2 for a1, 2 for a2");
+    assert_eq!(
+        state(&out, "b1").0,
+        "ready",
+        "a2's read is not starved by a1"
+    );
+    assert_eq!(
+        state(&out, "b2").0,
+        "ready",
+        "a refusal for a1's share is not kept for a2's item"
+    );
+    let ready_a1 = ["a1", "a2", "a3", "a4"]
+        .iter()
+        .filter(|id| state(&out, id).0 == "ready")
+        .count();
+    assert_eq!(
+        ready_a1, 2,
+        "a1's other items wait, blocked, never falsely ready"
+    );
+    assert_eq!(global.used(NOW), 4);
+    // the default pass without per-agent shares is unchanged
+    assert_eq!(resolve::AGENT_CHECKS_PER_HOUR * 3, resolve::CHECKS_PER_HOUR);
 }

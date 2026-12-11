@@ -3,7 +3,7 @@
 //! intake rules run here first, so a session learns why at once, and again in
 //! warte, which is the one that counts.
 
-use super::{Action, OwnerAction, SCHEMA_VERSION};
+use super::{Action, OwnerAction};
 use crate::cli::{AgentConn, OwnerActionCommands};
 use crate::routing::client::post;
 use serde_json::Value;
@@ -21,19 +21,20 @@ pub async fn run(cmd: OwnerActionCommands) -> i32 {
             unblocks,
             reversible,
             waits_on,
+            after,
+            expect_sha,
             conn,
         } => {
-            let v2 = unblocks.is_some() || reversible.is_some() || !waits_on.is_empty();
             let Some(action) = Action::parse(&action) else {
                 eprintln!("warte agent action post: action: not one this warte knows");
                 return 1;
             };
             let a = OwnerAction {
-                schema_version: if v2 {
-                    super::ACTION_SCHEMA_MAX
-                } else {
-                    SCHEMA_VERSION
-                },
+                schema_version: version(
+                    action,
+                    unblocks.is_some() || reversible.is_some() || !waits_on.is_empty(),
+                    !after.is_empty() || expect_sha.is_some(),
+                ),
                 action,
                 repo,
                 machine,
@@ -45,6 +46,8 @@ pub async fn run(cmd: OwnerActionCommands) -> i32 {
                 unblocks,
                 reversible: reversible.map(|r| r == "yes"),
                 waits_on,
+                after,
+                expect_sha,
             };
             // the GHE host is warte's to know: an https url on another host
             // is checked there
@@ -62,6 +65,18 @@ pub async fn run(cmd: OwnerActionCommands) -> i32 {
             post_one(conn, &a).await
         }
         OwnerActionCommands::List { format, conn } => list(conn, &format).await,
+    }
+}
+
+/// The schema version a post needs: 3 with `after`, `expect_sha`, label or
+/// tag-go; 2 with any v2 field; else 1, so v1 and v2 posts stay as they were.
+pub fn version(action: Action, v2_fields: bool, v3_fields: bool) -> u32 {
+    if v3_fields || matches!(action, Action::Label | Action::TagGo) {
+        3
+    } else if v2_fields {
+        2
+    } else {
+        1
     }
 }
 
@@ -92,8 +107,19 @@ pub fn text(items: &[Value]) -> String {
                 "done by {by} at {}",
                 i["resolved"]["at"].as_str().unwrap_or("")
             ),
-            None if i["stale"] == true => "open, stale".into(),
-            None => "open".into(),
+            None => {
+                let mut s = match (i["state"].as_str(), i["waiting_on"].as_str()) {
+                    (Some("blocked"), Some(w)) => format!("open, blocked on {w}"),
+                    (Some("stale"), Some(w)) => format!("open, stale: {w}"),
+                    (Some("stale"), None) => "open, stale".into(),
+                    _ => "open".into(),
+                };
+                // older than 7 days, as before v3
+                if i["stale"] == true && i["state"] != "stale" {
+                    s.push_str(", stale");
+                }
+                s
+            }
         };
         out.push_str(&format!(
             "{}  {} {} on {}: {}  [{state}]\n",
