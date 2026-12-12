@@ -1,0 +1,83 @@
+# Owner design direction 2026-12-12 (via coordinator): answer decisions from any
+# surface (terminal, warte web, phone when away) without any agent blocking;
+# warte stays the single record. Draft, revised after coordinator review;
+# goes to the owner as a decision card. re is the first consumer (its
+# run-time approvals).
+artifacts:
+  - id: REQ-DECIDE-007
+    type: requirement
+    title: One decision record in warte, answerable from any surface; the first answer wins and closes the rest
+    status: draft
+    description: "Every owner decision and every approval request SHALL live as one record in warte, keyed by notice id and revision (approval requests by request id), whatever surface shows it: the web view, a terminal surface (REQ-DECIDE-009) or a pushed phone notice. warte SHALL accept an answer as one compare-and-set from open to answered at that revision: the first valid answer is stored, and every later answer, from any surface, gets 409 with the stored answer and when and where it was given, and stores nothing. Each answer row SHALL record the surface, the presence mode, the authentication strength, the credential id that answered (login session, terminal credential or passkey) and the client's user agent, so a wrongly answered card can be traced to what answered it. A surface that shows a card SHALL drop or mark it within one refresh of it closing (the web view by its live update, REQ-OWNERACT-020; terminals on their next poll or stream event). A chat readback recorded under REQ-DECIDE-005 is one more surface under the same rule. Agents learn the answer only from warte (poll or inbox), never from a surface, so no agent waits on a surface being open. Memory: a few fields per answer row; no state per surface."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-DECIDE-001
+      - type: refines
+        target: REQ-DECIDE-004
+
+  - id: REQ-DECIDE-008
+    type: requirement
+    title: "An owner presence mode (floor, tower, away), set or inferred, decides where a card is pushed and how loudly"
+    status: draft
+    description: "warte SHALL keep one presence mode for the owner: floor (at a terminal running agent sessions), tower (at the warte web view) or away (phone or remote only). The owner sets it from any surface; otherwise warte infers it from the last 10 minutes of the owner's own credentials only: a request made with an owner terminal credential means floor, a signed-in owner web session means tower, neither means away. Terminal or session activity in general (which agents generate all the time) SHALL NOT count. The attention schedule (REQ-ATTN-001) still decides whether to push at all outside the owner's windows. The mode decides the push: floor shows the card inline in the terminal surface and as a quiet line in the session; tower shows it in My actions with its usual badge; away sends it through the existing batched owner notice with the question and the recommended option only. P1 and the always-open kinds (security, red main) bypass the batching and are loud in every mode. An inferred mode is shown as inferred, with the signal it came from, and the owner's explicit setting wins for 8 h. A mode change never answers, delays or reorders a decision; it only moves where it shows. Memory: one row for the mode and the last-seen time per surface kind."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-ATTN-001
+
+  - id: REQ-DECIDE-009
+    type: requirement
+    title: A terminal surface lists and answers cards; every terminal answer carries a fresh user-presence proof, and the stored credential alone answers nothing
+    status: draft
+    description: "warte SHALL offer a terminal surface: `warte decide list` and `warte decide answer <id> --option <opt> [--note]`, backed by GET /api/decisions/open (cards as the web view shows them: question, options with the recommendation first, Against and Wrong if, the DETAILS section in full, and the revision), POST /api/decisions/answer, and a stream (server-sent events) of opened and closed cards for an inline panel (a Claude Code panel or a plain TUI). Listing needs the owner's terminal credential: obtained by a device-authorization sign-in (RFC 8628) with the same identity provider as the web login, one per terminal, at most 12 h, carrying only decisions:read and decisions:answer, listed in the web view with its machine and revocable there. Agent tokens SHALL be refused on the answer route whatever rights they carry. Because agents run as the same OS user, the credential SHALL NOT be enough to answer: every terminal answer SHALL carry a fresh user-presence proof bound to that answer (the request id, its revision and the option, hashed into the challenge), either a WebAuthn assertion with user verification through the platform authenticator (Touch ID) or a device-flow re-confirmation the owner completes in the browser, made within 5 minutes; warte refuses an answer without one, whatever the card. The credential SHALL be stored only in the macOS Keychain with an access control that requires user presence, never in a file or an environment variable, and its location SHALL be on zwinger's and re's deny lists for agent processes. The CLI SHALL never print the credential. Memory: one row per issued terminal credential; the stream holds one connection per signed-in terminal, inside the existing connection cap (REQ-MEM-001)."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-DECIDE-007
+
+  - id: REQ-DECIDE-010
+    type: requirement
+    title: "An answer is accepted only at the authentication strength its card needs; grants always need a presence proof bound to the answer"
+    status: draft
+    description: "An answer SHALL carry the authentication strength it was made with, and warte SHALL refuse one below what the card needs. (a) A plain decision (no grant follows) answered on the web needs the signed-in owner session; on a terminal it needs the presence proof of REQ-DECIDE-009, like every terminal answer. (b) An approval that issues a grant (REQ-APPROVE-003) needs a presence proof bound to the answer on every surface: a passkey assertion with user verification (WebAuthn ES256, the verifier workflow-change approvals use) on the web or the phone, or the terminal proof of REQ-DECIDE-009; with that proof a terminal may approve grants at floor. (c) Away, scope kinds with outside effects (network egress, credential use) are answered only with a passkey assertion, not a device-flow re-confirmation. A proof is at most 5 minutes old, and its challenge is a hash over the request id, its revision, the option and, for grants, the scope, so it cannot be replayed for another answer. This applies only to owner asks (REQ-APPROVE-009 tier 3); the confined base and self-grants inside the standing allowance never reach the owner and are unchanged. The phone notice links to the warte card and never carries an answer link that works without signing in. A passkey or terminal credential can be removed from the web view, which ends its use at once."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-APPROVE-009
+      - type: refines
+        target: REQ-DECIDE-007
+
+  - id: TEST-DECIDE-009
+    type: verification
+    title: An agent process holding the owner's terminal credential cannot answer a card, while the owner with a presence proof can
+    status: draft
+    description: "Negative control, plant style. An agent process on the owner's machine that reads the stored terminal credential (where the deny list allows it at all) and posts an answer without a presence proof is refused with nothing stored; with a proof made for another request, revision or option it is refused; with one older than 5 minutes it is refused; an agent token is refused on the answer route. Control: the owner's answer with a fresh proof for that request, revision and option is accepted once, and a second answer from any surface gets 409. zwinger and re refuse an agent read of the credential's Keychain location. Fails if any refusal is removed."
+    fields:
+      method: automated-test
+    links:
+      - type: verifies
+        target: REQ-DECIDE-009
+      - type: verifies
+        target: REQ-DECIDE-010
+
+  - id: DD-DECIDE-003
+    type: design-decision
+    title: "Seam decision-surfaces: warte owns the decision record and the surface API; re consumes it for run-time approvals"
+    status: draft
+    description: "Seam decision-surfaces, recorded in rivet (not on GitHub). Provider: pulseengine/warte. Consumers: pulseengine/re (first: its run-time approvals, re DD-002: an approval is an async card, the run parks and resumes on the answer), and any terminal surface (a Claude Code panel, a TUI). Also bound: zwinger and re keep the terminal credential's Keychain location on their deny lists for agent processes. Contract, from REQ-DECIDE-007..010: one record per decision or approval request in warte; the first valid answer wins by compare-and-set at a revision, later answers get 409 with the stored answer; GET /api/decisions/open and the opened/closed event stream for surfaces; every terminal answer carries a presence proof bound to it; agents, re included, learn an answer only from warte (poll or inbox) and never from a surface, so a parked run resumes on warte's answer whatever surface gave it; answer rows carry surface, mode, strength, credential id and user agent. Not in this seam: how re asks (the approval request of REQ-APPROVE-002, seam approval-grants), and how the grant reaches the enforcer (REQ-APPROVE-003..006); re needs only that grant half (v1.6.83). Away push uses the existing batched owner notice in v1."
+    fields:
+      rationale: "One record keeps every surface consistent and lets no agent block on a surface; re parks its run instead of holding a session open, which matches the async card. A presence proof per answer, rather than a stronger stored credential, is what separates the owner from agents running as the same user."
+    links:
+      - type: satisfies
+        target: REQ-DECIDE-007
+      - type: satisfies
+        target: REQ-DECIDE-009
