@@ -425,11 +425,7 @@ pub fn ack_for(
 /// reported it; then the infra re-runs per repository. Strings are escaped.
 pub fn table(counts: &Counts, reported: &BTreeMap<String, Reported>, org: &str) -> String {
     let esc = crate::dashboard::fleet::esc;
-    let when = |t: i64| {
-        chrono::DateTime::from_timestamp(t, 0)
-            .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
-            .unwrap_or_default()
-    };
+    let when = |t: i64| crate::timefmt::html(t, crate::timefmt::Fmt::DateTime);
     let head = format!(
         r#"<h3>Flaky jobs, last {WINDOW_DAYS} days</h3><p class="dim">A flip is a job that failed and then passed in a later attempt of the same run. {FLAKY_MIN} or more flips make a job flaky; fewer is watch. Failures with an infrastructure signature are infra re-runs, not flips.</p>"#
     );

@@ -1,0 +1,29 @@
+# Times on owner-facing pages (#276).
+artifacts:
+  - id: REQ-DASH-TIME-001
+    type: requirement
+    title: Dashboard pages show absolute times in the viewer's local time, UTC on hover
+    status: implemented
+    release: v1.6.82
+    description: "Every absolute time a dashboard page prints SHALL be written as <time datetime=\"…Z\" data-f=\"…\"> with the UTC text inside, and the page's script SHALL rewrite the text to the browser's local time with its zone name, keeping the UTC text as the title; a title that carries a UTC time (data-t) gets local (UTC). The relative part (\"3 h ago\") is unchanged. Without the script the UTC text stays. The API, logs, alerts, notices and CLI output stay UTC. Covers decisions, My actions, My queue, the canary panel, flaky jobs, re-queue offers, the briefing's red runs and each page's Rendered line."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T10:00:00Z
+
+  - id: TEST-DASH-TIME-001
+    type: verification
+    title: Each view that prints a time marks it up; notices stay plain
+    status: implemented
+    release: v1.6.82
+    description: "src/timefmt.rs: the exact <time> element per format, an impossible time renders nothing, an unparseable time is escaped; the canary panel and the flaky table carry the element. tests/decisions.rs (board, Details), tests/reviews.rs (My queue scan times), tests/owner_actions.rs (Recently closed), tests/requeue_offers.rs (view marked up, notice text has no <time>), tests/briefing.rs (red runs) and tests/health_uptime.rs (Health over the router, the Rendered line) assert the datetime attribute and the UTC fallback text."
+    links:
+      - type: verifies
+        target: REQ-DASH-TIME-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T10:00:00Z

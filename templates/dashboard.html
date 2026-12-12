@@ -275,6 +275,52 @@
       });
     });
   </script>
+  <script>
+    // #276: absolute times in the viewer's local time, UTC on hover
+    (function () {
+      function p(n) { return (n < 10 ? "0" : "") + n; }
+      var mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+      function zone(d) {
+        try {
+          var z = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+            .formatToParts(d).filter(function (x) { return x.type === "timeZoneName"; })[0];
+          return z ? " " + z.value : "";
+        } catch (e) { return ""; }
+      }
+      function fmt(d, f) {
+        var hm = p(d.getHours()) + ":" + p(d.getMinutes());
+        var ymd = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+        if (f === "hm") return hm + zone(d);
+        if (f === "dm") return d.getDate() + " " + mon[d.getMonth()] + " " + hm + zone(d);
+        if (f === "dts") return ymd + " " + hm + ":" + p(d.getSeconds()) + zone(d);
+        return ymd + " " + hm + zone(d);
+      }
+      function utcText(d) {
+        return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate()) +
+          " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()) + " UTC";
+      }
+      function local(root) {
+        root.querySelectorAll("time[datetime][data-f]").forEach(function (el) {
+          if (el.dataset.local) return;
+          var d = new Date(el.getAttribute("datetime"));
+          if (isNaN(d)) return;
+          el.title = el.textContent;
+          el.textContent = fmt(d, el.dataset.f);
+          el.dataset.local = "1";
+        });
+        root.querySelectorAll("[data-t]").forEach(function (el) {
+          if (el.dataset.local) return;
+          var d = new Date(Number(el.dataset.t) * 1000);
+          if (isNaN(d)) return;
+          var u = utcText(d);
+          el.title = el.title.replace(u, fmt(d, "dt") + " (" + u + ")");
+          el.dataset.local = "1";
+        });
+      }
+      document.addEventListener("DOMContentLoaded", function () { local(document); });
+      document.addEventListener("htmx:afterSettle", function (e) { local(e.target || document); });
+    })();
+  </script>
   <script src="idle.js" defer></script>
 </body>
 </html>

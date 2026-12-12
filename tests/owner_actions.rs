@@ -2343,6 +2343,11 @@ async fn the_poster_withdraws_its_own_item_and_what_waits_on_it_stays_blocked() 
         html.contains("its agent withdrew it: done another way &lt;b&gt;"),
         "{html}"
     );
+    // #276: when it closed is marked up for local display
+    assert!(
+        html.contains(r#"<time datetime=""#) && html.contains(r#"data-f="dt">"#),
+        "{html}"
+    );
     assert!(!html.contains("data-reopen"), "{html}");
     assert!(reopenable(&f, "i0", NOW).unwrap_err().contains("withdrew"));
 }

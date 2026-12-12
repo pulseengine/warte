@@ -271,7 +271,7 @@ pub fn view(sum: &BTreeMap<String, (u32, u32, Vec<String>)>, blocking: &[String]
         rows
     };
     format!(
-        r#"<section class="panel"><h3>Admission · trace missing</h3><div class="scroll"><table class="data-table"><thead><tr><th>Repository</th><th class="n">Asked</th><th class="n">Missing</th><th class="n">Share</th><th>Mode</th><th>Flagged, then fixed</th></tr></thead><tbody>{rows}</tbody></table></div><div class="note">Last {KEEP_DAYS} days of <code>warte admit --trace</code>, counted since warte last started. A repository holds once the owner lists it in <code>[admission] trace_blocking</code>; the aim is under 10%.</div></section>"#
+        r#"<section class="panel"><h3>Admission · trace missing</h3><div class="scroll"><table class="data-table"><thead><tr><th>Repository</th><th class="n">Asked</th><th class="n">Missing</th><th class="n">Share</th><th>Mode</th><th>Flagged, then fixed</th></tr></thead><tbody>{rows}</tbody></table></div><div class="note">Last {KEEP_DAYS} days of <code>warte admit --trace</code>, kept across restarts. A repository holds once the owner lists it in <code>[admission] trace_blocking</code>; the aim is under 10%.</div></section>"#
     )
 }
 

@@ -973,14 +973,14 @@ pub fn view_with(
         .filter_map(|s| {
             s.error.as_ref().map(|e| {
                 let when = if s.failed_at > 0 {
-                    format!(", {},", crate::decisions::ago_s(s.failed_at, now))
+                    format!(", {},", crate::timefmt::ago_html(s.failed_at, now))
                 } else {
                     String::new()
                 };
                 let lists = if s.scanned_at > 0 {
                     format!(
                         "Its lists are from the last scan that worked, {}.",
-                        crate::decisions::ago_s(s.scanned_at, now)
+                        crate::timefmt::ago_html(s.scanned_at, now)
                     )
                 } else {
                     "No scan has worked yet, so it lists nothing.".into()
@@ -1012,7 +1012,7 @@ pub fn view_with(
     let who: Vec<String> = shown.iter().map(|s| esc(&s.account)).collect();
     let oldest_scan = shown.iter().map(|s| s.scanned_at).filter(|t| *t > 0).min();
     let scanned = match oldest_scan {
-        Some(t) => format!("updated {}", crate::decisions::ago_s(t, now)),
+        Some(t) => format!("updated {}", crate::timefmt::ago_html(t, now)),
         None => "not scanned yet".to_string(),
     };
     let hidden_note = if n_hidden > 0 {

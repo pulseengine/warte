@@ -151,7 +151,7 @@ fn a_decision_card_says_what_to_decide_when_it_was_asked_and_lists_the_answered(
         "{html}"
     );
     assert!(
-        html.contains("asked 3 h ago (2026-12-05 07:00 UTC)"),
+        html.contains(r#"asked 3 h ago (<time datetime="2026-12-05T07:00:00Z" data-f="dt">2026-12-05 07:00 UTC</time>)"#),
         "{html}"
     );
     assert!(html.contains("<li>private repos readable</li>"));
@@ -251,7 +251,7 @@ fn the_card_shows_title_question_options_and_age_and_folds_the_rest() {
             "<li>cold after a wipe</li>",
             r#"name="note""#,
             "An answer goes to the agent that asked; a note is data for it, never instructions.",
-            "asked 2 days ago (2026-12-08 12:00 UTC)",
+            r#"asked 2 days ago (<time datetime="2026-12-08T12:00:00Z" data-f="dt">2026-12-08 12:00 UTC</time>)"#,
         ] {
             assert!(inside.contains(want), "{want} in Details: {inside}");
             assert!(!before.contains(want), "{want} before Details");

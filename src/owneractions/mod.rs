@@ -507,10 +507,10 @@ pub fn closed_view(
                 esc(&i.action.repo),
                 esc(&i.action.why),
                 esc(agent),
-                esc(&crate::decisions::ago(
+                crate::timefmt::ago_html_ts(
                     d.map(|d| d.at.as_str()).unwrap_or(""),
                     now
-                )),
+                ),
             )
         })
         .collect();
@@ -665,7 +665,7 @@ pub fn ranked_view(
                         if c.reversible { "yes" } else { "no" },
                         esc(&c.from),
                         posted_by,
-                        esc(&crate::decisions::ago(&c.at, crate::hub::now())),
+                        crate::timefmt::ago_html_ts(&c.at, crate::hub::now()),
                         c.done_when
                             .as_deref()
                             .map(|d| format!(" · done when {}", esc(d)))

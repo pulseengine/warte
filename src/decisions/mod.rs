@@ -227,8 +227,17 @@ pub fn ago(ts: &str, now_s: i64) -> String {
 
 /// "3 h ago (2026-12-04 20:19 UTC)" for a Unix time in seconds.
 pub fn ago_s(t: i64, now_s: i64) -> String {
+    format!(
+        "{} ({})",
+        rel_ago(t, now_s),
+        crate::timefmt::utc(t, crate::timefmt::Fmt::DateTime)
+    )
+}
+
+/// "just now", "31 min ago", "3 h ago" or "4 days ago".
+pub fn rel_ago(t: i64, now_s: i64) -> String {
     let d = (now_s - t).max(0);
-    let rel = if d < 120 {
+    if d < 120 {
         "just now".to_string()
     } else if d < 7200 {
         format!("{} min ago", d / 60)
@@ -236,11 +245,7 @@ pub fn ago_s(t: i64, now_s: i64) -> String {
         format!("{} h ago", d / 3600)
     } else {
         format!("{} days ago", d / 86400)
-    };
-    let abs = chrono::DateTime::from_timestamp(t, 0)
-        .map(|x| x.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_default();
-    format!("{rel} ({abs})")
+    }
 }
 
 /// The decisions answered in the last [`ANSWERED_DAYS`], newest first, with
@@ -510,7 +515,7 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
     let age = stamp
         .map(|t| {
             format!(
-                r#"<span class="age" title="{verb} {}">{verb} {}</span>"#,
+                r#"<span class="age" data-t="{t}" title="{verb} {}">{verb} {}</span>"#,
                 utc(t),
                 rel(now_s - t)
             )
@@ -528,7 +533,7 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
         .get(&d.agent_row)
         .map(|t| {
             format!(
-                r#"<span class="seen" title="{}">agent last seen {}</span>"#,
+                r#"<span class="seen" data-t="{t}" title="{}">agent last seen {}</span>"#,
                 utc(*t),
                 rel(now_s - t)
             )
@@ -542,11 +547,11 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
     };
     let mut meta = Vec::new();
     if let Some(a) = n["opened_at"].as_str().or(n["created_at"].as_str()) {
-        meta.push(format!("asked {}", esc(&ago(a, now_s))));
+        meta.push(format!("asked {}", crate::timefmt::ago_html_ts(a, now_s)));
     }
     if rev > 1 {
         if let Some(c) = n["created_at"].as_str() {
-            meta.push(format!("updated {}", esc(&ago(c, now_s))));
+            meta.push(format!("updated {}", crate::timefmt::ago_html_ts(c, now_s)));
         }
     }
     for k in ["agent", "repo", "flow"] {
@@ -623,7 +628,7 @@ fn done(b: &Board) -> String {
                 esc(n["title"].as_str().unwrap_or("")),
                 esc(n["agent"].as_str().unwrap_or("")),
                 esc(label),
-                esc(&ago(r.answer["answered_at"].as_str().unwrap_or(""), b.now_s)),
+                crate::timefmt::ago_html_ts(r.answer["answered_at"].as_str().unwrap_or(""), b.now_s),
             )
         })
         .collect();
@@ -645,7 +650,7 @@ fn done(b: &Board) -> String {
                 esc(n["agent"].as_str().unwrap_or("")),
                 n["revision"].as_u64().unwrap_or(0),
                 esc(&c.why),
-                esc(&ago(&c.at, b.now_s)),
+                crate::timefmt::ago_html_ts(&c.at, b.now_s),
             )
         })
         .collect();

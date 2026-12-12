@@ -73,3 +73,22 @@ async fn health_reports_the_process_memory_and_each_store() {
     }
     assert!(m["stores"]["github_cache_bytes"].is_u64(), "{m}");
 }
+
+// #276: the Health page's rendered time is marked up for local display
+#[tokio::test]
+async fn the_health_page_marks_its_time_up_for_local_display() {
+    let (_dir, base) = serve().await;
+    let html = reqwest::get(format!("{base}/api/dashboard/health-partial"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let at = html.find("<time datetime=\"").expect("a time element");
+    let rest = &html[at..];
+    assert!(rest.contains("Z\" data-f=\"dts\">"), "{rest}");
+    assert!(
+        rest[..rest.find("</time>").unwrap()].ends_with(" UTC"),
+        "{rest}"
+    );
+}

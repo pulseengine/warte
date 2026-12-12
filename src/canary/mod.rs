@@ -544,7 +544,9 @@ pub fn panel(r: Option<&Report>) -> String {
                         r#"<td class="{}">{}<br><span class="dim">since {}</span></td>"#,
                         if reported(c) { "bad" } else { "dim" },
                         c.outcome.words(),
-                        esc(&clock(c.failing_since))
+                        c.failing_since
+                            .map(|t| crate::timefmt::html(t, crate::timefmt::Fmt::DateTime))
+                            .unwrap_or_default()
                     )
                 }
                 None => "<td class=\"dim\">—</td>".into(),
@@ -564,6 +566,6 @@ pub fn panel(r: Option<&Report>) -> String {
             m => format!("every {m} minutes"),
         },
         r.report_after,
-        esc(&clock(Some(r.at)))
+        crate::timefmt::html(r.at, crate::timefmt::Fmt::DateTime)
     )
 }

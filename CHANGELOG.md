@@ -4,6 +4,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **Local times on the dashboard** (#276, REQ-DASH-TIME-001): absolute times show in the viewer's time zone with UTC on hover; the API, alerts and notices stay UTC.
 - **`warte admit --trace`** (REQ-QUEUE-006): checks the branch locally and says "trace missing" when a code change cites no requirement and changes no rivet artifact. warte counts the answers per repository for 30 days and shows the share on Health; a repository in `[admission] trace_blocking` holds an untraced branch.
 - **`/api/health` reports memory** (REQ-MEM-001): the process's resident set, peak and anonymous memory on Linux, and the number of entries each long-lived store holds, as the baseline for every later feature's memory cost.
 - **A frame sealed for the other transport channel is refused and counted as `wrong_channel`** (REQ-SEC-005). warte now builds against relay falcon-v1.143.1, whose verify checks the channel id; the wire format is unchanged. Health also lists the `busy` count added in v1.6.81.

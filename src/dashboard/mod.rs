@@ -129,7 +129,10 @@ pub async fn overview_partial(State(state): State<crate::server::AppState>) -> R
         unhealthy,
         fleet::esc(&state.config.instance_id()[..8]),
         env!("CARGO_PKG_VERSION"),
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        crate::timefmt::html(
+            chrono::Utc::now().timestamp(),
+            crate::timefmt::Fmt::DateTimeSecs
+        ),
     );
 
     Html(html).into_response()
@@ -542,7 +545,10 @@ pub async fn agents_partial(State(state): State<crate::server::AppState>) -> Res
     };
     let html = format!(
         r#"<div class="overview"><h2>Agents</h2>{body}<p class="freshness">Rendered {}</p></div>"#,
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        crate::timefmt::html(
+            chrono::Utc::now().timestamp(),
+            crate::timefmt::Fmt::DateTimeSecs
+        ),
     );
 
     Html(html).into_response()
@@ -873,7 +879,10 @@ pub async fn resources_partial(State(state): State<crate::server::AppState>) -> 
 </div>"#,
         agent_cards,
         claims_table,
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        crate::timefmt::html(
+            chrono::Utc::now().timestamp(),
+            crate::timefmt::Fmt::DateTimeSecs
+        ),
     );
 
     Html(html).into_response()
@@ -960,7 +969,10 @@ pub async fn friction_partial(State(state): State<crate::server::AppState>) -> R
   <p class="freshness">Rendered {}</p>
 </div>"#,
         table,
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        crate::timefmt::html(
+            chrono::Utc::now().timestamp(),
+            crate::timefmt::Fmt::DateTimeSecs
+        ),
     );
 
     Html(html).into_response()
@@ -1010,7 +1022,10 @@ pub async fn schedule_partial(State(state): State<crate::server::AppState>) -> R
   <p class="freshness">Rendered {}</p>
 </div>"#,
         table,
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        crate::timefmt::html(
+            chrono::Utc::now().timestamp(),
+            crate::timefmt::Fmt::DateTimeSecs
+        ),
     );
 
     Html(html).into_response()
@@ -1082,7 +1097,10 @@ pub async fn health_partial(
         unhealthy,
         fleet::health_cards(state.hub.as_ref()),
         fleet::health_view(state.hub.as_ref()),
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        crate::timefmt::html(
+            chrono::Utc::now().timestamp(),
+            crate::timefmt::Fmt::DateTimeSecs
+        ),
     );
 
     Html(html).into_response()
