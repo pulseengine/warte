@@ -4,6 +4,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **A pending reboot is aged from the install, not from the kernel's build date** (REQ-PROBE-015). The probe dated a newer kernel by its image's modification time, which a package keeps from build time, so a kernel installed 2 days ago showed red at 9 days. It now uses the image's change time (when it was unpacked) and the reboot-required file's time, measured on every run; an age stored by an earlier version clears on the agent's next run after the update.
 - **Decision answers say how long they were read** (REQ-DECIDE-006, pulseengine.eu#467): an answer from the page carries `reading` (time on screen, span, visits, expected time, `quick`); a revision tagged `reconfirm` shows a banner with the earlier answer's numbers.
 - **Local times on the dashboard** (#276, REQ-DASH-TIME-001): absolute times show in the viewer's time zone with UTC on hover; the API, alerts and notices stay UTC.
 - **`warte admit --trace`** (REQ-QUEUE-006): checks the branch locally and says "trace missing" when a code change cites no requirement and changes no rivet artifact. warte counts the answers per repository for 30 days and shows the share on Health; a repository in `[admission] trace_blocking` holds an untraced branch.

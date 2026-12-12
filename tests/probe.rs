@@ -349,6 +349,48 @@ fn a_pending_reboot_is_found_from_the_kernel_images_and_debians_file() {
     assert!(f[0].1.contains("for 22 day(s)"), "{f:?}");
 }
 
+// rivet: verifies REQ-PROBE-015
+#[test]
+fn a_kernel_image_is_dated_by_its_install_not_by_the_packages_file_time() {
+    // a package unpacks vmlinuz with its build-time modification time, days
+    // before it was installed; the age must start at the install
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vmlinuz-6.8.0-155-generic");
+    std::fs::write(&path, b"image").unwrap();
+    let eight_days = std::time::Duration::from_secs(8 * 86_400);
+    let built = std::time::SystemTime::now() - eight_days;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(built)
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // control: the file's modification time really is 8 days back
+    let mtime = std::fs::metadata(&path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    assert!(now - mtime >= 8 * 86_400 - 5);
+    let images = warte::probe::health::kernel_images(dir.path());
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].0, "6.8.0-155-generic");
+    assert!(
+        now - images[0].1 < 120,
+        "dated {} s back, not by the install",
+        now - images[0].1
+    );
+    // non-kernel files in /boot never count
+    std::fs::write(dir.path().join("initrd.img-6.8.0-155-generic"), b"x").unwrap();
+    assert_eq!(warte::probe::health::kernel_images(dir.path()).len(), 1);
+}
+
 // rivet: verifies REQ-PROBE-016
 #[test]
 fn a_crash_loop_is_red_although_the_unit_never_fails() {

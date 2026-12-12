@@ -510,9 +510,27 @@ pub fn plain_instance(s: &str) -> Option<String> {
     ok.then(|| s.to_string())
 }
 
+/// Installed kernel images in `dir` (`vmlinuz-<release>`) with the time each
+/// was installed (REQ-PROBE-015). That is the file's change time: a package
+/// keeps the build-time modification time of the files it unpacks, which can
+/// be days older than the install.
+pub fn kernel_images(dir: &std::path::Path) -> Vec<(String, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let k = name.strip_prefix("vmlinuz-")?.to_string();
+            Some((k, e.metadata().ok()?.ctime()))
+        })
+        .collect()
+}
+
 /// Is a reboot needed, why, and since when (REQ-PROBE-015)? `running`: the
 /// running kernel's release; `images`: installed `/boot/vmlinuz-<release>`
-/// files with their modification times; `file`: Debian's
+/// files with their install times ([`kernel_images`]); `file`: Debian's
 /// `/var/run/reboot-required` (modification time, packages listed). The age
 /// comes from those times, so it holds without any state kept between runs.
 pub fn reboot_status(
@@ -872,21 +890,12 @@ pub async fn collect(state: Option<&std::path::Path>, now: i64) -> Health {
                 .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count() as u32);
             (at, pkgs)
         });
-        let images: Vec<(String, i64)> = std::fs::read_dir("/boot")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let k = name.strip_prefix("vmlinuz-")?.to_string();
-                Some((k, mtime(&e.path())?))
-            })
-            .collect();
+        let images = kernel_images(std::path::Path::new("/boot"));
         let running = sysinfo::System::kernel_version().unwrap_or_default();
         let status = reboot_status(&running, &images, file);
-        next.reboot_required_since = status
-            .as_ref()
-            .map(|(_, at)| prev.reboot_required_since.map_or(*at, |p| p.min(*at)));
+        // measured each run from install times, never clamped to an earlier
+        // stored value, so a wrong age clears on the next run
+        next.reboot_required_since = status.as_ref().map(|(_, at)| *at);
         h.reboot_required_since = next.reboot_required_since;
         h.reboot = status.map(|(r, _)| r);
         // REQ-PROBE-017: ext4 errors, readable without root

@@ -1127,7 +1127,7 @@ artifacts:
     title: A machine that needs a reboot is a finding at once, without relying on persisted state
     status: verified
     release: v1.6.7
-    description: "The probe SHALL report reboot_required with a reason: on Debian /var/run/reboot-required (with the number of packages in reboot-required.pkgs), and on any Linux a running kernel older than the newest installed /boot/vmlinuz-*. warte SHALL show it as an amber finding as soon as it is reported and red after 7 days; the age comes from the probe state when it persists, else from the newest kernel image modification time."
+    description: "The probe SHALL report reboot_required with a reason: on Debian /var/run/reboot-required (with the number of packages in reboot-required.pkgs), and on any Linux a running kernel older than the newest installed /boot/vmlinuz-*. warte SHALL show it as an amber finding as soon as it is reported and red after 7 days. The age SHALL be measured on every run from install times: the reboot-required file's modification time and the newest kernel image's change time (when it was unpacked; a package keeps the build-time modification time of its files, which can be days older), the earlier of the two; it is never clamped to an earlier stored value, so a wrong age clears on the next run (corrected in v1.6.82 after a pending reboot showed red at 9 days when it was 2)."
     fields:
       category: functional
       priority: must
