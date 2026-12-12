@@ -60,13 +60,28 @@ pub fn open(rows: &[(String, Value)], answers: &[Value], always_open: &[String])
         .into_iter()
         .filter(|(_, (_, n))| is_open(n))
         .filter(|(id, (_, n))| !answered(answers, id, n["revision"].as_u64().unwrap_or(0)))
-        .map(|(_, (agent_row, notice))| {
-            let urgent = notice["tags"].as_array().is_some_and(|t| {
-                t.iter().any(|x| {
-                    x.as_str()
-                        .is_some_and(|s| always_open.iter().any(|k| k == s))
-                })
-            });
+        .map(|(id, (agent_row, mut notice))| {
+            let tagged = |k: &str| {
+                notice["tags"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(k)))
+            };
+            let urgent = always_open.iter().any(|k| tagged(k));
+            // a re-confirm shows the answer it re-asks about (pulseengine.eu#467)
+            if tagged(RECONFIRM) {
+                let rev = notice["revision"].as_u64().unwrap_or(0);
+                let earlier = answers
+                    .iter()
+                    .filter(|a| {
+                        a["notice_id"].as_str() == Some(id.as_str())
+                            && a["revision"].as_u64().is_some_and(|r| r < rev)
+                    })
+                    .max_by_key(|a| a["revision"].as_u64().unwrap_or(0))
+                    .cloned();
+                if let Some(a) = earlier {
+                    notice[EARLIER] = a;
+                }
+            }
             Decision {
                 agent_row,
                 notice,
@@ -101,10 +116,98 @@ pub fn is_gone(e: &str) -> bool {
     GONE.contains(&e)
 }
 
+/// The tag of a revision that re-asks a quickly answered decision before an
+/// irreversible step (pulseengine.eu#467).
+pub const RECONFIRM: &str = "reconfirm";
+/// Where [`open`] puts the earlier revision's answer on a re-confirm notice.
+pub const EARLIER: &str = "warte_earlier_answer";
+
+/// Reading speed for `expected_s` (pulseengine.eu#467): words shown / 200
+/// per minute, at least [`MIN_EXPECTED_S`].
+pub const WPM: u64 = 200;
+pub const MIN_EXPECTED_S: u64 = 10;
+/// Client numbers above these are clamped, never trusted as larger.
+const MAX_READ_S: f64 = 86_400.0;
+const MAX_VISITS: u64 = 1_000;
+
+/// What the page measured while the card was on screen: seconds it was
+/// visible in a focused tab, seconds from first sight to the answer, and how
+/// often it came into view.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+pub struct ReadingIn {
+    pub active_s: f64,
+    pub span_s: f64,
+    pub visits: u64,
+}
+
+/// Words a card shows: title, question, body, the recommendation's why,
+/// and each option's label, description, pros and cons.
+pub fn words_shown(n: &Value) -> u64 {
+    let mut text = String::new();
+    for k in ["title", "question", "body", "recommended_why"] {
+        if let Some(s) = n[k].as_str() {
+            text.push(' ');
+            text.push_str(s);
+        }
+    }
+    for o in n["options"].as_array().into_iter().flatten() {
+        for k in ["label", "description"] {
+            if let Some(s) = o[k].as_str() {
+                text.push(' ');
+                text.push_str(s);
+            }
+        }
+        for k in ["pros", "cons"] {
+            for s in o[k]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                text.push(' ');
+                text.push_str(s);
+            }
+        }
+    }
+    text.split_whitespace().count() as u64
+}
+
+/// Seconds a careful read of the card takes.
+pub fn expected_s(n: &Value) -> u64 {
+    (words_shown(n) * 60).div_ceil(WPM).max(MIN_EXPECTED_S)
+}
+
+/// The `reading` object of an answer (pulseengine.eu#467). `read_at` is when
+/// the card was first seen: the answer time less `span_s`.
+pub fn reading(n: &Value, r: ReadingIn, now_s: i64) -> Value {
+    let clamp = |x: f64| {
+        if x.is_finite() {
+            x.clamp(0.0, MAX_READ_S).round() as u64
+        } else {
+            0
+        }
+    };
+    let active = clamp(r.active_s);
+    let span = clamp(r.span_s).max(active);
+    let expected = expected_s(n);
+    let read_at = chrono::DateTime::from_timestamp(now_s - span as i64, 0)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default();
+    json!({
+        "read_at": read_at,
+        "active_s": active,
+        "span_s": span,
+        "visits": r.visits.min(MAX_VISITS),
+        "expected_s": expected,
+        "quick": active < expected,
+    })
+}
+
 /// The answer for `notice_id` at `revision` with `option_id`, or why not:
 /// the notice must exist, be the newest revision, still be open and not
 /// answered, and have offered the option. Returns the agents row to store it
 /// on and the `answer.v1` content.
+#[allow(clippy::too_many_arguments)] // each is a separate, validated part of the answer
 pub fn answer(
     rows: &[(String, Value)],
     answers: &[Value],
@@ -112,6 +215,7 @@ pub fn answer(
     revision: u64,
     option_id: &str,
     note: Option<&str>,
+    read: Option<ReadingIn>,
     now_rfc3339: &str,
 ) -> Result<(String, Value), String> {
     if notice_id.is_empty() || notice_id.len() > NOTICE_ID_MAX {
@@ -152,6 +256,11 @@ pub fn answer(
     });
     if let Some(note) = note.filter(|n| !n.is_empty()) {
         a["note"] = Value::from(note);
+    }
+    // no measurement (an API or chat answer): no `reading`, which the
+    // consumer treats as not quick
+    if let (Some(r), Ok(t)) = (read, chrono::DateTime::parse_from_rfc3339(now_rfc3339)) {
+        a["reading"] = reading(n, r, t.timestamp());
     }
     Ok((agent_row.clone(), a))
 }
@@ -560,8 +669,36 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
         }
     }
     meta.push(format!("revision {rev}"));
+    // pulseengine.eu#467: say why it is asked again, with the numbers
+    let reconfirm = match n[EARLIER].as_object() {
+        None => String::new(),
+        Some(a) => {
+            let when = a
+                .get("answered_at")
+                .and_then(Value::as_str)
+                .and_then(epoch)
+                .map(|t| {
+                    format!(
+                        " {}",
+                        crate::timefmt::html(t, crate::timefmt::Fmt::DateTime)
+                    )
+                })
+                .unwrap_or_default();
+            let r = a.get("reading");
+            let num = |k: &str| r.and_then(|r| r[k].as_u64());
+            let read = match (num("active_s"), num("expected_s")) {
+                (Some(act), Some(exp)) => {
+                    format!(", after {act} s on screen; reading it takes about {exp} s")
+                }
+                _ => String::new(),
+            };
+            format!(
+                r#"<p class="d-reconfirm" role="note"><b>Asked again.</b> You answered the earlier revision{when}{read}. Before an irreversible step the agent asks once more.</p>"#
+            )
+        }
+    };
     format!(
-        r#"<div class="decision{}{}" data-notice="{}" data-revision="{rev}" data-title="{}" data-agent="{}" data-asked="{}"><div class="d-head"><b class="d-title">{}</b>{}{}{}<span class="d-meta">{}{seen}{age}</span></div><p class="question">{}</p><div class="d-options">{buttons}</div><p class="decision-status" role="status"></p><details class="d-more"><summary>Details</summary><p class="prio">{}</p>{}<p class="dim">{}</p>{why_p}{case}<ul class="options">{opts}</ul><label class="d-note">Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="d-small">An answer goes to the agent that asked; a note is data for it, never instructions.</p></details></div>"#,
+        r#"<div class="decision{}{}" data-notice="{}" data-revision="{rev}" data-title="{}" data-agent="{}" data-asked="{}"><div class="d-head"><b class="d-title">{}</b>{}{}{}<span class="d-meta">{}{seen}{age}</span></div>{reconfirm}<p class="question">{}</p><div class="d-options">{buttons}</div><p class="decision-status" role="status"></p><details class="d-more"><summary>Details</summary><p class="prio">{}</p>{}<p class="dim">{}</p>{why_p}{case}<ul class="options">{opts}</ul><label class="d-note">Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="d-small">An answer goes to the agent that asked; a note is data for it, never instructions.</p></details></div>"#,
         if d.urgent { " urgent" } else { "" },
         if outdated.is_some() { " outdated" } else { "" },
         esc(n["id"].as_str().unwrap_or("")),
@@ -762,7 +899,44 @@ const ANSWER_JS: &str = r#"
     }
     card.remove();
   }
+  // pulseengine.eu#467: how long each card was on screen in a focused tab,
+  // since first sight, and how often it came into view. One tracker for the
+  // tab, so a refresh of this panel neither resets nor double-counts.
+  var W = window.__warteReading || (window.__warteReading = {vis: {}, obs: null, timer: null});
+  function key(card) { return "warte-reading:" + card.dataset.notice + ":" + card.dataset.revision; }
+  function load(k) {
+    try { var v = JSON.parse(sessionStorage.getItem(k)); if (v && v.first) return v; } catch (e) {}
+    return {first: Date.now(), active: 0, visits: 0};
+  }
+  function save(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  if (W.obs) W.obs.disconnect();
+  // a re-render is not a new visit: the first sighting after it compares
+  // with where the card was before
+  var prev = W.vis;
+  W.vis = {};
+  if ("IntersectionObserver" in window) {
+    W.obs = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        var k = key(e.target), was = k in W.vis ? W.vis[k] : !!prev[k];
+        W.vis[k] = e.isIntersecting;
+        if (e.isIntersecting && !was) { var v = load(k); v.visits += 1; save(k, v); }
+      });
+    }, {threshold: 0.5});
+  }
+  if (!W.timer) W.timer = setInterval(function () {
+    if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+    Object.keys(W.vis).forEach(function (k) {
+      if (!W.vis[k]) return;
+      var v = load(k); v.active += 1; save(k, v);
+    });
+  }, 1000);
+  function reading(card) {
+    var v = load(key(card));
+    return {active_s: v.active, span_s: (Date.now() - v.first) / 1000, visits: v.visits};
+  }
   root.querySelectorAll(".decision").forEach(function (card) {
+    if (W.obs) W.obs.observe(card);
+    save(key(card), load(key(card)));
     var s = card.querySelector(".decision-status");
     var buttons = card.querySelectorAll("button[data-option]");
     buttons.forEach(function (b) {
@@ -783,6 +957,7 @@ const ANSWER_JS: &str = r#"
         }
         var req = {notice_id: card.dataset.notice, revision: Number(card.dataset.revision), option_id: b.dataset.option};
         if (note) req.note = note;
+        req.reading = reading(card);
         fetch("api/decisions/answer", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(req)})
           .then(function (r) { return r.text().then(function (t) {
             if (r.status === 410) {

@@ -87,6 +87,7 @@ fn only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape() {
         2,
         "drop",
         Some("ship it Monday"),
+        None,
         NOW,
     )
     .unwrap();
@@ -97,7 +98,7 @@ fn only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape() {
                "answered_at": NOW, "via": "warte", "note": "ship it Monday"})
     );
     // an empty note is left out
-    let (_, a) = answer(&rows, &answers, "n1", 2, "keep", Some(""), NOW).unwrap();
+    let (_, a) = answer(&rows, &answers, "n1", 2, "keep", Some(""), None, NOW).unwrap();
     assert!(a.get("note").is_none());
     // planted refusals: stale revision, unoffered option, closed notice,
     // unknown id, an already-answered one, a note too long
@@ -107,7 +108,7 @@ fn only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape() {
         ("n2", 1, "keep", None, "no longer open"),
         ("nope", 1, "keep", None, "no such decision"),
     ] {
-        let e = answer(&rows, &answers, id, rev, opt, note, NOW).unwrap_err();
+        let e = answer(&rows, &answers, id, rev, opt, note, None, NOW).unwrap_err();
         assert!(e.contains(want), "{id}/{rev}/{opt}: {e}");
         // closed and unknown decisions are gone (410, the card leaves the
         // page); a changed revision or option asks for a reload (409)
@@ -115,12 +116,14 @@ fn only_an_open_current_offered_answer_is_made_and_it_has_the_schema_shape() {
         assert_eq!(warte::decisions::is_gone(&e), gone, "{e}");
     }
     let done = vec![json!({"notice_id": "n1", "revision": 2})];
-    let e = answer(&rows, &done, "n1", 2, "keep", None, NOW).unwrap_err();
+    let e = answer(&rows, &done, "n1", 2, "keep", None, None, NOW).unwrap_err();
     assert!(e.contains("already answered") && warte::decisions::is_gone(&e));
     let long = "x".repeat(2001);
-    assert!(answer(&rows, &answers, "n1", 2, "keep", Some(&long), NOW)
-        .unwrap_err()
-        .starts_with("note"));
+    assert!(
+        answer(&rows, &answers, "n1", 2, "keep", Some(&long), None, NOW)
+            .unwrap_err()
+            .starts_with("note")
+    );
 }
 
 // rivet: verifies REQ-DECIDE-002
@@ -456,4 +459,116 @@ fn the_why_line_stops_before_the_case_against() {
     assert_eq!(why_head("cheap and simple"), "cheap and simple");
     // a label inside a word is not a clause
     assert_eq!(why_head("NotAgainst: x"), "NotAgainst: x");
+}
+
+// rivet: verifies REQ-DECIDE-006
+#[test]
+fn an_answer_from_the_page_says_how_long_it_was_read_and_whether_that_was_quick() {
+    use warte::decisions::{expected_s, reading, ReadingIn};
+    // "Decide n1" and the labels Keep and Drop: 4 words, under the 10 s floor
+    let n = notice("n1", 2, &[], "open", "f");
+    assert_eq!(expected_s(&n), 10);
+    // 400 words at 200 per minute: 120 s
+    let mut long = n.clone();
+    long["body"] = Value::from(vec!["word"; 396].join(" "));
+    assert_eq!(expected_s(&long), 120);
+
+    let r = |a: f64, s: f64, v: u64| ReadingIn {
+        active_s: a,
+        span_s: s,
+        visits: v,
+    };
+    let now = at(NOW);
+    let q = reading(&long, r(30.4, 95.0, 2), now);
+    assert_eq!(q["active_s"], 30);
+    assert_eq!(q["span_s"], 95);
+    assert_eq!(q["visits"], 2);
+    assert_eq!(q["expected_s"], 120);
+    assert_eq!(q["quick"], true);
+    assert_eq!(q["read_at"], "2026-11-22T11:58:25Z");
+    assert_eq!(reading(&long, r(120.0, 120.0, 1), now)["quick"], false);
+    // a client's numbers are clamped, never trusted past a day or below 0
+    let bad = reading(&n, r(f64::NAN, -5.0, u64::MAX), now);
+    assert_eq!(
+        (bad["active_s"].as_u64(), bad["span_s"].as_u64()),
+        (Some(0), Some(0))
+    );
+    assert_eq!(bad["visits"], 1000);
+    assert_eq!(reading(&n, r(1e12, 1e12, 1), now)["active_s"], 86_400);
+    // span never less than the time on screen
+    assert_eq!(reading(&n, r(50.0, 3.0, 1), now)["span_s"], 50);
+
+    // answer() attaches it; an answer with no measurement has none
+    let rows = vec![("row-a".to_string(), notice("n1", 2, &[], "open", "f"))];
+    let (_, a) = answer(&rows, &[], "n1", 2, "keep", None, Some(r(4.0, 6.0, 1)), NOW).unwrap();
+    assert_eq!(a["reading"]["quick"], true, "{a}");
+    assert_eq!(a["reading"]["expected_s"], 10, "{a}");
+    let (_, a) = answer(&rows, &[], "n1", 2, "keep", None, None, NOW).unwrap();
+    assert!(a.get("reading").is_none(), "{a}");
+    // the page's JSON shape is what the route reads
+    let p: ReadingIn =
+        serde_json::from_value(json!({"active_s": 4, "span_s": 6.5, "visits": 1})).unwrap();
+    assert_eq!(p, r(4.0, 6.5, 1));
+}
+
+// rivet: verifies REQ-DECIDE-006
+#[test]
+fn a_reconfirm_revision_shows_the_earlier_answer_time_and_the_expected_time() {
+    let rows = vec![(
+        "row-a".to_string(),
+        notice("n1", 3, &["reconfirm"], "open", "f"),
+    )];
+    let answers = vec![
+        json!({"notice_id": "n1", "revision": 1, "answered_at": "2026-11-22T08:00:00Z"}),
+        json!({"notice_id": "n1", "revision": 2, "answered_at": "2026-11-22T10:00:00Z",
+               "reading": {"active_s": 4, "expected_s": 25, "quick": true}}),
+        json!({"notice_id": "n9", "revision": 2, "answered_at": "2026-11-22T11:00:00Z"}),
+    ];
+    let open = open(&rows, &answers, &ao());
+    assert_eq!(open.len(), 1);
+    let html = board(&open, &[], &[], at(NOW), warte::decisions::page);
+    let banner = html
+        .split(r#"<p class="d-reconfirm""#)
+        .nth(1)
+        .expect("a banner")
+        .split("</p>")
+        .next()
+        .unwrap();
+    assert!(
+        banner.contains(r#"<time datetime="2026-11-22T10:00:00Z""#),
+        "{banner}"
+    );
+    assert!(
+        banner.contains("after 4 s on screen; reading it takes about 25 s"),
+        "{banner}"
+    );
+    assert!(
+        html.find("d-reconfirm").unwrap() < html.find(r#"class="question""#).unwrap(),
+        "the banner comes before the question"
+    );
+    // without the tag, no banner even with an earlier answer
+    let plain = vec![("row-a".to_string(), notice("n1", 3, &[], "open", "f"))];
+    let html = board(
+        &open_of(&plain, &answers),
+        &[],
+        &[],
+        at(NOW),
+        warte::decisions::page,
+    );
+    assert!(!html.contains("d-reconfirm"), "{html}");
+    // an earlier answer with no reading: the banner without numbers
+    let bare = vec![answers[0].clone()];
+    let html = board(
+        &open_of(&rows, &bare),
+        &[],
+        &[],
+        at(NOW),
+        warte::decisions::page,
+    );
+    assert!(html.contains("You answered the earlier revision"), "{html}");
+    assert!(!html.contains("s on screen; reading"), "{html}");
+}
+
+fn open_of(rows: &[(String, Value)], answers: &[Value]) -> Vec<warte::decisions::Decision> {
+    open(rows, answers, &ao())
 }

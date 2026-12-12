@@ -736,6 +736,7 @@ details.internals > summary:focus-visible { outline: 2px solid var(--accent); ou
 .decision .decision-status:empty { display: none; }
 .decision .decision-status.err { color: var(--err); }
 .decision .d-answered { margin: 0; color: var(--ok); font-weight: 600; font-size: .86rem; }
+.decision .d-reconfirm { margin: .3rem 0; padding: .35rem .55rem; border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 10%, transparent); font-size: .86rem; }
 .decision details.d-more { font-size: .84rem; }
 .decision details.d-more > summary { cursor: pointer; color: var(--dim); font: .68rem var(--mono); letter-spacing: .12em; text-transform: uppercase; }
 .decision details.d-more[open] > summary { margin-bottom: .4rem; }

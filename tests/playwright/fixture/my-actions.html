@@ -46,7 +46,44 @@
     }
     card.remove();
   }
+  // pulseengine.eu#467: how long each card was on screen in a focused tab,
+  // since first sight, and how often it came into view. One tracker for the
+  // tab, so a refresh of this panel neither resets nor double-counts.
+  var W = window.__warteReading || (window.__warteReading = {vis: {}, obs: null, timer: null});
+  function key(card) { return "warte-reading:" + card.dataset.notice + ":" + card.dataset.revision; }
+  function load(k) {
+    try { var v = JSON.parse(sessionStorage.getItem(k)); if (v && v.first) return v; } catch (e) {}
+    return {first: Date.now(), active: 0, visits: 0};
+  }
+  function save(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  if (W.obs) W.obs.disconnect();
+  // a re-render is not a new visit: the first sighting after it compares
+  // with where the card was before
+  var prev = W.vis;
+  W.vis = {};
+  if ("IntersectionObserver" in window) {
+    W.obs = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        var k = key(e.target), was = k in W.vis ? W.vis[k] : !!prev[k];
+        W.vis[k] = e.isIntersecting;
+        if (e.isIntersecting && !was) { var v = load(k); v.visits += 1; save(k, v); }
+      });
+    }, {threshold: 0.5});
+  }
+  if (!W.timer) W.timer = setInterval(function () {
+    if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+    Object.keys(W.vis).forEach(function (k) {
+      if (!W.vis[k]) return;
+      var v = load(k); v.active += 1; save(k, v);
+    });
+  }, 1000);
+  function reading(card) {
+    var v = load(key(card));
+    return {active_s: v.active, span_s: (Date.now() - v.first) / 1000, visits: v.visits};
+  }
   root.querySelectorAll(".decision").forEach(function (card) {
+    if (W.obs) W.obs.observe(card);
+    save(key(card), load(key(card)));
     var s = card.querySelector(".decision-status");
     var buttons = card.querySelectorAll("button[data-option]");
     buttons.forEach(function (b) {
@@ -67,6 +104,7 @@
         }
         var req = {notice_id: card.dataset.notice, revision: Number(card.dataset.revision), option_id: b.dataset.option};
         if (note) req.note = note;
+        req.reading = reading(card);
         fetch("api/decisions/answer", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(req)})
           .then(function (r) { return r.text().then(function (t) {
             if (r.status === 410) {
@@ -98,7 +136,7 @@
     });
   });
 })();
-</script></section></section><section class="oa-panel" data-tab="chores" role="tabpanel"><h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p><p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p><p class="dim">Chores: P4 1.</p><h4>build-host</h4><ul class="owner-actions"><li class="owner-action p4 computer" data-id="open-1"><p class="prio">P4: mechanical (push), 3 h old</p><p><b>push example-org/tool</b> — a workflow file changed</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 3 h ago (2026-12-11 16:26 UTC)</span> · done when manual</p><pre class="command"><code>git push origin feat/x</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li></ul></section><section class="oa-panel" data-tab="blocked" role="tabpanel"><p class="empty">Nothing is blocked.</p></section><section class="oa-panel" data-tab="closed" role="tabpanel"><p class="dim">Closed in the last 7 days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed"><li class="owner-action-closed" data-id="closed-1"><b>merge example-org/tool</b> — every check passed · from a1 · you marked it done, 60 min ago (2026-12-11 18:26 UTC) <button type="button" class="btn-small" data-reopen>Reopen</button><span class="status" role="status"></span></li></ul></section><script>
+</script></section></section><section class="oa-panel" data-tab="chores" role="tabpanel"><h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p><p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p><p class="dim">Chores: P4 1.</p><h4>build-host</h4><ul class="owner-actions"><li class="owner-action p4 computer" data-id="open-1"><p class="prio">P4: mechanical (push), 3 h old</p><p><b>push example-org/tool</b> — a workflow file changed</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 3 h ago (<time datetime="2026-12-12T02:06:27Z" data-f="dt">2026-12-12 02:06 UTC</time>)</span> · done when manual</p><pre class="command"><code>git push origin feat/x</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li></ul></section><section class="oa-panel" data-tab="blocked" role="tabpanel"><p class="empty">Nothing is blocked.</p></section><section class="oa-panel" data-tab="closed" role="tabpanel"><p class="dim">Closed in the last 7 days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed"><li class="owner-action-closed" data-id="closed-1"><b>merge example-org/tool</b> — every check passed · from a1 · you marked it done, 60 min ago (<time datetime="2026-12-12T04:06:27Z" data-f="dt">2026-12-12 04:06 UTC</time>) <button type="button" class="btn-small" data-reopen>Reopen</button><span class="status" role="status"></span></li></ul></section><script>
 (function () {
   var root = document.getElementById("owner-actions");
   if (!root) return;

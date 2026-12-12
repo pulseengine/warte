@@ -2469,6 +2469,9 @@ struct AnswerRequest {
     option_id: String,
     #[serde(default)]
     note: Option<String>,
+    /// What the page measured (pulseengine.eu#467); absent from other clients.
+    #[serde(default)]
+    reading: Option<crate::decisions::ReadingIn>,
 }
 
 /// Answer a decision (REQ-DECIDE-001): the owner role only, from this
@@ -2504,6 +2507,7 @@ async fn api_decisions_answer(
         req.revision,
         &req.option_id,
         req.note.as_deref(),
+        req.reading,
         &now,
     ) {
         Ok(x) => x,

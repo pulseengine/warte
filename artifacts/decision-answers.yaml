@@ -188,3 +188,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T20:30:00Z
+
+  - id: REQ-DECIDE-006
+    type: requirement
+    title: An answer from the page says how long the card was read; a re-confirm shows why it is asked again
+    status: implemented
+    release: v1.6.82
+    description: "Seam pulseengine.eu#467 (provider warte v1.6.82; consumer rule, owner decision 2026-12-10: re-confirm a quick answer only before an irreversible step). The decisions page SHALL measure per card and revision, across the panel's refreshes and without counting a refresh as a visit: seconds the card is at least half on screen in a visible, focused tab; the time since it was first seen; and how often it came into view. An answer from the page SHALL carry reading {read_at, active_s, span_s, visits, expected_s, quick}, where warte clamps the page's numbers (0 to 86400 s, at most 1000 visits), sets span_s to at least active_s, computes expected_s itself as the words the card shows (title, question, body, the recommendation's why, each option's label, description, pros and cons) at 200 per minute with a 10 s floor, and quick = active_s < expected_s. An answer with no measurement carries no reading. A revision tagged reconfirm SHALL show, before its question, a banner with the earlier revision's answer time and, when it has one, its active_s and expected_s. Memory: one small object per answer; the page keeps one sessionStorage entry per card seen."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-DECIDE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T12:00:00Z
+
+  - id: TEST-DECIDE-006
+    type: verification
+    title: Reading numbers, clamping and quick; the reconfirm banner with and without numbers
+    status: implemented
+    release: v1.6.82
+    description: "tests/decisions.rs an_answer_from_the_page_says_how_long_it_was_read_and_whether_that_was_quick: expected_s is 10 for a 4-word card and 120 for 400 words; active 30.4 s of span 95 s with 2 visits gives 30, 95, 2, quick true and read_at 95 s before the answer; 120 of 120 is not quick; NaN, negative, u64::MAX visits and 1e12 s are clamped; span is raised to active; answer() attaches reading only when given one; the page's JSON shape deserializes. a_reconfirm_revision_shows_the_earlier_answer_time_and_the_expected_time: the banner names revision 2's answer (not revision 1 or another notice) with 4 s and 25 s, before the question; no banner without the tag; no numbers when the earlier answer has none. Fails with the earlier answer not attached. The page script was checked in a browser: active seconds rise once per second in a focused tab, and three re-renders keep visits at 1 without double counting."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T12:00:00Z

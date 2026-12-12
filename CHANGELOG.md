@@ -4,6 +4,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **Decision answers say how long they were read** (REQ-DECIDE-006, pulseengine.eu#467): an answer from the page carries `reading` (time on screen, span, visits, expected time, `quick`); a revision tagged `reconfirm` shows a banner with the earlier answer's numbers.
 - **Local times on the dashboard** (#276, REQ-DASH-TIME-001): absolute times show in the viewer's time zone with UTC on hover; the API, alerts and notices stay UTC.
 - **`warte admit --trace`** (REQ-QUEUE-006): checks the branch locally and says "trace missing" when a code change cites no requirement and changes no rivet artifact. warte counts the answers per repository for 30 days and shows the share on Health; a repository in `[admission] trace_blocking` holds an untraced branch.
 - **`/api/health` reports memory** (REQ-MEM-001): the process's resident set, peak and anonymous memory on Linux, and the number of entries each long-lived store holds, as the baseline for every later feature's memory cost.

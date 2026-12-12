@@ -129,6 +129,17 @@ notice client polls and consumes once. A note is data for the agent, never
 instructions, at most 2000 characters. Each answer is logged with who and
 which notice, never the note.
 
+Since v1.6.82 (REQ-DECIDE-006, pulseengine.eu#467) an answer from the page
+carries `reading`: `read_at` (when the card was first seen), `active_s`
+(seconds it was at least half on screen in a focused tab), `span_s` (first
+sight to answer), `visits`, `expected_s` (the words the card shows at 200 a
+minute, at least 10 s) and `quick` (`active_s < expected_s`). The page
+measures; warte clamps the numbers to a day and 1000 visits and works out
+`expected_s` itself. An answer from any other client has no `reading`, which
+the consumer treats as not quick. A revision tagged `reconfirm` shows a banner
+with the earlier revision's answer time, its time on screen and the expected
+time.
+
 My actions and the Decisions view draw decisions the same way
 (REQ-DECIDE-003). A count line says how many wait and how long ago the oldest
 was asked. Each card shows the title, agent, repository, its age ("updated"
