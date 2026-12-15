@@ -702,6 +702,57 @@ pub struct Done {
     /// Why the agent withdrew it; withdrawn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The owner's result (REQ-OWNERACT-021): `failed` only; absent is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    /// The owner's note for the agent (REQ-OWNERACT-021).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// How the owner's step went (REQ-OWNERACT-021).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Done,
+    Failed,
+}
+
+/// The longest owner note.
+pub const NOTE_MAX: usize = 4000;
+
+/// An owner note: at most [`NOTE_MAX`] characters, no control characters
+/// other than newline, carriage return and tab (REQ-OWNERACT-021).
+pub fn check_note(n: &str) -> Result<(), String> {
+    if n.chars().count() > NOTE_MAX {
+        return Err(format!("note: at most {NOTE_MAX} characters"));
+    }
+    if n.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err("note: no control characters other than newline and tab".into());
+    }
+    Ok(())
+}
+
+/// At intake only (REQ-OWNERACT-023): a push item whose `done_when` is
+/// branch-at must push exactly that commit to that branch, so its command
+/// must contain `<sha>:refs/heads/<branch>`. Stored items are not re-checked.
+pub fn check_push_refspec(a: &OwnerAction, done: &DoneWhen) -> Result<(), String> {
+    if a.action != Action::Push {
+        return Ok(());
+    }
+    let DoneWhen::BranchAt { branch, sha, .. } = done else {
+        return Ok(());
+    };
+    let want = format!("{sha}:refs/heads/{branch}");
+    if a.command.contains(&want) {
+        Ok(())
+    } else {
+        Err(format!(
+            "command: a push for branch-at must contain the refspec {want}; build it in bash or quote it, a shell modifier may have eaten part of it"
+        ))
+    }
 }
 
 /// The longest withdraw reason.
@@ -741,6 +792,16 @@ pub fn red_marks(command: &str) -> Vec<&'static str> {
         + command.matches(';').count();
     if chained + 1 > 2 {
         out.push("chains more than 2 commands");
+    }
+    // REQ-OWNERACT-023: `--force-with-lease=<ref>:` with nothing after the
+    // colon expects the branch not to exist
+    let empty_lease = command.split_whitespace().any(|w| {
+        w.trim_matches(|c| c == '\'' || c == '"')
+            .strip_prefix("--force-with-lease=")
+            .is_some_and(|v| v.ends_with(':'))
+    });
+    if empty_lease {
+        out.push("expects the branch to be absent");
     }
     out
 }

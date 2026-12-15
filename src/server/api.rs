@@ -1695,9 +1695,10 @@ struct CaptureDataRequest {
 /// The agent_data kinds `POST /api/agents/{id}/data` refuses: a chat
 /// decision record (`decisions:record`, REQ-DECIDE-005) and an owner-action
 /// resolution (the owner's Done, warte's own check, or the withdraw route).
-pub const RESERVED_KINDS: [&str; 2] = [
+pub const RESERVED_KINDS: [&str; 3] = [
     crate::decisions::recorded::KIND,
     crate::owneractions::DONE_KIND,
+    crate::owneractions::pickup::KIND,
 ];
 
 async fn capture_data(
@@ -1768,6 +1769,7 @@ async fn query_data(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
     Query(params): Query<QueryDataParams>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let limit = params.limit.unwrap_or(100).min(1000);
 
@@ -1799,6 +1801,7 @@ async fn query_data(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     };
+    record_own_pickups(&state, &agent_id, &headers, &rows).await;
 
     Ok(Json(serde_json::json!({
         "agent_id": agent_id,
@@ -1812,6 +1815,42 @@ async fn query_data(
             })
         }).collect::<Vec<_>>(),
     })))
+}
+
+/// REQ-OWNERACT-024: when the agent that owns this row reads its answers or
+/// owner-action resolutions with its own warte token, record each picked up.
+/// Another agent's token (agents:any included), a browser session or no
+/// token records nothing.
+async fn record_own_pickups(
+    state: &AppState,
+    agent_row: &str,
+    headers: &axum::http::HeaderMap,
+    rows: &[(String, String, String, String)],
+) {
+    let pairs: Vec<(String, String)> = rows
+        .iter()
+        .filter(|(_, dt, _, _)| dt == "answer.v1" || dt == crate::owneractions::DONE_KIND)
+        .map(|(_, dt, c, _)| (dt.clone(), c.clone()))
+        .collect();
+    if pairs.is_empty() {
+        return;
+    }
+    let Some(token) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|t| t.starts_with("warte1."))
+    else {
+        return;
+    };
+    let Ok(p) = state.tokens.verify_token(token) else {
+        return;
+    };
+    if !matches!(state.agents.get(agent_row).await, Ok(Some(a)) if a.name == p.agent_id) {
+        return;
+    }
+    let items = crate::owneractions::pickup::read_items(&pairs);
+    crate::owneractions::pickup::record(state, agent_row, &items).await;
 }
 
 // ── Access control ──────────────────────────────────────────────────
@@ -2435,12 +2474,14 @@ pub async fn decisions_partial(
     let recent = answered_all(&state, &rows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&rows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
+    let picked = crate::owneractions::pickup::all(&state).await;
     let csrf = state.tokens.csrf_token(&session);
     axum::response::Html(crate::decisions::page(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
         closed: &closed,
         last_seen: &last_seen,
+        picked: &picked,
         csrf: &csrf,
         now_s: now,
     }))
@@ -2576,6 +2617,10 @@ async fn api_agent_owner_action(
         Ok(d) => d,
         Err(e) => return plain(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
+    // at intake only, so nothing already queued disappears (REQ-OWNERACT-023)
+    if let Err(e) = oa::check_push_refspec(&a, &dw) {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
+    }
     let (_, mine) = inbox_scope(&state, &name).await;
     let Some(agent_row) = mine.iter().next().cloned() else {
         return plain(StatusCode::CONFLICT, "register the agent first");
@@ -2829,6 +2874,7 @@ async fn api_agent_rerun(
 async fn api_agent_owner_actions(
     State(state): State<AppState>,
     Path(name): Path<String>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
 ) -> axum::response::Response {
     use crate::owneractions as oa;
     let (_, mine) = inbox_scope(&state, &name).await;
@@ -2840,6 +2886,26 @@ async fn api_agent_owner_actions(
         .chain(f.resolved.iter())
         .filter(|i| mine.contains(&i.agent_row))
         .collect();
+    // REQ-OWNERACT-024: the posting agent's own token read its resolutions;
+    // agents:any reading another agent's list marks nothing
+    if auth.is_some_and(|a| a.agent_id == name) {
+        let mut by_row: std::collections::BTreeMap<&str, Vec<oa::pickup::Read>> =
+            Default::default();
+        for i in items.iter().filter(|i| {
+            i.resolved
+                .as_ref()
+                .is_some_and(|d| d.resolved_by != oa::ResolvedBy::Withdrawn)
+        }) {
+            by_row.entry(i.agent_row.as_str()).or_default().push((
+                oa::pickup::OWNER_ACTION,
+                i.id.clone(),
+                None,
+            ));
+        }
+        for (row, v) in by_row {
+            oa::pickup::record(&state, row, &v).await;
+        }
+    }
     Json(serde_json::json!({ "items": items })).into_response()
 }
 
@@ -2883,11 +2949,13 @@ pub async fn owner_actions_partial(
     let recent = answered_all(&state, &drows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&drows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
+    let picked = crate::owneractions::pickup::all(&state).await;
     let decisions = crate::decisions::view(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
         closed: &closed,
         last_seen: &last_seen,
+        picked: &picked,
         csrf: &csrf,
         now_s: now,
     });
@@ -2907,10 +2975,12 @@ pub async fn owner_actions_partial(
     keys.extend(f.open.iter().map(|i| format!("o:{}:{}", i.id, i.state)));
     keys.extend(f.resolved.iter().map(|i| format!("r:{}", i.id)));
     keys.extend(f.refused.iter().map(|(r, n)| format!("f:{r}:{n}")));
+    // a pickup (REQ-OWNERACT-024) updates the marks
+    keys.push(format!("p:{}", picked.len()));
     let rev = oa::revision(keys.iter().map(String::as_str));
     let owner = who.role == crate::login::Role::Owner;
     let blocked = oa::blocked_view(&f, &names);
-    let closed = oa::closed_view(&f, &names, now, owner);
+    let closed = oa::closed_view_marked(&f, &names, now, owner, Some((&picked, &last_seen)));
     let html = oa::ranked_view(
         &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
     );
@@ -3002,6 +3072,12 @@ async fn ranked_chores(
 #[serde(deny_unknown_fields)]
 struct OwnerActionDoneRequest {
     id: String,
+    /// `done` or `failed` (REQ-OWNERACT-021); Done only.
+    #[serde(default)]
+    outcome: Option<String>,
+    /// The owner's note for the agent (REQ-OWNERACT-021); Done only.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// The owner marks an action done (REQ-OWNERACT-002): the owner role only,
@@ -3037,6 +3113,10 @@ async fn api_owner_action_done(
     let (agent_row, done) = match oa::mark_done(&f.open, &req.id, &now) {
         Ok(x) => x,
         Err(e) => return plain(StatusCode::CONFLICT, &e),
+    };
+    let done = match oa::with_result(done, req.outcome.as_deref(), req.note.as_deref()) {
+        Ok(d) => d,
+        Err(e) => return plain(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
     let content = serde_json::to_value(&done).unwrap_or(serde_json::Value::Null);
     if !oa::resolve::put(&state, &agent_row, oa::DONE_KIND, &content).await {

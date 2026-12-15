@@ -2367,7 +2367,7 @@ fn v3_item(command: &str, after: &[&str]) -> Value {
 
 fn v3_push(expect: &str, new: &str, command: &str) -> Value {
     json!({"schema_version": 3, "action": "push", "repo": "example-org/tool",
-        "machine": "build-host", "command": command, "why": "the fix is ready",
+        "machine": "build-host", "command": format!("{command} {new}:refs/heads/main"), "why": "the fix is ready",
         "done_when": format!("branch-at:example-org/tool:main:{new}"),
         "unblocks": "the fix lands", "expect_sha": expect})
 }
@@ -2742,4 +2742,234 @@ async fn my_actions_carries_a_revision_that_changes_only_with_what_it_lists() {
     // the page polls itself only with a revision, and keeps the phone filter
     let page = owner_actions_page(&s, &owner).await;
     assert!(page.contains("root.dataset.rev") && page.contains("warte.myactions.phone"));
+}
+
+// rivet: verifies REQ-OWNERACT-021
+// rivet: verifies REQ-OWNERACT-023
+#[tokio::test]
+async fn an_owner_result_with_a_note_reaches_the_posting_agent() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    let item = |n: u32| {
+        json!({"schema_version": 1, "action": "rerun", "repo": "example-org/tool",
+            "machine": "any", "command": format!("gh run rerun {n}"), "why": "red",
+            "done_when": "manual"})
+    };
+    let a = post_owner_action(&s, "a1", &s.reader, &item(1)).await.1["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let b = post_owner_action(&s, "a1", &s.reader, &item(2)).await.1["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let csrf = page_csrf(&owner_actions_page(&s, &owner).await);
+    let done = |body: Value| {
+        let (owner, csrf) = (owner.clone(), csrf.clone());
+        let s = &s;
+        async move { post_owner_done(s, &owner, Some(&csrf), Some("http://SELF"), &body).await }
+    };
+    // planted: a note too long, a control character, an unknown outcome
+    for bad in [
+        json!({"id": a, "outcome": "failed", "note": "x".repeat(4001)}),
+        json!({"id": a, "note": "red \u{1b}[31m"}),
+        json!({"id": a, "outcome": "maybe"}),
+    ] {
+        assert_eq!(done(bad).await, 422);
+    }
+    assert!(list_owner_actions(&s, "a1", &s.reader)
+        .await
+        .iter()
+        .all(|i| i["resolved"].is_null()));
+    assert_eq!(
+        done(json!({"id": a, "outcome": "failed", "note": "error: rejected\nstale info"})).await,
+        201
+    );
+    assert_eq!(done(json!({"id": b, "outcome": "done"})).await, 201);
+    let mine = list_owner_actions(&s, "a1", &s.reader).await;
+    let r = |id: &str| mine.iter().find(|i| i["id"] == id).unwrap()["resolved"].clone();
+    assert_eq!(r(&a)["outcome"], "failed");
+    assert_eq!(r(&a)["note"], "error: rejected\nstale info");
+    // a plain done is stored as before: no outcome, no note
+    let keys: Vec<String> = r(&b).as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["at", "id", "resolved_by", "schema_version"]);
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(
+        page.contains("you marked it: didn&#39;t work")
+            || page.contains("you marked it: didn't work"),
+        "{page}"
+    );
+    assert!(page.contains("error: rejected\nstale info"), "{page}");
+
+    // REQ-OWNERACT-023: a push whose refspec lost ":r" is refused at intake
+    let sha = "5a7ef".repeat(8);
+    let push = |cmd: String| {
+        json!({"schema_version": 3, "action": "push", "repo": "example-org/tool",
+            "machine": "build-host", "command": cmd, "why": "lane branch", "unblocks": "the lane lands",
+            "done_when": format!("branch-at:example-org/tool:lane/x:{sha}")})
+    };
+    let (code, v) = post_owner_action(
+        &s,
+        "a1",
+        &s.reader,
+        &push(format!("git push origin {sha}efs/heads/lane/x")),
+    )
+    .await;
+    assert_eq!(code, 422, "{v}");
+    assert!(
+        v.as_str()
+            .unwrap()
+            .contains(&format!("{sha}:refs/heads/lane/x")),
+        "{v}"
+    );
+    assert_eq!(
+        list_owner_actions(&s, "a1", &s.reader).await.len(),
+        2,
+        "nothing stored"
+    );
+    let (code, v) = post_owner_action(
+        &s,
+        "a1",
+        &s.reader,
+        &push(format!("git push origin {sha}:refs/heads/lane/x")),
+    )
+    .await;
+    assert_eq!(code, 201, "{v}");
+}
+
+async fn pickups(s: &Server, row: &str) -> usize {
+    let v: Value = client()
+        .get(format!(
+            "{}/api/agents/{row}/data?data_type=picked-up.v1",
+            s.base
+        ))
+        .bearer_auth(&s.reader_any)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    v["count"].as_u64().unwrap() as usize
+}
+
+// rivet: verifies REQ-OWNERACT-024
+#[tokio::test]
+async fn only_the_posting_agents_own_read_marks_a_pickup() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let row = register(&s, "a1", &s.reader).await;
+    register(&s, "ops", &s.reader_any).await;
+    // a chore, marked done by the owner
+    let item = json!({"schema_version": 1, "action": "rerun", "repo": "example-org/tool",
+        "machine": "any", "command": "gh run rerun 1", "why": "red", "done_when": "manual"});
+    let id = post_owner_action(&s, "a1", &s.reader, &item).await.1["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // a decision, answered by the owner
+    let notice = json!({"schema_version": 2, "id": "n1", "kind": "needs-decision", "revision": 1,
+        "created_at": "2026-12-15T01:00:00Z", "agent": "a1", "title": "Pick one",
+        "repo": "example-org/tool", "status": "open", "recommended": "a",
+        "options": [{"id": "a", "label": "A", "description": "", "pros": [], "cons": []},
+                    {"id": "b", "label": "B", "description": "", "pros": [], "cons": []}]});
+    let post = |kind: &str, content: String| {
+        client()
+            .post(format!("{}/api/agents/{row}/data", s.base))
+            .bearer_auth(&s.reader)
+            .json(&json!({"data_type": kind, "content": content}))
+            .send()
+    };
+    assert!(post("notice.v1", notice.to_string())
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    // planted: an agent writes its own pickup through the data route
+    let fake = json!({"schema_version": 1, "kind": "answer", "id": "n1", "revision": 1, "at": "2026-12-15T01:00:00Z"});
+    assert_eq!(
+        post("picked-up.v1", fake.to_string())
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let csrf = page_csrf(&owner_actions_page(&s, &owner).await);
+    assert_eq!(
+        post_owner_done(
+            &s,
+            &owner,
+            Some(&csrf),
+            Some("http://SELF"),
+            &json!({"id": id})
+        )
+        .await,
+        201
+    );
+    let (code, t) = post_answer(
+        &s,
+        &owner,
+        Some(&csrf),
+        Some("http://SELF"),
+        &json!({"notice_id": "n1", "revision": 1, "option_id": "a"}),
+    )
+    .await;
+    assert_eq!(code, 201, "{t}");
+    let not_yet = |p: &str| p.matches("not picked up yet").count();
+    let page = owner_actions_page(&s, &owner).await;
+    assert_eq!(not_yet(&page), 2, "{page}");
+
+    // reads that are not the posting agent's own mark nothing
+    let _ = client()
+        .post(format!("{}/api/agents/a1/owner-actions/list", s.base))
+        .bearer_auth(&s.reader_any)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    for bearer in [&s.reader_any, &s.reader2] {
+        let _ = client()
+            .get(format!(
+                "{}/api/agents/{row}/data?data_type=answer.v1",
+                s.base
+            ))
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .unwrap();
+    }
+    let _ = client()
+        .get(format!("{}/api/agents/{row}/data", s.base))
+        .header("Cookie", &owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pickups(&s, &row).await, 0);
+    assert_eq!(not_yet(&owner_actions_page(&s, &owner).await), 2);
+
+    // the posting agent's own list and its own read of the answer do, once
+    let _ = list_owner_actions(&s, "a1", &s.reader).await;
+    assert_eq!(pickups(&s, &row).await, 1);
+    for _ in 0..2 {
+        let r = client()
+            .get(format!(
+                "{}/api/agents/{row}/data?data_type=answer.v1",
+                s.base
+            ))
+            .bearer_auth(&s.reader)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+    }
+    let _ = list_owner_actions(&s, "a1", &s.reader).await;
+    assert_eq!(pickups(&s, &row).await, 2, "one row per item");
+    let page = owner_actions_page(&s, &owner).await;
+    assert_eq!(not_yet(&page), 0, "{page}");
+    assert_eq!(page.matches(r#"class="pickup ok""#).count(), 2, "{page}");
 }

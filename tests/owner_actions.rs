@@ -859,6 +859,7 @@ fn decisions_view(open: &[warte::decisions::Decision]) -> String {
         answered: &[],
         closed: &[],
         last_seen: &BTreeMap::new(),
+        picked: &Default::default(),
         csrf: "tok",
         now_s: 0,
     })
@@ -2350,4 +2351,121 @@ async fn the_poster_withdraws_its_own_item_and_what_waits_on_it_stays_blocked() 
     );
     assert!(!html.contains("data-reopen"), "{html}");
     assert!(reopenable(&f, "i0", NOW).unwrap_err().contains("withdrew"));
+}
+
+// The two push commands that failed on 2026-12-12 (REQ-OWNERACT-023).
+fn push_item(command: &str) -> OwnerAction {
+    OwnerAction {
+        schema_version: 3,
+        unblocks: Some("the lane lands".into()),
+        action: Action::Push,
+        command: command.into(),
+        url: None,
+        done_when: format!("branch-at:example-org/tool:lane/x:{}", "5a7ef".repeat(8)),
+        ..good()
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-023
+#[test]
+fn a_push_refspec_is_checked_against_its_branch_at_intake() {
+    use warte::owneractions::check_push_refspec;
+    let sha = "5a7ef".repeat(8);
+    let ok = push_item(&format!("git push origin {sha}:refs/heads/lane/x"));
+    let dw = ok.check(None).unwrap();
+    assert!(check_push_refspec(&ok, &dw).is_ok());
+    // planted: zsh's :r modifier ate ":r" from "$sha:refs/heads/…"
+    let mangled = push_item(&format!("git push origin {sha}efs/heads/lane/x"));
+    let dw = mangled.check(None).unwrap();
+    let e = check_push_refspec(&mangled, &dw).unwrap_err();
+    assert!(
+        e.starts_with("command") && e.contains(&format!("{sha}:refs/heads/lane/x")),
+        "{e}"
+    );
+    // another branch is refused too
+    let other = push_item(&format!("git push origin {sha}:refs/heads/lane/y"));
+    assert!(check_push_refspec(&other, &other.check(None).unwrap()).is_err());
+    // not checked: a push done manually, and a merge
+    let manual = OwnerAction {
+        done_when: "manual".into(),
+        ..push_item("git push origin feat/x")
+    };
+    assert!(check_push_refspec(&manual, &manual.check(None).unwrap()).is_ok());
+    assert!(check_push_refspec(&good(), &good().check(None).unwrap()).is_ok());
+}
+
+// rivet: verifies REQ-OWNERACT-023
+#[test]
+fn an_empty_lease_is_marked_and_a_lease_with_a_value_is_not() {
+    let mark = "expects the branch to be absent";
+    for bad in [
+        "git push --force-with-lease=refs/heads/lane/figures: origin x:refs/heads/lane/figures",
+        "git push '--force-with-lease=refs/heads/x:' origin a:refs/heads/x",
+        "git push \"--force-with-lease=refs/heads/x:\" origin a:refs/heads/x",
+    ] {
+        assert!(red_marks(bad).contains(&mark), "{bad}");
+    }
+    for ok in [
+        "git push --force-with-lease=refs/heads/x:441adc8c origin a:refs/heads/x",
+        "git push --force-with-lease origin a:refs/heads/x",
+        "git push origin a:refs/heads/x",
+    ] {
+        assert!(!red_marks(ok).contains(&mark), "{ok}");
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-021
+#[test]
+fn an_owner_result_is_checked_and_a_plain_done_serializes_as_before() {
+    use warte::owneractions::{check_note, with_result, Done, Outcome, NOTE_MAX};
+    let base = Done {
+        schema_version: 1,
+        id: "i1".into(),
+        resolved_by: ResolvedBy::Owner,
+        at: "2026-12-15T10:00:00Z".into(),
+        reason: None,
+        outcome: None,
+        note: None,
+    };
+    // byte-identical to v1.6.81's row
+    let plain = with_result(base.clone(), Some("done"), Some("  ")).unwrap();
+    assert_eq!(
+        serde_json::to_string(&plain).unwrap(),
+        r#"{"schema_version":1,"id":"i1","resolved_by":"owner","at":"2026-12-15T10:00:00Z"}"#
+    );
+    assert_eq!(with_result(base.clone(), None, None).unwrap(), plain);
+    let failed = with_result(base.clone(), Some("failed"), Some("line 1\nline 2\tx")).unwrap();
+    assert_eq!(failed.outcome, Some(Outcome::Failed));
+    assert_eq!(failed.note.as_deref(), Some("line 1\nline 2\tx"));
+    let v = serde_json::to_value(&failed).unwrap();
+    assert_eq!(
+        (v["outcome"].as_str(), v["note"].as_str()),
+        (Some("failed"), Some("line 1\nline 2\tx"))
+    );
+    // the limits
+    assert!(check_note(&"é".repeat(NOTE_MAX)).is_ok());
+    assert!(with_result(base.clone(), None, Some(&"x".repeat(NOTE_MAX + 1))).is_err());
+    assert!(with_result(base.clone(), None, Some("colour \u{1b}[31m")).is_err());
+    assert!(with_result(base, Some("maybe"), None)
+        .unwrap_err()
+        .starts_with("outcome"));
+}
+
+// rivet: verifies REQ-OWNERACT-024
+#[test]
+fn the_pickup_mark_says_picked_up_or_not_yet_and_turns_amber_after_a_day() {
+    use warte::owneractions::pickup::{mark_html, LATE_S};
+    let now = 2_000_000_000;
+    assert!(mark_html(Some(now - 60), now - 600, Some(now), now).contains("picked up"));
+    let fresh = mark_html(None, now - 3600, Some(now - 7200), now);
+    assert!(
+        fresh.contains("not picked up yet · agent last seen 2 h ago"),
+        "{fresh}"
+    );
+    assert!(!fresh.contains("late"));
+    let late = mark_html(None, now - LATE_S - 1, None, now);
+    assert!(
+        late.contains(r#"class="pickup late""#) && late.contains("agent not seen"),
+        "{late}"
+    );
 }

@@ -32,6 +32,7 @@ fn board(
         answered,
         closed,
         last_seen: &std::collections::BTreeMap::new(),
+        picked: &Default::default(),
         csrf: "tok",
         now_s,
     })
@@ -272,6 +273,7 @@ fn the_card_shows_title_question_options_and_age_and_folds_the_rest() {
         answered: &[],
         closed: &[],
         last_seen: &seen,
+        picked: &Default::default(),
         csrf: "tok",
         now_s: now,
     });

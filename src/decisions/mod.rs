@@ -315,6 +315,8 @@ pub fn prio(d: &Decision) -> (u8, &'static str) {
 pub struct Answered {
     pub notice: Value,
     pub answer: Value,
+    /// The asking agent's row; None for a decision recorded from chat.
+    pub agent_row: Option<String>,
 }
 
 /// How many days the Decisions view lists answered decisions.
@@ -360,12 +362,12 @@ pub fn rel_ago(t: i64, now_s: i64) -> String {
 /// The decisions answered in the last [`ANSWERED_DAYS`], newest first, with
 /// the notice revision each answer was for.
 pub fn answered_recent(rows: &[(String, Value)], answers: &[Value], now_s: i64) -> Vec<Answered> {
-    let mut by_rev: BTreeMap<(String, u64), Value> = BTreeMap::new();
-    for (_, n) in rows {
+    let mut by_rev: BTreeMap<(String, u64), (String, Value)> = BTreeMap::new();
+    for (row, n) in rows {
         if let (Some(id), Some(rev)) = (n["id"].as_str(), n["revision"].as_u64()) {
             by_rev
                 .entry((id.to_string(), rev))
-                .or_insert_with(|| n.clone());
+                .or_insert_with(|| (row.clone(), n.clone()));
         }
     }
     let mut out: Vec<Answered> = answers
@@ -381,9 +383,10 @@ pub fn answered_recent(rows: &[(String, Value)], answers: &[Value], now_s: i64) 
                 a["notice_id"].as_str()?.to_string(),
                 a["revision"].as_u64()?,
             );
-            by_rev.get(&key).map(|n| Answered {
+            by_rev.get(&key).map(|(row, n)| Answered {
                 notice: n.clone(),
                 answer: a.clone(),
+                agent_row: Some(row.clone()),
             })
         })
         .collect();
@@ -540,6 +543,8 @@ pub struct Board<'a> {
     pub closed: &'a [Closed],
     /// The asking agents' last sign of life (epoch seconds), by agents row id.
     pub last_seen: &'a BTreeMap<String, i64>,
+    /// Pickups by (agents row, key) (REQ-OWNERACT-024).
+    pub picked: &'a BTreeMap<(String, String), i64>,
     pub csrf: &'a str,
     pub now_s: i64,
 }
@@ -759,8 +764,25 @@ fn done(b: &Board) -> String {
             } else {
                 via
             };
+            // REQ-OWNERACT-024: whether the asking agent has read it
+            let pickup = match (&r.agent_row, r.answer["notice_id"].as_str(), r.answer["revision"].as_u64()) {
+                (Some(row), Some(id), Some(rev)) if !recorded => {
+                    let since = r.answer["answered_at"].as_str().and_then(epoch).unwrap_or(b.now_s);
+                    let k = crate::owneractions::pickup::key(crate::owneractions::pickup::ANSWER, id, Some(rev));
+                    format!(
+                        "<br>{}",
+                        crate::owneractions::pickup::mark_html(
+                            b.picked.get(&(row.clone(), k)).copied(),
+                            since,
+                            b.last_seen.get(row).copied(),
+                            b.now_s,
+                        )
+                    )
+                }
+                _ => String::new(),
+            };
             format!(
-                r#"<tr{}><td>{}<br><span class="dim">{}</span>{offered}</td><td>{}{note}</td><td>{}</td><td>{via}</td></tr>"#,
+                r#"<tr{}><td>{}<br><span class="dim">{}</span>{offered}</td><td>{}{note}</td><td>{}{pickup}</td><td>{via}</td></tr>"#,
                 if recorded { r#" class="recorded""# } else { "" },
                 esc(n["title"].as_str().unwrap_or("")),
                 esc(n["agent"].as_str().unwrap_or("")),

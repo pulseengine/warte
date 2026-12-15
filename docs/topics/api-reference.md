@@ -95,7 +95,7 @@ GET  /api/agents                    # list all agents
 POST /api/agents/register           # register an agent, or get its id again
 GET  /api/agents/{id}               # get agent details
 POST /api/agents/{id}/heartbeat     # record heartbeat
-POST /api/agents/{id}/data          # capture agent data; not decision-recorded.v1 or owner-action-done.v1 (403)
+POST /api/agents/{id}/data          # capture agent data; not decision-recorded.v1, owner-action-done.v1 or picked-up.v1 (403)
 GET  /api/agents/{id}/data          # query agent data
 ```
 
@@ -159,7 +159,7 @@ POST /api/agents/{name}/owner-actions        # right owner_actions:write (or age
 POST /api/agents/{name}/owner-actions/list   # right owner_actions:write (or agents:data); its own items, stale ones included
 POST /api/agents/{name}/owner-actions/withdraw  {"id", "reason"}  # same rights; its own item only (REQ-OWNERACT-019)
 GET  /api/owner-actions                      # signed-in; open items with state and waiting_on, stale ones left out
-POST /api/owner-actions/done  {"id": "..."}  # the owner, this origin, the session's CSRF token
+POST /api/owner-actions/done  {"id": "...", "outcome"?: "done"|"failed", "note"?: "..."}  # the owner, this origin, the session's CSRF token
 ```
 
 The agent routes are bound to the token's own agent name. See

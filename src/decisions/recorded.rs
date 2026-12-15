@@ -117,6 +117,7 @@ impl Record {
     /// question as its title, the answer as the chosen option.
     pub fn answered(&self, recorder: &str) -> Answered {
         Answered {
+            agent_row: None,
             notice: json!({
                 "title": self.question,
                 "agent": recorder,

@@ -794,8 +794,8 @@ li.owner-action .oa-undo { margin-left: .4rem; }
 /* REQ-OWNERACT-018: steps only the computer can do, and the phone-only filter */
 li.owner-action .mark.computer { font: 700 .64rem var(--mono); letter-spacing: .06em; padding: .1rem .45rem; border: 1px dashed var(--dim); border-radius: 4px; color: var(--dim); white-space: nowrap; }
 #owner-actions.phone-only li.owner-action.computer { display: none; }
-/* REQ-OWNERACT-020: new or changed items while the owner is mid-action */
-#owner-actions .oa-new { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: .4rem .8rem; margin: .4rem 0; }
+/* REQ-OWNERACT-020: new or changed items while the owner is mid-action; floats, so the list under the hand does not move (REQ-OWNERACT-022) */
+#owner-actions .oa-new { position: fixed; right: 1rem; bottom: 1rem; z-index: 50; max-width: calc(100vw - 2rem); background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: .4rem .8rem; margin: 0; box-shadow: 0 4px 16px rgba(0,0,0,.4); }
 /* REQ-DECIDE-005: answered in chat, recorded afterwards */
 .d-table .mark.recorded { font: 700 .64rem var(--mono); padding: .1rem .45rem; border: 1px dashed var(--dim); border-radius: 4px; color: var(--dim); white-space: nowrap; }
 
@@ -824,3 +824,15 @@ li.owner-action pre.command, #owner-actions pre.command { white-space: pre-wrap;
 .oa-tab .n { color: inherit; opacity: .8; }
 .oa-tab .p1 { margin-left: .35rem; font: 700 .62rem var(--mono); padding: .05rem .35rem; border-radius: 4px; background: rgba(255, 77, 106, .15); color: var(--err); }
 #owner-actions.oa-tabbed .oa-panel:not(.on) { display: none; }
+/* REQ-OWNERACT-021: the result form; REQ-OWNERACT-022: a done card stays as a stub */
+li.owner-action .oa-form { margin: .4rem 0; padding: .5rem .6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+li.owner-action .oa-form textarea { width: 100%; box-sizing: border-box; font: .8rem var(--mono); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: .35rem .5rem; }
+li.owner-action.oa-stub { box-sizing: border-box; display: flex; align-items: center; overflow: hidden; }
+li.owner-action.oa-stub .oa-stub-text { color: var(--ok); font-weight: 700; }
+li.owner-action.oa-stub.failed { border-left-color: var(--err); }
+li.owner-action.oa-stub.failed .oa-stub-text { color: var(--err); }
+li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; white-space: pre-wrap; word-break: break-word; max-height: 12rem; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); }
+/* REQ-OWNERACT-024: picked up by the agent, or not yet (amber after 24 h) */
+.pickup { font: .7rem var(--mono); color: var(--dim); white-space: nowrap; }
+.pickup.ok { color: var(--ok); }
+.pickup.late { color: var(--amber); font-weight: 700; }

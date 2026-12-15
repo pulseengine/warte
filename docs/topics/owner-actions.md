@@ -107,6 +107,20 @@ An `agent_data` row on the posting agent; `warte agent action list` shows it.
 - **The owner** marks an item done in My actions
   (`POST /api/owner-actions/done` with `{"id": …}`): a signed-in owner, from
   this origin, with the session's CSRF token, for an open item only.
+  Since v1.6.82 (REQ-OWNERACT-021) Done asks how it went: `"outcome": "done"`
+  or `"failed"` ("Didn't work"), and an optional `"note"` of at most 4000
+  characters (newlines and tabs allowed, no other control characters; 422
+  otherwise). The resolution then carries them:
+
+  ```json
+  {"schema_version": 1, "id": "<item id>", "resolved_by": "owner", "at": "2026-12-15T10:00:00Z",
+   "outcome": "failed", "note": "error: stale info"}
+  ```
+
+  A plain Done stores neither key, as before. A `warte` older than v1.6.82
+  refuses a resolution with these keys, so agents should run the new version.
+  The posting agent decides what follows a failed step and posts a new item
+  if needed.
 - **The posting agent** withdraws its own item when it no longer applies
   (since v1.6.81, REQ-OWNERACT-019):
 
@@ -330,3 +344,28 @@ the only stored schedule. Without `[notify]` or a schedule nothing is sent.
 account = "example-org"
 owner = "owner-login-subject"   # whose attention schedule times the notice
 ```
+
+## Picked up (since v1.6.82, REQ-OWNERACT-024)
+
+warte records when the posting agent has read the outcome of its item: the
+answer to its decision (`GET /api/agents/{id}/data` of its `answer.v1` rows) or
+the resolution of its owner action (`warte agent action list`, or a GET of its
+`owner-action-done.v1` rows), read with that agent's own token. It stores one
+`picked-up.v1` row per item on the agent; `POST /api/agents/{id}/data` refuses
+that kind. A read by another agent, `agents:any` included, or by a browser
+session marks nothing.
+
+Answered (Decisions) and Recently closed show "picked up <time>" or "not
+picked up yet · agent last seen <age>"; the mark turns amber 24 h after the
+answer. Withdrawn items and decisions recorded from chat have no mark. warte
+only knows the read; whether the agent acted on it is not shown.
+
+## Push commands (since v1.6.82, REQ-OWNERACT-023)
+
+A push item whose `done_when` is `branch-at:<repo>:<branch>:<sha>` must have a
+command containing `<sha>:refs/heads/<branch>`; otherwise the post gets 422
+naming that refspec. Build the refspec in bash or quote it: in zsh,
+`$sha:refs/…` loses `:r` to a history modifier. Items queued before are not
+re-checked. A command with an empty lease (`--force-with-lease=<ref>:`, which
+means "the branch must not exist") is shown with the red mark "expects the
+branch to be absent".
