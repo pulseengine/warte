@@ -573,7 +573,7 @@ artifacts:
   - id: REQ-OWNERACT-021
     type: requirement
     title: The owner says how a chore went, Done or Didn't work, with an optional note that reaches the posting agent
-    status: implemented
+    status: verified
     release: v1.6.82
     description: "Owner feedback 2026-12-12: a chore could only be marked Done, so a step that failed, or its output, never reached the agent. Done SHALL open a small form with two buttons, 'Done' and 'Didn't work', an optional multi-line note of at most 4000 characters, and a line saying not to paste secrets. The 10 s Undo stays. The owner's resolution (owner-action-done.v1) SHALL gain optional `outcome` (`failed` only; absent means done) and `note`; a resolution without either SHALL serialize exactly as before. A note over 4000 characters, or with control characters other than newline, carriage return and tab, SHALL be refused with 422 and store nothing; `outcome` other than `done` or `failed` SHALL be refused the same way. 'Didn't work' closes the item: the agent reads the outcome and note from `warte agent action list` and decides the next step. Recently closed SHALL show the outcome and the note. Memory: the note's bytes on one row."
     fields:
@@ -590,7 +590,7 @@ artifacts:
   - id: TEST-OWNERACT-021
     type: verification
     title: A Didn't work with a note reaches the posting agent; a long note is refused; a plain Done is unchanged
-    status: draft
+    status: verified
     release: v1.6.82
     description: "tests/auth.rs an_owner_result_with_a_note_reaches_the_posting_agent: the owner marks one item 'failed' with a two-line note and the agent's list shows outcome and note; a second plain Done stores a row byte-identical to v1.6.81's (no outcome, no note); a 4001-character note, a note with an escape character and outcome 'maybe' each get 422 and leave the item open. Unit tests in crates/warte-check for the note check."
     links:
@@ -604,7 +604,7 @@ artifacts:
   - id: REQ-OWNERACT-022
     type: requirement
     title: A finished chore keeps its place as a stub; the list moves only when the owner asks
-    status: implemented
+    status: verified
     release: v1.6.82
     description: "Owner feedback 2026-12-12: after Done the card faded and was removed 2 s later, and the live refresh could redraw the list, so the cards below moved up and a click coming back from the terminal hit the wrong card. A finished card SHALL stay where it was, at its height, as a '✓ Done' or '✗ Didn't work' stub, and SHALL never be removed by a timer. While any stub or open result form is on the page, the live update (REQ-OWNERACT-020) SHALL only show its 'New or changed items. Show' bar."
     fields:
@@ -621,7 +621,7 @@ artifacts:
   - id: TEST-OWNERACT-022
     type: verification
     title: In a browser, a done card keeps its place and height and a changed list only shows the bar
-    status: draft
+    status: verified
     release: v1.6.82
     description: "tests/playwright/my-actions.spec.ts 'A finished chore keeps its place': on the rendered fixture with Playwright's clock, Done then Didn't work with a note sends outcome and note, the card stays at its index and height after 20 s, a second card's top does not move, and a changed revision only shows the bar (no swap)."
     links:
@@ -635,7 +635,7 @@ artifacts:
   - id: REQ-OWNERACT-023
     type: requirement
     title: A push chore's command is checked against its branch at intake; an empty lease is marked
-    status: implemented
+    status: verified
     release: v1.6.82
     description: "Two push chores on 2026-12-12 failed only when the owner ran them: one carried '--force-with-lease=<ref>:' (the branch must be absent, but it existed), the other lost ':r' from its refspec to a shell modifier. At intake (`warte agent action post`), a push item whose done_when is branch-at:<repo>:<branch>:<sha> SHALL have a command containing '<sha>:refs/heads/<branch>', or it is refused with 422 naming the expected refspec. Stored items are not re-checked, so nothing already queued disappears. A command with an empty --force-with-lease value SHALL carry the red mark 'expects the branch to be absent'."
     fields:
@@ -652,7 +652,7 @@ artifacts:
   - id: TEST-OWNERACT-023
     type: verification
     title: The two broken push commands of 2026-12-12 are refused or marked
-    status: draft
+    status: verified
     release: v1.6.82
     description: "crates/warte-check unit tests: the mangled refspec ('…5a7efs/heads/…') is refused naming the expected refspec, the correct one passes, a push without branch-at is not checked; red_marks marks '--force-with-lease=refs/heads/x:' bare and quoted, and not a lease with a value. tests/auth.rs: the intake route answers 422 for the mangled command and stores nothing."
     links:
@@ -666,7 +666,7 @@ artifacts:
   - id: REQ-OWNERACT-024
     type: requirement
     title: Answered decisions and closed chores show whether the posting agent picked them up
-    status: implemented
+    status: verified
     release: v1.6.82
     description: "Owner question 2026-12-12: 'when do I see when a decision or the information about the chore was picked up?' warte SHALL record a pickup (agent_data `picked-up.v1` on the agent's row, once per item) when the posting agent's own token reads the answer (GET its answer.v1 rows) or the resolution (its owner-action list, or GET its owner-action-done.v1 rows). A read by another agent, including one holding agents:any, or by a browser session SHALL record nothing. `POST /api/agents/{id}/data` SHALL refuse the kind. Under Answered and Recently closed each item SHALL show 'picked up <time>' or 'not picked up yet · agent last seen <age>', amber once 24 h passed since the answer without pickup. A withdrawn item and a decision answered in chat show no mark. Memory: one small row per picked-up item."
     fields:
@@ -683,7 +683,7 @@ artifacts:
   - id: TEST-OWNERACT-024
     type: verification
     title: Only the posting agent's own read marks an item picked up
-    status: draft
+    status: verified
     release: v1.6.82
     description: "tests/auth.rs only_the_posting_agents_own_read_marks_a_pickup: a resolved chore and an answered decision show 'not picked up yet'; a read by a second agent with agents:any and a read by the owner's browser leave it so; the posting agent's list (chore) and its GET of answer.v1 (decision) mark each picked up once, a second read adds no row; posting picked-up.v1 through the data route gets 403/422. Unit test: the amber mark after 24 h."
     links:

@@ -2,7 +2,9 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
-## Unreleased
+## v1.6.82 — 2026-12-15
+
+No database migration. Memory: `warte serve` on a loopback test instance, 3 runs each, after 4000 traced admissions and 400 reads: 30171 KB (v1.6.81) and 30288 KB (v1.6.82) mean resident set, inside the 400 KB spread between runs.
 
 - **A chore says how it went** (REQ-OWNERACT-021). Done opens a small form: "Done" or "Didn't work", with an optional note of up to 4000 characters (the form says not to paste secrets). The 10 s Undo stays. The posting agent reads the outcome and note in `warte agent action list`, and Recently closed shows them. A plain Done is stored exactly as before; a `warte` older than this release refuses to read a resolution that carries a note, so agents should update.
 - **A finished chore keeps its place** (REQ-OWNERACT-022). A done card stays where it was, at its height, as a "✓ Done" or "✗ Didn't work" stub, and is never removed by a timer. While a stub or the result form is on the page, the live update only shows its "New or changed items" bar, and that bar now floats at the bottom of the window instead of pushing the list down.
