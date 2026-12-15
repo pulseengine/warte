@@ -145,6 +145,14 @@ pub enum Commands {
         /// The repository to check with --trace (default: the current directory)
         #[arg(long, default_value = ".")]
         dir: std::path::PathBuf,
+        /// The agent's warte token, sent with --trace: warte counts a trace
+        /// answer only from an agent (else PULSEENGINE_WARTE_TOKEN)
+        #[arg(long, env = "WARTE_TOKEN", hide_env_values = true)]
+        token: Option<String>,
+        /// A file whose first line is the agent's warte token (else
+        /// PULSEENGINE_WARTE_TOKEN_FILE)
+        #[arg(long, env = "WARTE_TOKEN_FILE")]
+        token_file: Option<std::path::PathBuf>,
     },
 
     /// Operator tools for bearer tokens (run on the ground station host)

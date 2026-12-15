@@ -26,12 +26,14 @@ async fn serve(blocking: &[&str]) -> (tempfile::TempDir, String, String) {
     (dir, base, token)
 }
 
-async fn admit(base: &str, repo: &str, extra: &str) -> (u16, String) {
-    let r = reqwest::get(format!(
+async fn admit_with(base: &str, repo: &str, extra: &str, token: Option<&str>) -> (u16, String) {
+    let mut r = reqwest::Client::new().get(format!(
         "{base}/api/admission?repo={repo}&kind=feature{extra}"
-    ))
-    .await
-    .unwrap();
+    ));
+    if let Some(t) = token {
+        r = r.bearer_auth(t);
+    }
+    let r = r.send().await.unwrap();
     (r.status().as_u16(), r.text().await.unwrap())
 }
 
@@ -39,6 +41,30 @@ async fn admit(base: &str, repo: &str, extra: &str) -> (u16, String) {
 #[tokio::test]
 async fn a_blocking_repository_holds_an_untraced_branch_and_others_only_count_it() {
     let (_dir, base, token) = serve(&["strict"]).await;
+    let admit = |base: &str, repo: &str, extra: &str| {
+        let (base, repo, extra, token) = (
+            base.to_string(),
+            repo.to_string(),
+            extra.to_string(),
+            token.clone(),
+        );
+        async move { admit_with(&base, &repo, &extra, Some(&token)).await }
+    };
+    // without an agent token the verdict still answers, but nothing is
+    // counted: an anonymous caller cannot fill the book
+    let (code, body) = admit_with(&base, "strict", "&trace=missing&branch=feat/anon", None).await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("trace missing"), "{body}");
+    assert_eq!(
+        admit_with(&base, "anon", "&trace=missing", None).await.0,
+        503
+    );
+    assert_eq!(
+        admit_with(&base, "anon", "&trace=missing", Some("warte1.forged.token"))
+            .await
+            .0,
+        503
+    );
     // held in a blocking repository, with the reason, whatever the fleet says
     let (code, body) = admit(&base, "strict", "&trace=missing&branch=feat/x").await;
     assert_eq!(code, 200, "{body}");
@@ -78,6 +104,13 @@ async fn a_blocking_repository_holds_an_untraced_branch_and_others_only_count_it
     assert_eq!(strict["flagged_then_fixed"], serde_json::json!(["feat/x"]));
     assert_eq!(v["repos"]["loose"]["missing"], 1, "{v}");
     assert_eq!(v["repos"]["loose"]["traced"], 0, "{v}");
+    assert!(v["repos"].get("anon").is_none(), "{v}");
+    assert!(
+        !strict["flagged_then_fixed"]
+            .to_string()
+            .contains("feat/anon"),
+        "{v}"
+    );
 }
 
 // rivet: verifies REQ-QUEUE-006

@@ -102,7 +102,10 @@ message or the diff, or change a rivet artifact YAML under `artifacts/`,
 `requirements/`, `safety/`, `decisions/`, `verification/` or `rivet/`. If
 it does neither, `trace missing` and the code files go to stderr. warte
 receives only `trace=ok|missing` and the branch name, never file names or
-commit text. It is advisory: the verdict is unchanged unless the owner lists
+commit text, and counts the answer only when it comes with the agent's warte
+token (`--token`/`--token-file`, `WARTE_TOKEN`/`WARTE_TOKEN_FILE`, else
+`PULSEENGINE_WARTE_TOKEN`/`PULSEENGINE_WARTE_TOKEN_FILE`; since v1.6.82).
+Without one the check still runs and the verdict still answers. It is advisory: the verdict is unchanged unless the owner lists
 the repository in the server's config, which then holds it (exit 11):
 
 ```toml

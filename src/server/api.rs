@@ -413,6 +413,7 @@ pub(crate) fn not_acquired_week(
 async fn api_admission(
     State(state): State<AppState>,
     Query(q): Query<std::collections::HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     let Some(repo) = q.get("repo").filter(|r| crate::admission::valid_repo(r)) else {
         return plain(
@@ -451,7 +452,15 @@ async fn api_admission(
         Some(b) if crate::admission::trace::valid_branch(b) => Some(b.as_str()),
         Some(_) => return plain(StatusCode::BAD_REQUEST, "branch is not a branch name"),
     };
-    if let Some(m) = missing {
+    // counted only for a request with a valid warte agent token; the verdict
+    // below answers either way (REQ-QUEUE-006)
+    let agent = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|t| t.starts_with("warte1."))
+        .is_some_and(|t| state.tokens.verify_token(t).is_ok());
+    if let (Some(m), true) = (missing, agent) {
         state.trace.record(repo, branch, m, crate::hub::now());
     }
     if missing == Some(true)

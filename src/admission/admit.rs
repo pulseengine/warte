@@ -33,6 +33,7 @@ pub async fn run(
     kind: &str,
     ca_cert: Option<&std::path::Path>,
     trace: Option<(bool, &str)>,
+    bearer: Option<&str>,
 ) -> i32 {
     let mut http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
     if let Some(p) = ca_cert {
@@ -51,12 +52,14 @@ pub async fn run(
     let Ok(http) = http.build() else {
         return EXIT_ERROR;
     };
-    let r = http
+    let mut req = http
         .get(format!("{}/api/admission", base.trim_end_matches('/')))
         .query(&[("repo", repo), ("kind", kind)])
-        .query(&trace_query(trace))
-        .send()
-        .await;
+        .query(&trace_query(trace));
+    if let Some(t) = bearer {
+        req = req.bearer_auth(t);
+    }
+    let r = req.send().await;
     let r = match r {
         Ok(r) => r,
         Err(e) => {
