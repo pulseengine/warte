@@ -132,13 +132,15 @@ Ledger frames on a stream may be up to the v1 limit.
 2. The SPI is the one enrolled for this certificate (otherwise `unknown_spi`),
    the handshake verifies under its `k_id`, and the epoch went up (otherwise
    `replayed`). Otherwise the connection is closed.
-3. Each frame's tag under the session keys. Otherwise the frame is dropped,
-   counted `bad_tag`.
+3. Each frame's channel id: 1 for datagrams, 2 for the ledger stream. A frame
+   sealed for the other channel is dropped, counted `wrong_channel`. Then its
+   tag under the session keys; otherwise the frame is dropped, counted
+   `bad_tag`.
 4. relay-sec's anti-replay window. A frame seen before, or too far behind,
    is dropped and counted `replayed`.
 5. The CCSDS packet goes to the v1 assembler unchanged.
 
-The counts `tls_identity`, `unknown_spi`, `bad_tag`, `replayed` and `busy`, the
+The counts `tls_identity`, `unknown_spi`, `bad_tag`, `replayed`, `wrong_channel` and `busy`, the
 number of agents connected over QUIC, and the v1 packets still arriving over
 UDP show on Health.
 

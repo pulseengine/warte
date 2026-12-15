@@ -228,11 +228,11 @@ fn a_failed_scan_says_when_it_failed_and_how_old_the_lists_are() {
     };
     let v = view_with(&failed(now - 50 * 60), None, &DoneMarks::new(), None, now);
     assert!(
-        v.contains("me@github.com: the last scan, 2 min ago (2025-12-11 07:58 UTC), failed: GitHub answered the search with an error (RATE_LIMITED). Its lists are from the last scan that worked, 50 min ago (2025-12-11 07:10 UTC)."),
+        v.contains("me@github.com: the last scan, 2 min ago (<time datetime=\"2025-12-11T07:58:00Z\" data-f=\"dt\">2025-12-11 07:58 UTC</time>), failed: GitHub answered the search with an error (RATE_LIMITED). Its lists are from the last scan that worked, 50 min ago (<time datetime=\"2025-12-11T07:10:00Z\" data-f=\"dt\">2025-12-11 07:10 UTC</time>)."),
         "{v}"
     );
     assert!(
-        v.contains("updated 50 min ago (2025-12-11 07:10 UTC)"),
+        v.contains("updated 50 min ago (<time datetime=\"2025-12-11T07:10:00Z\" data-f=\"dt\">2025-12-11 07:10 UTC</time>)"),
         "{v}"
     );
     let never = view_with(&failed(0), None, &DoneMarks::new(), None, now);
@@ -602,7 +602,7 @@ fn done_items_hide_until_they_change_and_only_the_owner_gets_the_buttons() {
         "{html}"
     );
     assert!(
-        html.contains("updated 5 min ago (1970-01-01 00:00 UTC)"),
+        html.contains("updated 5 min ago (<time datetime=\"1970-01-01T00:00:01Z\" data-f=\"dt\">1970-01-01 00:00 UTC</time>)"),
         "{html}"
     );
     assert!(html.contains(r#"data-done-url="https://example.test" data-updated="u8""#));

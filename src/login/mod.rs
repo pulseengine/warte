@@ -193,6 +193,13 @@ fn issuer_ok(issuer: &str) -> bool {
 }
 
 impl Login {
+    /// Held login state: (sessions, pending logins) (REQ-MEM-001).
+    pub fn held(&self) -> (usize, usize) {
+        let s = self.sessions.lock().map(|g| g.len()).unwrap_or(0);
+        let p = self.pending.lock().map(|g| g.len()).unwrap_or(0);
+        (s, p)
+    }
+
     pub fn new(cfg: AuthConfig) -> Result<Login, String> {
         if !issuer_ok(&cfg.issuer) {
             return Err("[auth] issuer must be an https URL".into());
@@ -642,6 +649,8 @@ pub const SIGNED_IN: &[&str] = &[
 /// Read routes a scheduled job reads with its write right.
 pub const SIGNED_IN_OR_RIGHT: &[(&str, &str)] = &[
     ("/api/attention", "agents:read"),
+    // repository and branch names (REQ-QUEUE-006)
+    ("/api/admission/trace", "agents:read"),
     ("/api/architecture", "architecture:read"),
     ("/api/alerts/triage/pending", "alerts:triage"),
     ("/api/lanes/pending", "lanes:run"),

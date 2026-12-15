@@ -308,6 +308,35 @@ fn ledger_is_per_day_jsonl_in_the_original_format_and_deduplicated() {
     }
 }
 
+// rivet: verifies REQ-MEM-001
+#[test]
+fn the_hub_reports_what_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::open(dir.path().to_str().unwrap(), "pulseengine").unwrap();
+    let held = |name: &str| {
+        hub.held()
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("{name} missing"))
+    };
+    assert_eq!(held("hub_ledger_job_ids"), 0);
+    assert_eq!(held("history_series_names"), 0);
+    let mut seq = SeqCounters::default();
+    let frames = encode_ledger(&[job(1, "2026-10-27"), job(2, "2026-10-27")], &[], &mut seq);
+    send(&hub, frames.clone(), CI_HOST);
+    send(&hub, frames, CI_HOST);
+    // a re-sent record is held once
+    assert_eq!(held("hub_ledger_job_ids"), 2);
+    let points = held("hub_history_points");
+    send(
+        &hub,
+        encode_snapshot(&snapshot("ci-test"), &mut seq),
+        CI_HOST,
+    );
+    assert_eq!(held("hub_history_points"), points + 1);
+}
+
 // rivet: verifies REQ-SMITHY-003
 #[tokio::test]
 async fn hub_state_survives_a_restart() {

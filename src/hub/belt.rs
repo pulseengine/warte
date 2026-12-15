@@ -32,6 +32,11 @@ pub struct HubLedger {
 }
 
 impl HubLedger {
+    /// Job ids held to drop duplicates (REQ-MEM-001).
+    pub fn ids_len(&self) -> usize {
+        self.ids.len()
+    }
+
     pub fn open(data_dir: &str) -> Result<HubLedger, String> {
         let dir = PathBuf::from(data_dir).join("ledger");
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

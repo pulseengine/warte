@@ -64,3 +64,67 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T19:30:00Z
+
+  - id: REQ-SEC-005
+    type: requirement
+    title: A frame sealed for the other transport v2 channel is refused and counted as such
+    status: verified
+    release: v1.6.82
+    description: "warte SHALL build against a relay-sec whose verify rejects a frame whose header channel id is not the receiver's (VerifyError::WrongChannel, relay falcon-v1.143.1, wire format unchanged). The hub's datagram channel is CH_DATAGRAM (1) and its ledger stream CH_LEDGER (2); a frame sealed for one and sent on the other SHALL be refused before it reaches the assembler, counted under wrong_channel (not bad_tag), and SHALL not use up a counter of the channel it arrived on. Health SHALL show wrong_channel and busy beside the other refusal counts. Memory: one counter, no new state."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-SEC-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:30:00Z
+
+  - id: TEST-SEC-005
+    type: verification
+    title: A ledger frame sent as a datagram, and the reverse, are refused as wrong_channel
+    status: verified
+    release: v1.6.82
+    description: "tests/quic_transport.rs a_frame_sealed_for_the_other_channel_is_refused_as_such, with a real QUIC client: a frame sealed on channel 2 and sent as a datagram, and one sealed on channel 1 and written to the ledger stream, each raise wrong_channel by one, bad_tag and accepted stay 0, and no host reaches the hub. Control: the same packets sealed on their own channel are accepted afterwards. Health lists wrong_channel and busy. Fails with the WrongChannel arm removed (counted as bad_tag)."
+    links:
+      - type: verifies
+        target: REQ-SEC-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-11T23:30:00Z
+
+  - id: REQ-SEC-006
+    type: requirement
+    title: The hub moves to the relay-sec v1.1 handshake with 32-byte SA keys, re-enrolled, and names a version mismatch
+    status: approved
+    release: v1.6.84
+    description: "warte SHALL build against relay-sec v1.1 (relay PR 771; pin its merge commit on main or the falcon-v1.144.0 tag, never a branch head): Config { spi: u16, channel_id: u8, k_id: [u8; 32] }, protocol string relay-sec/x25519/v1.1, Hello, Response and Confirm unchanged in shape, Responder::receive and frame::SecurityChannel unchanged. A new migration SHALL add 32-byte SAs; released migration 012 is not edited. Agents SHALL be re-enrolled for a fresh 32-byte k_id; warte SHALL NOT derive it from the 16-byte key (no added entropy). Hub and agents bump the relay rev in one step; wire v1 over UDP carries telemetry during the switch, and relay-sec has no 16-byte mode. HandshakeError::BadTag from Responder::receive SHALL be logged and counted as a handshake refusal that names a possible version or key mismatch, so a v1 agent against a v1.1 hub reads as such and not as a silent drop. Owner decision relay-v1.1 (2026-12-12, via coordinator); seam with relay recorded here and in relay's rivet. Memory: one 32-byte key per SA instead of 16, no new state. Comes after the pqc-tls switch, which makes the outer QUIC layer hybrid meanwhile."
+    fields:
+      category: constraint
+      priority: must
+    links:
+      - type: refines
+        target: REQ-SEC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T06:00:00Z
+
+  - id: TEST-SEC-006
+    type: verification
+    title: relay's v1.1 handshake vector reproduces through warte's hub, and a v1 Hello is refused as BadTag
+    status: draft
+    release: v1.6.84
+    description: "tests/quic_transport.rs: with SPI 0x1234, channel_id 7, k_id 0x11 x 32, initiator e_priv 0x42 x 32 at epoch 100, responder e_priv 0x99 x 32 at epoch 200 and last_peer_epoch 0, the hub's Responder path yields response.e_pub ba193836cff1f4e866c139715d306408d26a76f76d638a39afc1001084d25411, response.tag c85b6e020bb4450b10a712726223c1a3, confirm.tag 4516f2bfeb829f34e8b2793967e00534 (relay session::tests::v1_1_handshake_vector). A Hello built under the v1 protocol string is refused, logged and counted as BadTag, and no session is set up."
+    fields:
+      method: automated-test
+    links:
+      - type: verifies
+        target: REQ-SEC-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T06:00:00Z

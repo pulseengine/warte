@@ -172,6 +172,11 @@ fn dec_hour(b: &[u8]) -> Vec<(u32, f64, f64, f64)> {
 }
 
 impl History {
+    /// Series names held in memory (REQ-MEM-001).
+    pub fn series_len(&self) -> usize {
+        self.0.names.lock().map(|n| n.by_name.len()).unwrap_or(0)
+    }
+
     /// Open or create `history.redb` in `data_dir` and start its writer thread.
     pub fn open(data_dir: &str) -> Res<History> {
         let path = std::path::Path::new(data_dir).join("history.redb");

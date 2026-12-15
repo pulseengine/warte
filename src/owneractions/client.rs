@@ -127,10 +127,20 @@ pub fn text(items: &[Value]) -> String {
                 i["resolved"]["at"].as_str().unwrap_or(""),
                 i["resolved"]["reason"].as_str().unwrap_or("")
             ),
-            Some(by) => format!(
-                "done by {by} at {}",
-                i["resolved"]["at"].as_str().unwrap_or("")
-            ),
+            Some(by) => {
+                // REQ-OWNERACT-021: the owner's result and note
+                let mut s = format!(
+                    "done by {by} at {}",
+                    i["resolved"]["at"].as_str().unwrap_or("")
+                );
+                if i["resolved"]["outcome"] == "failed" {
+                    s.push_str(", didn't work");
+                }
+                if let Some(n) = i["resolved"]["note"].as_str() {
+                    s.push_str(&format!(", note: {}", n.replace('\n', "\n    ")));
+                }
+                s
+            }
             None => {
                 let mut s = match (i["state"].as_str(), i["waiting_on"].as_str()) {
                     (Some("blocked"), Some(w)) => format!("open, blocked on {w}"),

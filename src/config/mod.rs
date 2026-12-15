@@ -189,6 +189,10 @@ pub struct Config {
     /// Adversarial review lanes on release candidates (REQ-LANE-001..005).
     #[serde(default)]
     pub lanes: Option<crate::lanes::LanesConfig>,
+    /// Admission settings: repositories where "trace missing" holds
+    /// (REQ-QUEUE-006).
+    #[serde(default)]
+    pub admission: AdmissionConfig,
     /// `warte ci-agent` on a CI host: where the runners and the host's
     /// automation live (`warte docs ci-agent`).
     #[serde(default)]
@@ -482,6 +486,17 @@ fn default_true() -> bool {
     true
 }
 
+/// `[admission]` (REQ-QUEUE-006).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdmissionConfig {
+    /// Repositories (bare names) where an admission sent with
+    /// `trace=missing` is held. The owner adds a repository once its
+    /// untraced rate is under 10 %.
+    #[serde(default)]
+    pub trace_blocking: Vec<String>,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -530,6 +545,7 @@ impl Default for Config {
             house: None,
             alert_triage: None,
             lanes: None,
+            admission: AdmissionConfig::default(),
             ci_agent: Default::default(),
         }
     }

@@ -175,6 +175,14 @@ pub struct Offer {
 }
 
 impl Triage {
+    /// Items held: (queued, done, seen keys) (REQ-MEM-001).
+    pub fn held(&self) -> (usize, usize, usize) {
+        self.st
+            .lock()
+            .map(|s| (s.queue.len(), s.done.len(), s.seen.len()))
+            .unwrap_or((0, 0, 0))
+    }
+
     pub fn open(data_dir: &str, cfg: TriageConfig) -> Result<Triage, String> {
         std::fs::create_dir_all(data_dir).map_err(|e| format!("{data_dir}: {e}"))?;
         let path = PathBuf::from(data_dir).join("triage.json");

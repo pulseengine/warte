@@ -44,10 +44,21 @@ fn render() -> String {
         why: "every check passed".into(),
         ..a.clone()
     };
+    // a second open chore, below the first (REQ-OWNERACT-022)
+    let c = OwnerAction {
+        action: Action::Rerun,
+        command: "gh run rerun 77".into(),
+        why: "a flaky job".into(),
+        ..a.clone()
+    };
     let rows = vec![
         (
             "r1".to_string(),
             json!({"id": "open-1", "received_at": at(3), "item": a}),
+        ),
+        (
+            "r1".to_string(),
+            json!({"id": "open-2", "received_at": at(2), "item": c}),
         ),
         (
             "r1".to_string(),
@@ -77,6 +88,7 @@ fn render() -> String {
         answered: &[],
         closed: &[],
         last_seen: &BTreeMap::new(),
+        picked: &Default::default(),
         csrf: "tok",
         now_s: now,
     });
@@ -85,7 +97,9 @@ fn render() -> String {
     // REQ-OWNERACT-020: with a revision, so the page polls itself
     let v = with_rev(&v, "0000000000000001");
     format!(
-        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>My actions fixture</title></head>\n<body><main id=\"content\">{v}</main></body></html>\n"
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>My actions fixture</title><style>\n{}</style></head>\n<body><main id=\"content\">{v}</main></body></html>\n",
+        // the dashboard's own styles, so layout tests measure what the owner sees
+        include_str!("../templates/dashboard.css")
     )
 }
 

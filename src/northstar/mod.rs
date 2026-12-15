@@ -539,6 +539,15 @@ pub struct Store {
 }
 
 impl Store {
+    /// Observations held in memory (REQ-MEM-001).
+    pub fn len(&self) -> usize {
+        self.all.lock().map(|a| a.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn open(data_dir: &std::path::Path) -> Store {
         let path = data_dir.join("north-star.jsonl");
         let all = std::fs::read_to_string(&path)

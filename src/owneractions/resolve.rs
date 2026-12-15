@@ -646,6 +646,8 @@ fn done_row(id: &str) -> Value {
         resolved_by: ResolvedBy::Warte,
         at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         reason: None,
+        outcome: None,
+        note: None,
     })
     .unwrap_or(Value::Null)
 }

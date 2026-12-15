@@ -244,6 +244,13 @@ fn findings_name_the_pr_attempt_and_time() {
         d[0].text
     );
     assert!(!d[0].text.contains(SHA), "the head stays out of the notice");
+    // #276: the notice stays plain UTC; the signed-in view marks the time up
+    assert!(!d[0].text.contains("<time"));
+    let v = warte::requeue::view(&p, None);
+    assert!(
+        v.contains(r#"<time datetime="2025-11-25T10:30:00Z" data-f="hm">10:30 UTC</time>"#),
+        "{v}"
+    );
 }
 
 // rivet: verifies REQ-QUEUE-004

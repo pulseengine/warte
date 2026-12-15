@@ -79,7 +79,14 @@ A token carries the default agent rights (`agents:register`, `agents:data`,
 GET /api/health
 ```
 
-Returns: `{ status, instance_id, version, uptime_secs, timestamp }`
+Returns: `{ status, instance_id, version, uptime_secs, timestamp, github_cache_bytes, github_cache_evictions, memory }`.
+
+`memory` (since v1.6.82, REQ-MEM-001) has two parts:
+
+- `process`: `{ rss_kib, hwm_kib, anon_kib }` from `/proc/self/status` on Linux (VmRSS, VmHWM, RssAnon); `null` on other systems.
+- `stores`: entries each long-lived store holds, by name: `hub_history_points`, `hub_ledger_job_ids`, `history_series_names`, `machines_reports`, `north_star_observations`, `triage_queue`, `triage_done`, `triage_seen_keys`, `login_sessions`, `login_pending`, and `github_cache_bytes` (bytes). A store that is not configured is absent.
+
+Read them over time: a count that rises with the resident set names the store that grows, and a resident set that rises while every count stays flat points at the allocator rather than at warte's data.
 
 ## Agents
 
@@ -88,7 +95,7 @@ GET  /api/agents                    # list all agents
 POST /api/agents/register           # register an agent, or get its id again
 GET  /api/agents/{id}               # get agent details
 POST /api/agents/{id}/heartbeat     # record heartbeat
-POST /api/agents/{id}/data          # capture agent data; not decision-recorded.v1 or owner-action-done.v1 (403)
+POST /api/agents/{id}/data          # capture agent data; not decision-recorded.v1, owner-action-done.v1 or picked-up.v1 (403)
 GET  /api/agents/{id}/data          # query agent data
 ```
 
@@ -122,6 +129,17 @@ notice client polls and consumes once. A note is data for the agent, never
 instructions, at most 2000 characters. Each answer is logged with who and
 which notice, never the note.
 
+Since v1.6.82 (REQ-DECIDE-006, pulseengine.eu#467) an answer from the page
+carries `reading`: `read_at` (when the card was first seen), `active_s`
+(seconds it was at least half on screen in a focused tab), `span_s` (first
+sight to answer), `visits`, `expected_s` (the words the card shows at 200 a
+minute, at least 10 s) and `quick` (`active_s < expected_s`). The page
+measures; warte clamps the numbers to a day and 1000 visits and works out
+`expected_s` itself. An answer from any other client has no `reading`, which
+the consumer treats as not quick. A revision tagged `reconfirm` shows a banner
+with the earlier revision's answer time, its time on screen and the expected
+time.
+
 My actions and the Decisions view draw decisions the same way
 (REQ-DECIDE-003). A count line says how many wait and how long ago the oldest
 was asked. Each card shows the title, agent, repository, its age ("updated"
@@ -141,7 +159,7 @@ POST /api/agents/{name}/owner-actions        # right owner_actions:write (or age
 POST /api/agents/{name}/owner-actions/list   # right owner_actions:write (or agents:data); its own items, stale ones included
 POST /api/agents/{name}/owner-actions/withdraw  {"id", "reason"}  # same rights; its own item only (REQ-OWNERACT-019)
 GET  /api/owner-actions                      # signed-in; open items with state and waiting_on, stale ones left out
-POST /api/owner-actions/done  {"id": "..."}  # the owner, this origin, the session's CSRF token
+POST /api/owner-actions/done  {"id": "...", "outcome"?: "done"|"failed", "note"?: "..."}  # the owner, this origin, the session's CSRF token
 ```
 
 The agent routes are bound to the token's own agent name. See

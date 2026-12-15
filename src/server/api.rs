@@ -133,6 +133,7 @@ pub fn build_routes() -> Router<AppState> {
         // Agents: machine-readable queue and PR admission (#55)
         .route("/queue", get(api_queue))
         .route("/admission", get(api_admission))
+        .route("/admission/trace", get(api_admission_trace))
         .route("/requeue", get(api_requeue))
         .route("/requeue/clear", post(api_requeue_clear))
         .route("/alerts/triage/pending", get(api_alert_triage_pending))
@@ -352,6 +353,9 @@ struct HealthResponse {
     github_cache_bytes: u64,
     /// Entries dropped to keep those caches under their cap.
     github_cache_evictions: u64,
+    /// The process's resident set and each long-lived store's size
+    /// (REQ-MEM-001).
+    memory: crate::memory::Memory,
 }
 
 // ── Agents: queue and admission (#55) ─────────────────────────────
@@ -409,6 +413,7 @@ pub(crate) fn not_acquired_week(
 async fn api_admission(
     State(state): State<AppState>,
     Query(q): Query<std::collections::HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     let Some(repo) = q.get("repo").filter(|r| crate::admission::valid_repo(r)) else {
         return plain(
@@ -435,6 +440,46 @@ async fn api_admission(
         };
         return Json(crate::admission::release(blocked)).into_response();
     }
+    // the branch's trace, as `warte admit --trace` found it (REQ-QUEUE-006)
+    let missing = match q.get("trace").map(String::as_str) {
+        None => None,
+        Some("ok") => Some(false),
+        Some("missing") => Some(true),
+        Some(_) => return plain(StatusCode::BAD_REQUEST, "trace must be ok or missing"),
+    };
+    let branch = match q.get("branch") {
+        None => None,
+        Some(b) if crate::admission::trace::valid_branch(b) => Some(b.as_str()),
+        Some(_) => return plain(StatusCode::BAD_REQUEST, "branch is not a branch name"),
+    };
+    // counted only for a request with a valid warte agent token; the verdict
+    // below answers either way (REQ-QUEUE-006)
+    let agent = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|t| t.starts_with("warte1."))
+        .is_some_and(|t| state.tokens.verify_token(t).is_ok());
+    if let (Some(m), true) = (missing, agent) {
+        state.trace.record(repo, branch, m, crate::hub::now());
+    }
+    if missing == Some(true)
+        && state
+            .config
+            .admission
+            .trace_blocking
+            .iter()
+            .any(|r| r == repo)
+    {
+        return Json(crate::admission::Admission {
+            verdict: crate::admission::Verdict::Hold,
+            reason: "trace missing: this repository requires a code change to cite its \
+                     requirement or change its rivet artifact"
+                .into(),
+            recheck_s: None,
+        })
+        .into_response();
+    }
     match fleet(&state) {
         Ok((s, received)) => Json(crate::admission::admit(
             &s,
@@ -446,6 +491,31 @@ async fn api_admission(
         .into_response(),
         Err(why) => plain(StatusCode::SERVICE_UNAVAILABLE, why),
     }
+}
+
+/// Per repository over the last 30 days: admissions sent with a traced and
+/// an untraced branch, the untraced share, and the branches flagged and then
+/// fixed (REQ-QUEUE-006).
+async fn api_admission_trace(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let repos: serde_json::Map<String, serde_json::Value> = state
+        .trace
+        .summary()
+        .into_iter()
+        .map(|(repo, (ok, missing, fixed))| {
+            let total = ok + missing;
+            let pct = if total == 0 {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!((f64::from(missing) * 1000.0 / f64::from(total)).round() / 10.0)
+            };
+            (
+                repo,
+                serde_json::json!({"traced": ok, "missing": missing,
+                        "missing_pct": pct, "flagged_then_fixed": fixed}),
+            )
+        })
+        .collect();
+    Json(serde_json::json!({"days": crate::admission::trace::KEEP_DAYS, "repos": repos}))
 }
 
 /// When a PR's or branch's next job starts: the ground station's estimate
@@ -1556,6 +1626,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
             .load(std::sync::atomic::Ordering::Relaxed),
         github_cache_evictions: crate::ghsource::ETAG_EVICTIONS_ALL
             .load(std::sync::atomic::Ordering::Relaxed),
+        memory: crate::memory::collect(&state),
     })
 }
 
@@ -1633,9 +1704,10 @@ struct CaptureDataRequest {
 /// The agent_data kinds `POST /api/agents/{id}/data` refuses: a chat
 /// decision record (`decisions:record`, REQ-DECIDE-005) and an owner-action
 /// resolution (the owner's Done, warte's own check, or the withdraw route).
-pub const RESERVED_KINDS: [&str; 2] = [
+pub const RESERVED_KINDS: [&str; 3] = [
     crate::decisions::recorded::KIND,
     crate::owneractions::DONE_KIND,
+    crate::owneractions::pickup::KIND,
 ];
 
 async fn capture_data(
@@ -1706,6 +1778,7 @@ async fn query_data(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
     Query(params): Query<QueryDataParams>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let limit = params.limit.unwrap_or(100).min(1000);
 
@@ -1737,6 +1810,7 @@ async fn query_data(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     };
+    record_own_pickups(&state, &agent_id, &headers, &rows).await;
 
     Ok(Json(serde_json::json!({
         "agent_id": agent_id,
@@ -1750,6 +1824,42 @@ async fn query_data(
             })
         }).collect::<Vec<_>>(),
     })))
+}
+
+/// REQ-OWNERACT-024: when the agent that owns this row reads its answers or
+/// owner-action resolutions with its own warte token, record each picked up.
+/// Another agent's token (agents:any included), a browser session or no
+/// token records nothing.
+async fn record_own_pickups(
+    state: &AppState,
+    agent_row: &str,
+    headers: &axum::http::HeaderMap,
+    rows: &[(String, String, String, String)],
+) {
+    let pairs: Vec<(String, String)> = rows
+        .iter()
+        .filter(|(_, dt, _, _)| dt == "answer.v1" || dt == crate::owneractions::DONE_KIND)
+        .map(|(_, dt, c, _)| (dt.clone(), c.clone()))
+        .collect();
+    if pairs.is_empty() {
+        return;
+    }
+    let Some(token) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|t| t.starts_with("warte1."))
+    else {
+        return;
+    };
+    let Ok(p) = state.tokens.verify_token(token) else {
+        return;
+    };
+    if !matches!(state.agents.get(agent_row).await, Ok(Some(a)) if a.name == p.agent_id) {
+        return;
+    }
+    let items = crate::owneractions::pickup::read_items(&pairs);
+    crate::owneractions::pickup::record(state, agent_row, &items).await;
 }
 
 // ── Access control ──────────────────────────────────────────────────
@@ -2373,12 +2483,14 @@ pub async fn decisions_partial(
     let recent = answered_all(&state, &rows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&rows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
+    let picked = crate::owneractions::pickup::all(&state).await;
     let csrf = state.tokens.csrf_token(&session);
     axum::response::Html(crate::decisions::page(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
         closed: &closed,
         last_seen: &last_seen,
+        picked: &picked,
         csrf: &csrf,
         now_s: now,
     }))
@@ -2407,6 +2519,9 @@ struct AnswerRequest {
     option_id: String,
     #[serde(default)]
     note: Option<String>,
+    /// What the page measured (pulseengine.eu#467); absent from other clients.
+    #[serde(default)]
+    reading: Option<crate::decisions::ReadingIn>,
 }
 
 /// Answer a decision (REQ-DECIDE-001): the owner role only, from this
@@ -2442,6 +2557,7 @@ async fn api_decisions_answer(
         req.revision,
         &req.option_id,
         req.note.as_deref(),
+        req.reading,
         &now,
     ) {
         Ok(x) => x,
@@ -2510,6 +2626,10 @@ async fn api_agent_owner_action(
         Ok(d) => d,
         Err(e) => return plain(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
+    // at intake only, so nothing already queued disappears (REQ-OWNERACT-023)
+    if let Err(e) = oa::check_push_refspec(&a, &dw) {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
+    }
     let (_, mine) = inbox_scope(&state, &name).await;
     let Some(agent_row) = mine.iter().next().cloned() else {
         return plain(StatusCode::CONFLICT, "register the agent first");
@@ -2763,6 +2883,7 @@ async fn api_agent_rerun(
 async fn api_agent_owner_actions(
     State(state): State<AppState>,
     Path(name): Path<String>,
+    auth: Option<axum::Extension<crate::auth::AuthInfo>>,
 ) -> axum::response::Response {
     use crate::owneractions as oa;
     let (_, mine) = inbox_scope(&state, &name).await;
@@ -2774,6 +2895,26 @@ async fn api_agent_owner_actions(
         .chain(f.resolved.iter())
         .filter(|i| mine.contains(&i.agent_row))
         .collect();
+    // REQ-OWNERACT-024: the posting agent's own token read its resolutions;
+    // agents:any reading another agent's list marks nothing
+    if auth.is_some_and(|a| a.agent_id == name) {
+        let mut by_row: std::collections::BTreeMap<&str, Vec<oa::pickup::Read>> =
+            Default::default();
+        for i in items.iter().filter(|i| {
+            i.resolved
+                .as_ref()
+                .is_some_and(|d| d.resolved_by != oa::ResolvedBy::Withdrawn)
+        }) {
+            by_row.entry(i.agent_row.as_str()).or_default().push((
+                oa::pickup::OWNER_ACTION,
+                i.id.clone(),
+                None,
+            ));
+        }
+        for (row, v) in by_row {
+            oa::pickup::record(&state, row, &v).await;
+        }
+    }
     Json(serde_json::json!({ "items": items })).into_response()
 }
 
@@ -2817,11 +2958,13 @@ pub async fn owner_actions_partial(
     let recent = answered_all(&state, &drows, &answers, now).await;
     let closed = crate::decisions::closed_recent(&drows, &answers, now);
     let last_seen = agents_last_seen(&state).await;
+    let picked = crate::owneractions::pickup::all(&state).await;
     let decisions = crate::decisions::view(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
         closed: &closed,
         last_seen: &last_seen,
+        picked: &picked,
         csrf: &csrf,
         now_s: now,
     });
@@ -2841,10 +2984,12 @@ pub async fn owner_actions_partial(
     keys.extend(f.open.iter().map(|i| format!("o:{}:{}", i.id, i.state)));
     keys.extend(f.resolved.iter().map(|i| format!("r:{}", i.id)));
     keys.extend(f.refused.iter().map(|(r, n)| format!("f:{r}:{n}")));
+    // a pickup (REQ-OWNERACT-024) updates the marks
+    keys.push(format!("p:{}", picked.len()));
     let rev = oa::revision(keys.iter().map(String::as_str));
     let owner = who.role == crate::login::Role::Owner;
     let blocked = oa::blocked_view(&f, &names);
-    let closed = oa::closed_view(&f, &names, now, owner);
+    let closed = oa::closed_view_marked(&f, &names, now, owner, Some((&picked, &last_seen)));
     let html = oa::ranked_view(
         &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
     );
@@ -2936,6 +3081,12 @@ async fn ranked_chores(
 #[serde(deny_unknown_fields)]
 struct OwnerActionDoneRequest {
     id: String,
+    /// `done` or `failed` (REQ-OWNERACT-021); Done only.
+    #[serde(default)]
+    outcome: Option<String>,
+    /// The owner's note for the agent (REQ-OWNERACT-021); Done only.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 /// The owner marks an action done (REQ-OWNERACT-002): the owner role only,
@@ -2971,6 +3122,10 @@ async fn api_owner_action_done(
     let (agent_row, done) = match oa::mark_done(&f.open, &req.id, &now) {
         Ok(x) => x,
         Err(e) => return plain(StatusCode::CONFLICT, &e),
+    };
+    let done = match oa::with_result(done, req.outcome.as_deref(), req.note.as_deref()) {
+        Ok(d) => d,
+        Err(e) => return plain(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
     let content = serde_json::to_value(&done).unwrap_or(serde_json::Value::Null);
     if !oa::resolve::put(&state, &agent_row, oa::DONE_KIND, &content).await {

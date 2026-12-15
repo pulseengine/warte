@@ -1,0 +1,30 @@
+# zwinger confinement events in the probe (warte#223). Not built yet: the
+# seam is recorded here first, as the owner asked (seams in rivet, not GitHub).
+artifacts:
+  - id: REQ-ZWEVENT-001
+    type: requirement
+    title: The probe collects zwinger confinement events and tolerates keys it does not know
+    status: draft
+    description: "warte#223. The probe SHALL read zwinger.event.v1 records from zwinger's state directory and ship them with the machine report. An unknown optional key SHALL never make a record fail to parse (no deny_unknown_fields on the event); an unknown required version SHALL be counted and skipped. `nested_events`, when present, SHALL be a single directory name (no separator, not '.' or '..'), resolved only inside the event's own directory as `<stem>.nested/`; the records read there SHALL be shipped marked `session-written`, never as zwinger-attested, because the confined session wrote them. A confined event's write_grants count is shown as reported. Memory: bounded by the probe's existing report cap."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-15T10:30:00Z
+
+  - id: DD-ZWEVENT-001
+    type: design-decision
+    title: "Seam zwinger-events: zwinger writes zwinger.event.v1, warte's probe reads it"
+    status: draft
+    description: "Provider: pulseengine/zwinger (zwinger.event.v1, decision 2026-12-15 zwinger#128 / PR #131). Consumer: pulseengine/warte probe (warte#223). Contract: zwinger.event.v1 records in the state directory; optional key `nested_events` names a directory (a name, not a path) `<stem>.nested/` whose records are written from inside the confined session and are shipped as session-written, not attested; the confined event's write_grants rises by 1 for that directory. warte parses unknown optional keys without failing. Change rule: a new optional key needs no warte release; a new required key or a version bump is announced to warte first."
+    fields:
+      rationale: "Records written by the confined session carry the session's word only; marking them keeps the probe from presenting them with zwinger's authority."
+    links:
+      - type: satisfies
+        target: REQ-ZWEVENT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-15T10:30:00Z

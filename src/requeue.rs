@@ -424,11 +424,7 @@ pub fn detected(p: &Plan) -> Vec<crate::dashboard::fleet::Detected> {
 /// owner's CSRF token each stopped repo gets a Clear button.
 pub fn view(p: &Plan, owner_csrf: Option<&str>) -> String {
     use crate::dashboard::fleet::esc;
-    let hm = |t: i64| {
-        chrono::DateTime::from_timestamp(t, 0)
-            .map(|d| d.format("%H:%M UTC").to_string())
-            .unwrap_or_default()
-    };
+    let hm = |t: i64| crate::timefmt::html(t, crate::timefmt::Fmt::Time);
     let mut rows = String::new();
     for (repo, o) in &p.offers {
         rows += &format!(

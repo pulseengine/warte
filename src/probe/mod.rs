@@ -635,6 +635,11 @@ pub struct Machines {
 }
 
 impl Machines {
+    /// Machines whose latest report is held (REQ-MEM-001).
+    pub fn held(&self) -> usize {
+        self.seen.lock().map(|s| s.len()).unwrap_or(0)
+    }
+
     pub fn open(data_dir: &str) -> Self {
         let path = std::path::Path::new(data_dir).join("machines.json");
         let seen = std::fs::read(&path)

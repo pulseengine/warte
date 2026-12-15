@@ -33,6 +33,9 @@ pub struct Counts {
     pub unknown_spi: AtomicU64,
     pub bad_tag: AtomicU64,
     pub replayed: AtomicU64,
+    /// Frames sealed for the other channel (datagram vs stream), refused by
+    /// relay-sec before the tag is checked.
+    pub wrong_channel: AtomicU64,
     pub connected: AtomicU64,
     pub accepted: AtomicU64,
     /// Connections closed at once because the listener held its maximum.
@@ -47,6 +50,7 @@ impl Counts {
             "unknown_spi": g(&self.unknown_spi),
             "bad_tag": g(&self.bad_tag),
             "replayed": g(&self.replayed),
+            "wrong_channel": g(&self.wrong_channel),
             "connected": g(&self.connected),
             "accepted": g(&self.accepted),
             "busy": g(&self.busy),
@@ -530,6 +534,9 @@ impl Listener {
             }
             Err(VerifyError::Replay) => {
                 self.counts.replayed.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(VerifyError::WrongChannel) => {
+                self.counts.wrong_channel.fetch_add(1, Ordering::Relaxed);
             }
             Err(_) => {
                 self.counts.bad_tag.fetch_add(1, Ordering::Relaxed);

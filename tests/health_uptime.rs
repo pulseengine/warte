@@ -50,3 +50,45 @@ async fn health_reports_the_github_cache_size_and_evictions() {
     assert!(v["github_cache_bytes"].is_u64(), "{v}");
     assert!(v["github_cache_evictions"].is_u64(), "{v}");
 }
+
+// rivet: verifies REQ-MEM-001
+#[tokio::test]
+async fn health_reports_the_process_memory_and_each_store() {
+    let (_dir, base) = serve().await;
+    let v: serde_json::Value = reqwest::get(format!("{base}/api/health"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let m = &v["memory"];
+    // Linux reports the resident set; elsewhere it is null, never made up
+    let p = &m["process"];
+    if cfg!(target_os = "linux") {
+        assert!(p["rss_kib"].as_u64().unwrap() > 0, "{m}");
+        assert!(p["hwm_kib"].as_u64().unwrap() >= p["rss_kib"].as_u64().unwrap());
+        assert!(p["anon_kib"].is_u64(), "{m}");
+    } else {
+        assert!(p.is_null(), "{m}");
+    }
+    assert!(m["stores"]["github_cache_bytes"].is_u64(), "{m}");
+}
+
+// #276: the Health page's rendered time is marked up for local display
+#[tokio::test]
+async fn the_health_page_marks_its_time_up_for_local_display() {
+    let (_dir, base) = serve().await;
+    let html = reqwest::get(format!("{base}/api/dashboard/health-partial"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let at = html.find("<time datetime=\"").expect("a time element");
+    let rest = &html[at..];
+    assert!(rest.contains("Z\" data-f=\"dts\">"), "{rest}");
+    assert!(
+        rest[..rest.find("</time>").unwrap()].ends_with(" UTC"),
+        "{rest}"
+    );
+}

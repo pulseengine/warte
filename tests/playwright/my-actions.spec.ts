@@ -69,6 +69,7 @@ test.describe("My actions in a browser", () => {
 
     await page.locator('.oa-tab[data-tab="chores"]').click();
     await page.locator("li.owner-action button[data-done]").first().click();
+    await page.locator("li.owner-action .oa-form .oa-ok").click();
     await expect(page.locator("li.owner-action .oa-undo")).toBeVisible();
     await page.locator("li.owner-action .oa-undo").click();
     await expect(page.locator("li.owner-action .status").first()).toHaveText("Not done.");
@@ -160,6 +161,7 @@ test.describe("My actions stays current while open", () => {
     await page.clock.runFor(25_000);
     await page.locator('.oa-tab[data-tab="chores"]').click();
     await page.locator("li.owner-action button[data-done]").first().click();
+    await page.locator("li.owner-action .oa-form .oa-ok").click();
     await expect(page.locator("li.owner-action .oa-undo")).toBeVisible();
     await page.clock.runFor(6_000);
     await expect(page.locator(".oa-new")).toBeVisible();
@@ -169,9 +171,61 @@ test.describe("My actions stays current while open", () => {
 
   test("the phone filter is kept for the next update", async ({ page }) => {
     await live(page, () => PAGE);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
     const phone = page.locator("input[data-phone-only]");
     await phone.check();
     const stored = await page.evaluate(() => localStorage.getItem("warte.myactions.phone"));
     expect(stored).toBe("1");
+  });
+});
+
+// REQ-OWNERACT-021/022: Done asks how it went; a finished card stays where it
+// was as a stub, and a changed list then only offers the bar.
+// rivet: verifies REQ-OWNERACT-021
+// rivet: verifies REQ-OWNERACT-022
+test.describe("A finished chore keeps its place", () => {
+  test("Didn't work with a note is sent, and nothing below moves", async ({ page }) => {
+    const sent: any[] = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api/owner-actions/done")) sent.push(JSON.parse(r.postData() || "{}"));
+    });
+    await live(page, () => CHANGED);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const cards = page.locator("li.owner-action");
+    await expect(cards).toHaveCount(2);
+    const first = cards.nth(0);
+    const id = await first.getAttribute("data-id");
+    await first.locator("button[data-done]").click();
+    await expect(first.locator(".oa-form textarea")).toBeFocused();
+    await first.locator(".oa-form textarea").fill("error: stale info\nrejected");
+    await first.locator(".oa-form .oa-failed").click();
+    await expect(first.locator(".oa-undo")).toBeVisible();
+    const below = (await cards.nth(1).boundingBox())!.y;
+    const height = (await first.boundingBox())!.height;
+    await page.clock.runFor(11_000);
+    await expect(first.locator(".oa-stub-text")).toContainText("Didn't work");
+    expect(sent).toEqual([{ id, outcome: "failed", note: "error: stale info\nrejected" }]);
+    // the poll lands with a changed list: only the bar, the stub stays
+    await page.clock.runFor(51_000);
+    await expect(page.locator(".oa-new")).toBeVisible();
+    expect(await swaps(page)).toBe(0);
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(0)).toHaveClass(/oa-stub/);
+    expect(Math.abs((await cards.nth(0).boundingBox())!.height - height)).toBeLessThan(1);
+    expect(Math.abs((await cards.nth(1).boundingBox())!.y - below)).toBeLessThan(1);
+  });
+
+  test("Cancel closes the form and sends nothing", async ({ page }) => {
+    const sent: string[] = [];
+    page.on("request", (r) => { if (r.url().endsWith("/api/owner-actions/done")) sent.push(r.url()); });
+    await open(page, PAGE);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const first = page.locator("li.owner-action").first();
+    await first.locator("button[data-done]").click();
+    await first.locator(".oa-form .oa-cancel").click();
+    await expect(first.locator(".oa-form")).toHaveCount(0);
+    await expect(first.locator("button[data-done]")).toBeEnabled();
+    await page.waitForTimeout(300);
+    expect(sent).toEqual([]);
   });
 });

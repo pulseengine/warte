@@ -35,9 +35,7 @@ fn red_section(b: &Briefing) -> String {
             } else {
                 esc(branch)
             };
-            let since = chrono::DateTime::from_timestamp(r.at, 0)
-                .map(|t| t.format("%-d %b %H:%M UTC").to_string())
-                .unwrap_or_default();
+            let since = crate::timefmt::html(r.at, crate::timefmt::Fmt::DayMonth);
             format!(
                 r#"<li><b>{}</b> · {what} · {} · <a href="https://github.com/{}/{}/actions/runs/{}">failed {}</a></li>"#,
                 esc(&r.repo),
@@ -45,7 +43,7 @@ fn red_section(b: &Briefing) -> String {
                 esc(&f.org),
                 esc(&r.repo),
                 r.run,
-                esc(&since)
+                since
             )
         })
         .collect();

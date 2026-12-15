@@ -1,0 +1,33 @@
+# The fleet map (owner request 2026-12-12, design canvas): where things are,
+# what shares a device, and a zoom from all of the owner's machines to a
+# defined set to what one task needs. Owner decision 2026-12-15 (warte card):
+# drawing a line on the map makes a request, it never grants at once.
+artifacts:
+  - id: REQ-FLEETMAP-001
+    type: requirement
+    title: The fleet map shows machines, shared devices and what runs beside what, zoomable from all machines to a set to one task's needs
+    status: draft
+    description: "warte SHALL show one map of the owner's machines: each machine with the devices attached to it (from the bench device registry), which agents and jobs run on it now, and which devices are shared and by whom. The map SHALL zoom in three levels: all of the owner's machines; a defined set (a named group, such as a bench); and what one task needs (the machines, devices and grants a named run uses). Device names come from the registry; the private org model's names are never shown, only roles. Memory: rendered from data warte already holds, no new store."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-15T11:00:00Z
+
+  - id: REQ-FLEETMAP-002
+    type: requirement
+    title: Drawing a line on the fleet map makes a request; it never grants
+    status: draft
+    description: "Owner decision 2026-12-15: drawing a line from an agent or task to a device or machine on the map SHALL create an access request (the approval request of REQ-APPROVE-002) that goes to the owner as a card like any other. Nothing is granted by the drawing itself, including when the owner draws it: the grant is issued only when the request is answered, with the same checks as any approval. A drawn line SHALL show as pending until answered, then as granted with its expiry, or disappear when refused."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-FLEETMAP-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-15T11:00:00Z

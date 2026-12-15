@@ -434,6 +434,44 @@ async fn the_hub_epoch_never_falls_below_the_clock_after_a_restore() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), b.to_string());
 }
 
+// rivet: verifies REQ-SEC-005
+#[tokio::test]
+async fn a_frame_sealed_for_the_other_channel_is_refused_as_such() {
+    let s = station().await;
+    let (spi, k) = s.sas.issue("agent1").await.unwrap();
+    let conn = connect(&s, client_cert(&s.ca, "agent1").await)
+        .await
+        .unwrap();
+    let mac = handshake(&conn, spi, key(&k), 1).await.expect("handshake");
+    let c = &s.hub.quic;
+    let mut seq = SeqCounters::default();
+    // planted: a ledger frame (channel 2) sent as a datagram (channel 1)
+    let mut ledger = SecurityChannel::new(spi, CH_LEDGER, mac);
+    let p = packets("crossed", &mut seq);
+    conn.send_datagram(seal(&mut ledger, &p[0]).into()).unwrap();
+    assert!(until(|| c.wrong_channel.load(Ordering::Relaxed) == 1).await);
+    // planted: a datagram frame (channel 1) on the ledger stream (channel 2)
+    let mut dgram = SecurityChannel::new(spi, CH_DATAGRAM, mac);
+    let mut w = conn.open_uni().await.unwrap();
+    msg(&mut w, &seal(&mut dgram, &p[0])).await;
+    let _ = w.finish();
+    assert!(until(|| c.wrong_channel.load(Ordering::Relaxed) == 2).await);
+    assert_eq!(c.bad_tag.load(Ordering::Relaxed), 0, "counted as a bad tag");
+    assert_eq!(c.accepted.load(Ordering::Relaxed), 0);
+    assert_eq!(host_of(&s.hub), None, "a crossed frame reached the hub");
+    // control: the same packets on their own channels are accepted, and
+    // the refused frames did not use up their counters
+    let mut dgram = SecurityChannel::new(spi, CH_DATAGRAM, mac);
+    for f in packets("on-its-channel", &mut seq) {
+        conn.send_datagram(seal(&mut dgram, &f).into()).unwrap();
+    }
+    assert!(until(|| host_of(&s.hub).as_deref() == Some("on-its-channel")).await);
+    assert_eq!(c.wrong_channel.load(Ordering::Relaxed), 2);
+    let health = warte::dashboard::fleet::health_view(Some(&s.hub));
+    assert!(health.contains("(wrong_channel)"), "{health}");
+    assert!(health.contains("(busy)"), "{health}");
+}
+
 /// This process's resident set, in KiB.
 fn rss_kib() -> i64 {
     let out = std::process::Command::new("ps")

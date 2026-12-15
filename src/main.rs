@@ -152,12 +152,66 @@ async fn main() -> anyhow::Result<()> {
             kind,
             url,
             ca_cert,
+            trace,
+            dir,
+            token,
+            token_file,
         } => {
+            // REQ-QUEUE-006: warte counts a trace answer only from an agent
+            let bearer = if trace {
+                let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+                let (t, f) = match (token, token_file) {
+                    (None, None) => (
+                        env("PULSEENGINE_WARTE_TOKEN"),
+                        env("PULSEENGINE_WARTE_TOKEN_FILE").map(std::path::PathBuf::from),
+                    ),
+                    x => x,
+                };
+                match warte::ghtoken::read_warte_token(t, f.as_deref()) {
+                    Ok(t) => Some(t),
+                    Err(e) => {
+                        eprintln!("warte admit --trace: not counted by warte: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let base = match url {
                 Some(u) => u.trim_end_matches('/').to_string(),
                 None => format!("http://{}", Config::load_at(config_path.as_deref())?.bind),
             };
-            let code = warte::admission::admit::run(&base, &repo, &kind, ca_cert.as_deref()).await;
+            let trace = if trace {
+                match warte::admission::trace::local(&dir) {
+                    Ok((t, branch)) => {
+                        if t.missing() {
+                            eprintln!(
+                                "trace missing: this branch changes code but cites no \
+                                 REQ-/FEAT-/SWREQ- and changes no rivet artifact:"
+                            );
+                            for f in &t.code {
+                                eprintln!("  {f}");
+                            }
+                        }
+                        Some((t.missing(), branch))
+                    }
+                    Err(e) => {
+                        eprintln!("warte admit --trace: {e}");
+                        std::process::exit(warte::admission::admit::EXIT_ERROR);
+                    }
+                }
+            } else {
+                None
+            };
+            let code = warte::admission::admit::run(
+                &base,
+                &repo,
+                &kind,
+                ca_cert.as_deref(),
+                trace.as_ref().map(|(m, b)| (*m, b.as_str())),
+                bearer.as_deref(),
+            )
+            .await;
             std::process::exit(code);
         }
 

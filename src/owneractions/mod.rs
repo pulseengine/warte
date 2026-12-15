@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod notice;
+pub mod pickup;
 pub mod priority;
 pub mod resolve;
 
@@ -302,8 +303,28 @@ pub fn mark_done(open: &[Item], id: &str, now_rfc3339: &str) -> Result<(String, 
             resolved_by: ResolvedBy::Owner,
             at: now_rfc3339.to_string(),
             reason: None,
+            outcome: None,
+            note: None,
         },
     ))
+}
+
+/// The owner's result on their Done (REQ-OWNERACT-021): `outcome` is `done`
+/// or `failed`, `note` is checked by [`check_note`]. A plain done with no
+/// note stores neither, so it serializes as before.
+pub fn with_result(mut d: Done, outcome: Option<&str>, note: Option<&str>) -> Result<Done, String> {
+    d.outcome = match outcome {
+        None | Some("done") => None,
+        Some("failed") => Some(Outcome::Failed),
+        Some(_) => return Err("outcome: done or failed".into()),
+    };
+    if let Some(n) = note {
+        check_note(n)?;
+        if !n.trim().is_empty() {
+            d.note = Some(n.to_string());
+        }
+    }
+    Ok(d)
 }
 
 /// What withdrawing an item comes to (REQ-OWNERACT-019).
@@ -352,6 +373,8 @@ pub fn withdraw<'a>(
             resolved_by: ResolvedBy::Withdrawn,
             at: now_rfc3339.to_string(),
             reason: Some(reason.to_string()),
+            outcome: None,
+            note: None,
         },
     ))
 }
@@ -474,6 +497,24 @@ pub fn closed_view(
     now: i64,
     owner: bool,
 ) -> String {
+    closed_view_marked(f, agent_names, now, owner, None)
+}
+
+/// Pickups by (agents row, key) and the agents' last sign of life.
+pub type Marks<'a> = (
+    &'a BTreeMap<(String, String), i64>,
+    &'a BTreeMap<String, i64>,
+);
+
+/// [`closed_view`], each item done by the owner or its condition marked
+/// picked up or not (REQ-OWNERACT-024) when `marks` is given.
+pub fn closed_view_marked(
+    f: &Folded,
+    agent_names: &BTreeMap<String, String>,
+    now: i64,
+    owner: bool,
+    marks: Option<Marks>,
+) -> String {
     let esc = crate::dashboard::fleet::esc;
     let items = recently_closed(f, now);
     if items.is_empty() {
@@ -489,11 +530,41 @@ pub fn closed_view(
                 .map(String::as_str)
                 .unwrap_or(&i.agent_row);
             let how = match d.map(|d| (d.resolved_by, d.reason.as_deref())) {
-                Some((ResolvedBy::Owner, _)) => "you marked it done".to_string(),
+                Some((ResolvedBy::Owner, _)) => {
+                    // REQ-OWNERACT-021: the result and the note
+                    let failed = d.and_then(|d| d.outcome) == Some(Outcome::Failed);
+                    let note = d
+                        .and_then(|d| d.note.as_deref())
+                        .map(|n| format!(r#"<pre class="oa-note">{}</pre>"#, esc(n)))
+                        .unwrap_or_default();
+                    format!(
+                        "{}{note}",
+                        if failed {
+                            r#"<span class="mark red">you marked it: didn't work</span>"#
+                        } else {
+                            "you marked it done"
+                        }
+                    )
+                }
                 Some((ResolvedBy::Withdrawn, r)) => {
                     format!("its agent withdrew it: {}", esc(r.unwrap_or("")))
                 }
                 _ => "its condition held".to_string(),
+            };
+            let pickup = match (marks, d) {
+                (Some((picked, seen)), Some(d)) if d.resolved_by != ResolvedBy::Withdrawn => {
+                    let k = pickup::key(pickup::OWNER_ACTION, &i.id, None);
+                    format!(
+                        " · {}",
+                        pickup::mark_html(
+                            picked.get(&(i.agent_row.clone(), k)).copied(),
+                            epoch(&d.at).unwrap_or(now),
+                            seen.get(&i.agent_row).copied(),
+                            now,
+                        )
+                    )
+                }
+                _ => String::new(),
             };
             let reopen = if by_owner && owner {
                 r#" <button type="button" class="btn-small" data-reopen>Reopen</button>"#
@@ -501,16 +572,16 @@ pub fn closed_view(
                 ""
             };
             format!(
-                r#"<li class="owner-action-closed" data-id="{}"><b>{} {}</b> — {} · from {} · {how}, {}{reopen}<span class="status" role="status"></span></li>"#,
+                r#"<li class="owner-action-closed" data-id="{}"><b>{} {}</b> — {} · from {} · {how}, {}{pickup}{reopen}<span class="status" role="status"></span></li>"#,
                 esc(&i.id),
                 esc(i.action.action.as_str()),
                 esc(&i.action.repo),
                 esc(&i.action.why),
                 esc(agent),
-                esc(&crate::decisions::ago(
+                crate::timefmt::ago_html_ts(
                     d.map(|d| d.at.as_str()).unwrap_or(""),
                     now
-                )),
+                ),
             )
         })
         .collect();
@@ -665,7 +736,7 @@ pub fn ranked_view(
                         if c.reversible { "yes" } else { "no" },
                         esc(&c.from),
                         posted_by,
-                        esc(&crate::decisions::ago(&c.at, crate::hub::now())),
+                        crate::timefmt::ago_html_ts(&c.at, crate::hub::now()),
                         c.done_when
                             .as_deref()
                             .map(|d| format!(" · done when {}", esc(d)))
@@ -719,30 +790,68 @@ pub fn ranked_view(
     }});
     var done = li.querySelector("button[data-done]");
     if (done) done.addEventListener("click", function () {{
+      if (li.querySelector(".oa-form")) return;
       var btns = li.querySelectorAll("button");
       btns.forEach(function (x) {{ x.disabled = true; }});
+      // REQ-OWNERACT-021: how it went, with an optional note for the agent
+      var form = document.createElement("div");
+      form.className = "oa-form";
+      var q = document.createElement("p");
+      q.textContent = "How did it go? The note goes to the agent; don't paste secrets.";
+      var note = document.createElement("textarea");
+      note.maxLength = 4000; note.rows = 4; note.className = "oa-note-in";
+      note.placeholder = "Optional: what happened, or the output";
+      var row = document.createElement("p");
+      function btn(label, cls) {{ var b = document.createElement("button"); b.type = "button"; b.className = "btn-small " + cls; b.textContent = label; row.appendChild(b); row.appendChild(document.createTextNode(" ")); return b; }}
+      var ok = btn("Done", "oa-ok"), bad = btn("Didn't work", "oa-failed"), cancel = btn("Cancel", "oa-cancel");
+      form.appendChild(q); form.appendChild(note); form.appendChild(row);
+      li.insertBefore(form, s);
+      note.focus();
+      cancel.addEventListener("click", function () {{ form.remove(); btns.forEach(function (x) {{ x.disabled = false; }}); }});
+      ok.addEventListener("click", function () {{ start("done"); }});
+      bad.addEventListener("click", function () {{ start("failed"); }});
+      function start(outcome) {{
+      var text = note.value;
+      form.remove();
+      var what = outcome === "failed" ? "Didn't work" : "Done";
       // REQ-OWNERACT-016: nothing is sent for 10 s; Undo cancels
       var left = 10, undo = document.createElement("button");
       undo.type = "button"; undo.textContent = "Undo"; undo.className = "btn-small oa-undo";
-      s.className = "status"; s.textContent = "Done in " + left + " s ";
+      s.className = "status"; s.textContent = what + " in " + left + " s ";
       s.appendChild(undo);
       var tick = setInterval(function () {{
         left -= 1;
-        if (left > 0) {{ s.firstChild.textContent = "Done in " + left + " s "; return; }}
+        if (left > 0) {{ s.firstChild.textContent = what + " in " + left + " s "; return; }}
         clearInterval(tick); send();
       }}, 1000);
       undo.addEventListener("click", function () {{
         clearInterval(tick); s.textContent = "Not done."; btns.forEach(function (x) {{ x.disabled = false; }});
       }});
       function send() {{
+      // REQ-OWNERACT-022: pinned before the Undo button goes, so the card
+      // never shrinks from here on
+      var h = li.getBoundingClientRect().height;
+      li.style.boxSizing = "border-box";
+      li.style.minHeight = h + "px";
       s.textContent = "sending…";
-      fetch("api/owner-actions/done", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify({{id: li.dataset.id}})}})
+      var body = {{id: li.dataset.id, outcome: outcome}};
+      if (text.trim()) body.note = text;
+      fetch("api/owner-actions/done", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify(body)}})
         .then(function (r) {{ return r.text().then(function (t) {{
           if (!r.ok) {{ s.className = "status err"; s.textContent = t; btns.forEach(function (x) {{ x.disabled = false; }}); return; }}
-          li.classList.add("done"); s.className = "status ok"; s.textContent = "✓ Done: it leaves the list";
-          setTimeout(function () {{ li.style.opacity = "0"; setTimeout(function () {{ li.remove(); }}, 400); }}, 2000);
+          // REQ-OWNERACT-022: the card keeps its place and height as a stub,
+          // never removed by a timer, so nothing below it moves
+          li.classList.add("done", "oa-stub");
+          if (outcome === "failed") li.classList.add("failed");
+          li.style.height = h + "px";
+          while (li.firstChild) li.removeChild(li.firstChild);
+          var p = document.createElement("p");
+          p.className = "oa-stub-text"; p.setAttribute("role", "status");
+          p.textContent = (outcome === "failed" ? "✗ Didn't work" : "✓ Done") + (text.trim() ? " · note sent to the agent" : "") + " · it leaves the list on the next reload";
+          li.appendChild(p);
         }}); }})
         .catch(function () {{ s.className = "status err"; s.textContent = "Could not reach warte."; btns.forEach(function (x) {{ x.disabled = false; }}); }});
+      }}
       }}
     }});
 {lane_js}  }});
@@ -881,6 +990,8 @@ const LIVE_JS: &str = r##"(function () {
   var bar = null, busy = false;
   function idle() {
     if (root.querySelector(".oa-undo")) return false;
+    // REQ-OWNERACT-022: a done stub or an open result form holds the list still
+    if (root.querySelector(".oa-stub, .oa-form")) return false;
     if (root.querySelector("button:disabled")) return false;
     if (root.querySelector("details[open]")) return false;
     var a = document.activeElement;

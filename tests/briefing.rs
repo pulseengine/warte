@@ -951,6 +951,13 @@ fn the_view_strikes_through_done_items_and_lists_red_now_first() {
     let html = warte::dashboard::briefing::view(Some(&store), None);
     assert!(html.contains("<b>Red now</b>"), "{html}");
     assert!(html.contains("actions/runs/77"), "{html}");
+    // #276: the time is local in the browser, UTC in the markup
+    assert!(
+        html.contains(
+            r#"<time datetime="2026-11-18T11:06:40Z" data-f="dm">18 Nov 11:06 UTC</time>"#
+        ),
+        "{html}"
+    );
     assert!(
         html.find("Red now").unwrap() < html.find("brief-line").unwrap(),
         "red first"

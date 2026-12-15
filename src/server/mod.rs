@@ -14,6 +14,8 @@ use tower_http::trace::TraceLayer;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
+    /// Per-repository trace counts from `warte admit --trace` (REQ-QUEUE-006).
+    pub trace: Arc<crate::admission::trace::TraceBook>,
     pub db: Database,
     pub agents: Arc<AgentRegistry>,
     pub access: Arc<AccessControl>,
@@ -474,6 +476,13 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
 
     let token_seed = crate::auth::load_or_create_seed(&config.token_seed_file())?;
     let state = AppState {
+        trace: Arc::new(crate::admission::trace::TraceBook::open(Some(
+            config
+                .db_path
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("admission-trace.json"),
+        ))),
         idle: config.idle.clone(),
         nav: Arc::new(nav),
         login: match &config.auth {
