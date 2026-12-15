@@ -301,20 +301,20 @@
       }
       function local(root) {
         root.querySelectorAll("time[datetime][data-f]").forEach(function (el) {
-          if (el.dataset.local) return;
+          if (el.dataset.localTime) return;
           var d = new Date(el.getAttribute("datetime"));
           if (isNaN(d)) return;
           el.title = el.textContent;
           el.textContent = fmt(d, el.dataset.f);
-          el.dataset.local = "1";
+          el.dataset.localTime = "1";
         });
         root.querySelectorAll("[data-t]").forEach(function (el) {
-          if (el.dataset.local) return;
+          if (el.dataset.localTime) return;
           var d = new Date(Number(el.dataset.t) * 1000);
           if (isNaN(d)) return;
           var u = utcText(d);
           el.title = el.title.replace(u, fmt(d, "dt") + " (" + u + ")");
-          el.dataset.local = "1";
+          el.dataset.localTime = "1";
         });
       }
       document.addEventListener("DOMContentLoaded", function () { local(document); });

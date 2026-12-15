@@ -94,7 +94,7 @@ a:hover { text-decoration: underline; }
 .appswitch a[aria-current="page"] .mark { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .appswitch nav.apps b { font-weight: 600; }
 .appswitch nav.apps b + span { color: var(--dim); font-size: .75rem; }
-.appswitch nav.apps a.home { border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; }
+.appswitch nav.apps a[class~="home"] { border-bottom: 1px solid var(--border); border-radius: 8px 8px 0 0; }
 .brand svg { width: 26px; height: 26px; }
 .brand svg .sweep { transform-origin: 13px 13px; animation: spin 4s linear infinite; }
 .header h1 {
