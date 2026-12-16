@@ -138,7 +138,7 @@ impl Client {
             .clone()
             .filter(|t| !t.is_empty())
             .ok_or("no GitHub token: set WARTE_GITHUB_TOKEN")?;
-        let mut b = reqwest::Client::builder()
+        let mut b = crate::tls::http()
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION")));
         if let Some(p) = &cfg.ca_bundle {

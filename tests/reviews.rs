@@ -179,7 +179,7 @@ async fn a_scan_asks_who_i_am_then_each_search_and_skips_drafts_and_my_own() {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    let http = reqwest::Client::new();
+    let http = warte::tls::client();
     let s = scan(&http, &cfg(&base), "t0ken").await.unwrap();
     assert_eq!(s.reviewer, "me");
     let nums: Vec<u64> = s.prs.iter().map(|p| p.number).collect();
@@ -289,14 +289,14 @@ async fn serve_with_bind(bind: &str) -> String {
 async fn without_a_login_the_reviews_answer_only_on_loopback() {
     let lan = serve_with_bind("0.0.0.0:8080").await;
     assert_eq!(
-        reqwest::get(format!("{lan}/api/reviews"))
+        http_get(format!("{lan}/api/reviews"))
             .await
             .unwrap()
             .status()
             .as_u16(),
         401
     );
-    let page = reqwest::get(format!("{lan}/api/dashboard/reviews-partial"))
+    let page = http_get(format!("{lan}/api/dashboard/reviews-partial"))
         .await
         .unwrap()
         .text()
@@ -305,7 +305,7 @@ async fn without_a_login_the_reviews_answer_only_on_loopback() {
     assert!(page.contains("private work data"), "{page}");
     let local = serve_with_bind("127.0.0.1:8080").await;
     assert_eq!(
-        reqwest::get(format!("{local}/api/reviews"))
+        http_get(format!("{local}/api/reviews"))
             .await
             .unwrap()
             .status()
@@ -318,6 +318,12 @@ async fn without_a_login_the_reviews_answer_only_on_loopback() {
 use warte::reviews::{
     host_of, item_from_node, mentions, unanswered_since, view, Item, Queue, Snapshot, Source,
 };
+
+/// `reqwest::get` on warte's TLS provider (REQ-TLS-002).
+async fn http_get(url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::Response> {
+    warte::tls::install();
+    reqwest::get(url).await
+}
 
 fn msg(a: &str, t: &str, body: &str) -> (String, String, String) {
     (a.into(), t.into(), body.into())
@@ -479,7 +485,7 @@ async fn a_scan_fills_assigned_prs_assigned_issues_and_open_mentions() {
     let addr = l.local_addr().unwrap();
     let base = format!("http://{addr}");
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    let s = scan(&reqwest::Client::new(), &cfg(&base), "t0ken")
+    let s = scan(&warte::tls::client(), &cfg(&base), "t0ken")
         .await
         .unwrap();
     assert_eq!(s.account, format!("me@{addr}"));

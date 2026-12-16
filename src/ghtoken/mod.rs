@@ -824,7 +824,7 @@ impl Broker {
     pub fn new(cfg: GithubAppConfig, store: Store, dir: &Path) -> Result<Self, String> {
         cfg.check()?;
         let key = load_key(&cfg.key_path)?;
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http()
             .timeout(std::time::Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION")))
@@ -1433,7 +1433,7 @@ pub async fn fetch(
     repos: &[String],
 ) -> Result<Issued, String> {
     let agent = token_agent(warte_token).ok_or("the warte token is not a warte1 token")?;
-    let mut http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
+    let mut http = crate::tls::http().timeout(std::time::Duration::from_secs(30));
     if let Some(p) = ca_cert {
         let pem = std::fs::read(p).map_err(|e| format!("{}: {}", p.display(), e.kind()))?;
         let certs = reqwest::Certificate::from_pem_bundle(&pem)

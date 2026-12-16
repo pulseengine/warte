@@ -12,6 +12,12 @@ use warte::hub::model::{DayManifest, JobRecord, Machine, Queue, Runner, Snapshot
 use warte::hub::telemetry::{encode_ledger, encode_snapshot, SeqCounters};
 use warte::hub::{now, Hub, OPENAPI};
 
+/// `reqwest::get` on warte's TLS provider (REQ-TLS-002).
+async fn http_get(url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::Response> {
+    warte::tls::install();
+    reqwest::get(url).await
+}
+
 const CI_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 201));
 const STRANGER: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
 
@@ -65,7 +71,7 @@ async fn telemetry_from_the_agent_encoder_reaches_api_state() {
     let base = serve(&hub).await;
 
     // before any telemetry the hub says so, rather than serving an empty view
-    let r = reqwest::get(format!("{base}/api/eta?repo=warte&pr=1"))
+    let r = http_get(format!("{base}/api/eta?repo=warte&pr=1"))
         .await
         .unwrap();
     assert_eq!(r.status(), 503);
@@ -77,7 +83,7 @@ async fn telemetry_from_the_agent_encoder_reaches_api_state() {
         CI_HOST,
     );
 
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/state"))
+    let v: serde_json::Value = http_get(format!("{base}/api/state"))
         .await
         .unwrap()
         .json()
@@ -101,7 +107,7 @@ async fn telemetry_from_a_non_allowed_source_is_counted_not_ingested() {
     let n = frames.len() as u64;
     send(&hub, frames, STRANGER);
 
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/state"))
+    let v: serde_json::Value = http_get(format!("{base}/api/state"))
         .await
         .unwrap()
         .json()
@@ -157,7 +163,7 @@ async fn every_contract_path_is_served() {
             "/api/eta" => "?repo=warte&pr=40",
             _ => "",
         };
-        let r = reqwest::get(format!("{base}{p}{q}")).await.unwrap();
+        let r = http_get(format!("{base}{p}{q}")).await.unwrap();
         assert_eq!(
             r.status(),
             200,
@@ -165,13 +171,11 @@ async fn every_contract_path_is_served() {
             r.status()
         );
     }
-    let r = reqwest::get(format!("{base}/api/openapi.json"))
-        .await
-        .unwrap();
+    let r = http_get(format!("{base}/api/openapi.json")).await.unwrap();
     assert_eq!(r.text().await.unwrap(), OPENAPI, "served contract differs");
 
     // a path outside the contract is not silently served
-    let r = reqwest::get(format!("{base}/api/not-in-contract"))
+    let r = http_get(format!("{base}/api/not-in-contract"))
         .await
         .unwrap();
     assert_eq!(r.status(), 404);
@@ -191,11 +195,11 @@ async fn eta_rejects_what_the_original_hub_rejects() {
     let base = serve(&hub).await;
 
     for q in ["repo=pulseengine/spar&pr=1", "repo=spar", "repo=spar&pr=0"] {
-        let r = reqwest::get(format!("{base}/api/eta?{q}")).await.unwrap();
+        let r = http_get(format!("{base}/api/eta?{q}")).await.unwrap();
         assert_eq!(r.status(), 400, "/api/eta?{q} must be rejected");
     }
     let eta = || async {
-        reqwest::get(format!("{base}/api/eta?repo=warte&pr=40"))
+        http_get(format!("{base}/api/eta?repo=warte&pr=40"))
             .await
             .unwrap()
             .json::<serde_json::Value>()
@@ -357,7 +361,7 @@ async fn hub_state_survives_a_restart() {
     assert!(dir.path().join("hub-state.json").exists());
     let hub = Hub::open(data, "pulseengine").unwrap();
     let base = serve(&hub).await;
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/state"))
+    let v: serde_json::Value = http_get(format!("{base}/api/state"))
         .await
         .unwrap()
         .json()
@@ -367,7 +371,7 @@ async fn hub_state_survives_a_restart() {
         v["snapshot"]["host"], "ci-test",
         "latest snapshot not restored"
     );
-    let h: Vec<serde_json::Value> = reqwest::get(format!("{base}/api/history?hours=1"))
+    let h: Vec<serde_json::Value> = http_get(format!("{base}/api/history?hours=1"))
         .await
         .unwrap()
         .json()
@@ -447,7 +451,7 @@ async fn eta_answers_match_the_contract_schema() {
         "repo=warte&branch=feat%2Fx",
         "repo=warte&pr=999",
     ] {
-        let r = reqwest::get(format!("{base}/api/eta?{q}")).await.unwrap();
+        let r = http_get(format!("{base}/api/eta?{q}")).await.unwrap();
         assert_eq!(r.status(), 200);
         let v: serde_json::Value = r.json().await.unwrap();
         for (k, val) in v.as_object().unwrap() {
@@ -470,7 +474,7 @@ async fn every_declared_status_code_is_produced() {
     let get = |p: &'static str| {
         let base = base.clone();
         async move {
-            reqwest::get(format!("{base}{p}"))
+            http_get(format!("{base}{p}"))
                 .await
                 .unwrap()
                 .status()
@@ -527,7 +531,7 @@ async fn only_get_is_served_like_the_original_hub() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::open(dir.path().to_str().unwrap(), "pulseengine").unwrap();
     let base = serve(&hub).await;
-    let c = reqwest::Client::new();
+    let c = warte::tls::client();
     for m in [
         reqwest::Method::HEAD,
         reqwest::Method::POST,
@@ -542,7 +546,7 @@ async fn only_get_is_served_like_the_original_hub() {
         assert_eq!(r.headers()["cache-control"], "no-store", "{m} /healthz");
     }
     for p in ["/", "/index.html"] {
-        let r = reqwest::get(format!("{base}{p}")).await.unwrap();
+        let r = http_get(format!("{base}{p}")).await.unwrap();
         assert_eq!(r.status(), 200, "{p}");
         assert!(
             r.text()
@@ -574,7 +578,7 @@ async fn ingest_over_a_real_udp_socket() {
     }
     let mut host = serde_json::Value::Null;
     for _ in 0..50 {
-        let v: serde_json::Value = reqwest::get(format!("{base}/api/state"))
+        let v: serde_json::Value = http_get(format!("{base}/api/state"))
             .await
             .unwrap()
             .json()
@@ -630,7 +634,7 @@ async fn implausible_ledger_records_are_rejected() {
     let hub = Hub::open(dir.path().to_str().unwrap(), "pulseengine").unwrap();
     let base2 = serve(&hub).await;
     let t = std::time::Instant::now();
-    let r = reqwest::get(format!("{base2}/api/report?month=2026-10"))
+    let r = http_get(format!("{base2}/api/report?month=2026-10"))
         .await
         .unwrap();
     assert_eq!(r.status(), 200);

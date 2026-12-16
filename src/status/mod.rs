@@ -154,7 +154,7 @@ impl StatusClient {
     pub fn new(api_base: &str) -> Self {
         Self {
             api_base: api_base.trim_end_matches('/').to_string(),
-            client: reqwest::Client::builder()
+            client: crate::tls::http()
                 .timeout(std::time::Duration::from_secs(5))
                 .build()
                 .unwrap_or_default(),

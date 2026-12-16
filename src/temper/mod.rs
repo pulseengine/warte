@@ -58,7 +58,7 @@ impl TemperClient {
         Self {
             api_base: api_base.trim_end_matches('/').to_string(),
             token: token.to_string(),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
         }
     }
 

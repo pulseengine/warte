@@ -208,7 +208,7 @@ impl Login {
             Role::parse(r)
                 .ok_or_else(|| format!("[auth] roles: {r} is not viewer, member or owner"))?;
         }
-        let mut b = reqwest::Client::builder()
+        let mut b = crate::tls::http()
             .timeout(Duration::from_secs(15))
             .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION")));
         if let Some(p) = &cfg.ca_bundle {

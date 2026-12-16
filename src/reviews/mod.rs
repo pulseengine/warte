@@ -726,7 +726,7 @@ pub async fn source_token(
 
 pub fn spawn(cfg: ReviewsConfig, app: Option<crate::ghtoken::GithubAppConfig>, shared: Shared) {
     tokio::spawn(async move {
-        let http = match reqwest::Client::builder()
+        let http = match crate::tls::http()
             .timeout(std::time::Duration::from_secs(30))
             .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION")))
             .build()

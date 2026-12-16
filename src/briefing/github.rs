@@ -21,7 +21,7 @@ pub struct Client {
 impl Client {
     pub fn new(base: &str) -> Client {
         Client {
-            http: reqwest::Client::builder()
+            http: crate::tls::http()
                 .timeout(Duration::from_secs(30))
                 .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION"), " briefing"))
                 .build()

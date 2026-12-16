@@ -79,7 +79,7 @@ async fn client_cert(ca: &CertificateAuthority, host: &str) -> (Vec<u8>, Vec<u8>
 }
 
 async fn connect(s: &Station, cert: (Vec<u8>, Vec<u8>)) -> Result<quinn::Connection, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from(s.ca.ca_cert_der().to_vec()))

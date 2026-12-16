@@ -332,7 +332,7 @@ pub async fn fetch(t: &TlsTarget, timeout: Duration) -> Result<Vec<Vec<u8>>, Pro
         .ok_or(Problem::Unreachable)?;
     let name =
         rustls::pki_types::ServerName::try_from(name).map_err(|_| Problem::HandshakeFailed)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls::provider();
     let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|_| Problem::HandshakeFailed)?

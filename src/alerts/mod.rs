@@ -225,7 +225,7 @@ pub fn notices(
 pub fn spawn(state: crate::server::AppState) {
     tokio::spawn(async move {
         let mut tracker = Tracker::default();
-        let http = reqwest::Client::new();
+        let http = crate::tls::client();
         let disk = state.config.disk_levels();
         let mut house = house::Reader::default();
         let mode = state

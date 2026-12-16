@@ -393,7 +393,7 @@ pub async fn send(
     feeds: &[(String, std::path::PathBuf)],
 ) -> anyhow::Result<()> {
     // a stalled connection fails this run; the next run sends a fresh report
-    let mut client = reqwest::Client::builder()
+    let mut client = crate::tls::http()
         .connect_timeout(SEND_CONNECT_TIMEOUT)
         .timeout(SEND_TIMEOUT);
     if let Some(p) = ca_cert {

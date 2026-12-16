@@ -365,7 +365,7 @@ pub mod client {
         timeout_s: u64,
         ca_cert: Option<&std::path::Path>,
     ) -> anyhow::Result<i32> {
-        let mut http = reqwest::Client::builder();
+        let mut http = crate::tls::http();
         if let Some(p) = ca_cert {
             let bad = |e: &dyn std::fmt::Display| anyhow::anyhow!("--ca-cert {}: {e}", p.display());
             let pem = std::fs::read(p).map_err(|e| bad(&e))?;

@@ -84,7 +84,7 @@ fn certificates_are_named_by_their_place_in_the_chain() {
 
 /// A TLS server on localhost sending `chain`.
 async fn tls_server(chain: Vec<Vec<u8>>, key: &KeyPair) -> std::net::SocketAddr {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()

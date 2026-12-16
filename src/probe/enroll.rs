@@ -164,7 +164,7 @@ pub async fn enroll(
     let csr = csr_pem(host, &key_pair)?;
 
     let url = format!("{}/api/probe/enroll", ground.trim_end_matches('/'));
-    let mut client = reqwest::Client::builder();
+    let mut client = crate::tls::http();
     if let Some(ca_path) = ca_cert {
         let pem = std::fs::read(ca_path).context("reading --ca-cert")?;
         let cert = reqwest::Certificate::from_pem(&pem).context("parsing --ca-cert PEM")?;

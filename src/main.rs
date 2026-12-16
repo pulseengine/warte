@@ -19,6 +19,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    // REQ-TLS-002: every HTTPS client takes aws-lc-rs (hybrid PQ first)
+    warte::tls::install();
     // #286: the item's link was --url; name its new spelling
     if let Some(m) = warte::cli::url_twice_hint(&std::env::args().collect::<Vec<_>>()) {
         eprintln!("{m}");
@@ -45,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
 
         Commands::Status => {
             let config = Config::load_at(config_path.as_deref())?;
-            let client = reqwest::Client::new();
+            let client = warte::tls::client();
             let url = format!("http://{}/api/health", config.bind);
             match client.get(&url).send().await {
                 Ok(resp) => {
@@ -537,7 +539,7 @@ async fn main() -> anyhow::Result<()> {
                 }
                 AccessCommands::List { agent_id } => {
                     let config = Config::load_at(config_path.as_deref())?;
-                    let client = reqwest::Client::new();
+                    let client = warte::tls::client();
                     let url = format!("http://{}/api/access/list/{}", config.bind, agent_id);
                     let resp = client.get(&url).send().await?;
                     let rights: Vec<serde_json::Value> = resp.json().await?;
