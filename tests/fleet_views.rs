@@ -753,6 +753,7 @@ async fn machines_publish_no_paths_pids_or_dirs_and_no_cross_origin_reads() {
         probe_version: "t".into(),
         host: "box".into(),
         taken_at: 1,
+        collected_at: None,
         os: warte::probe::Os {
             name: "L".into(),
             kernel: "6.1".into(),
@@ -1016,6 +1017,7 @@ fn a_ci_host_with_a_probe_gets_one_card_with_the_agents_runners() {
         probe_version: "t".into(),
         host: "CI-01".into(),
         taken_at: 1,
+        collected_at: None,
         os: warte::probe::Os {
             name: "L".into(),
             kernel: "6.1".into(),

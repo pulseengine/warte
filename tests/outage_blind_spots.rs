@@ -11,6 +11,7 @@ fn report(host: &str, health: Health) -> Report {
         probe_version: "t".into(),
         host: host.into(),
         taken_at: warte::hub::now(),
+        collected_at: None,
         os: Os {
             name: "L".into(),
             kernel: "6.12.69+deb13-amd64".into(),

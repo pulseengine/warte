@@ -12,6 +12,13 @@ fn report_describes_this_machine_as_json() {
     assert!(!r.host.is_empty());
     assert!(r.cpu.ncpu > 0 && r.memory.total_mb > 0);
     assert!(r.taken_at > 1_700_000_000);
+    // REQ-PROBE-021: when collection began, no later than the stamp
+    let began = r.collected_at.expect("collected_at is set");
+    assert!(
+        began <= r.taken_at && r.taken_at - began < 600,
+        "{began} {}",
+        r.taken_at
+    );
     // every known tool is listed, installed or not
     let names: Vec<&str> = r.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, warte::probe::TOOLS);
@@ -61,6 +68,7 @@ fn report(host: &str, kernel: &str, claude: Option<&str>) -> warte::probe::Repor
         probe_version: "t".into(),
         host: host.into(),
         taken_at: 0,
+        collected_at: None,
         os: Os {
             name: "Linux (Debian GNU/Linux 13)".into(),
             kernel: kernel.into(),

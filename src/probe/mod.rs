@@ -37,7 +37,12 @@ const MIN_DISK_BYTES: u64 = 1 << 30;
 pub struct Report {
     pub probe_version: String,
     pub host: String,
+    /// When the report is signed for sending (REQ-PROBE-021).
     pub taken_at: i64,
+    /// When collection began; the data is at most `taken_at - collected_at`
+    /// older than `taken_at`. Absent from probes before v1.6.83.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collected_at: Option<i64>,
     pub os: Os,
     pub uptime_s: u64,
     pub cpu: Cpu,
@@ -242,6 +247,7 @@ async fn tool(name: &str) -> Tool {
 /// reports devices and pressure without rates.
 pub async fn collect(io_prev: Option<&std::path::Path>) -> Report {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let collected_at = chrono::Utc::now().timestamp();
     // sysinfo blocks: listing processes, and on macOS listing disks has taken
     // 30 s. Off the async threads, so it never stalls the server (or the one
     // thread a test runs on).
@@ -317,6 +323,7 @@ pub async fn collect(io_prev: Option<&std::path::Path>) -> Report {
         probe_version: env!("CARGO_PKG_VERSION").into(),
         host: System::host_name().unwrap_or_default(),
         taken_at: chrono::Utc::now().timestamp(),
+        collected_at: Some(collected_at),
         os: Os {
             name: System::long_os_version().unwrap_or_default(),
             kernel: System::kernel_version().unwrap_or_default(),
