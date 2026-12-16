@@ -188,7 +188,7 @@ async fn the_queue_api_reports_the_week() {
     let get = |p: &str| {
         let u = format!("{base}{p}");
         async move {
-            reqwest::get(u)
+            warte::tls::get(u)
                 .await
                 .unwrap()
                 .json::<serde_json::Value>()

@@ -79,7 +79,7 @@ async fn client_cert(ca: &CertificateAuthority, host: &str) -> (Vec<u8>, Vec<u8>
 }
 
 async fn connect(s: &Station, cert: (Vec<u8>, Vec<u8>)) -> Result<quinn::Connection, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from(s.ca.ca_cert_der().to_vec()))
@@ -415,7 +415,12 @@ async fn a_connection_past_the_cap_is_refused_and_a_closed_one_frees_its_slot() 
     assert!(until(|| s.listener.live.len() == 1).await);
     let _d = open(&s, "agent3").await;
     assert_eq!(s.hub.quic.busy.load(Ordering::Relaxed), 1);
-    assert_eq!(s.listener.live.len(), 2);
+    // the server lists a session after the client's open returns: wait as
+    // above (it read 1 once under a full test run's load)
+    assert!(
+        until(|| s.listener.live.len() == 2).await,
+        "agent3 was not served"
+    );
 }
 
 // rivet: verifies REQ-SEC-003

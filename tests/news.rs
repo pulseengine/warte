@@ -326,7 +326,7 @@ async fn the_api_and_the_command_serve_the_items_and_take_marks() {
     )
     .await
     .unwrap();
-    let http = reqwest::Client::new();
+    let http = warte::tls::client();
     let j: serde_json::Value = http
         .get(format!("{}/api/news?since=2026-11-01&source=tool", s.base))
         .send()

@@ -227,7 +227,7 @@ async fn serve(snapshot: Option<&Snapshot>) -> (tempfile::TempDir, String) {
 #[tokio::test]
 async fn endpoints_answer_as_documented() {
     let (_d, base) = serve(Some(&saturated())).await;
-    let get = |p: &str| reqwest::get(format!("{base}{p}"));
+    let get = |p: &str| warte::tls::get(format!("{base}{p}"));
 
     let q: serde_json::Value = get("/api/queue?repo=spar")
         .await
@@ -301,7 +301,7 @@ async fn endpoints_answer_as_documented() {
 async fn no_snapshot_is_503_not_an_empty_answer() {
     let (_d, base) = serve(None).await;
     for p in ["/api/queue", "/api/admission?repo=spar&kind=fix"] {
-        let r = reqwest::get(format!("{base}{p}")).await.unwrap();
+        let r = warte::tls::get(format!("{base}{p}")).await.unwrap();
         assert_eq!(r.status(), 503, "{p}");
     }
 }

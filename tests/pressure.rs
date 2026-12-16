@@ -281,7 +281,7 @@ async fn serve(reports: Vec<(Report, i64)>, t: Option<Thresholds>) -> (tempfile:
 }
 
 async fn get(url: String) -> (u16, serde_json::Value) {
-    let r = reqwest::get(url).await.unwrap();
+    let r = warte::tls::get(url).await.unwrap();
     (r.status().as_u16(), r.json().await.unwrap())
 }
 

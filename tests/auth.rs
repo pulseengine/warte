@@ -292,7 +292,7 @@ fn cfg(issuer: &str) -> AuthConfig {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    warte::tls::http()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap()

@@ -126,7 +126,7 @@ async fn ci_history_draws_one_queued_and_one_busy_chart_per_pool() {
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
-    let html = reqwest::get(format!("{base}/api/dashboard/ci-history-partial?range=6h"))
+    let html = warte::tls::get(format!("{base}/api/dashboard/ci-history-partial?range=6h"))
         .await
         .unwrap()
         .text()

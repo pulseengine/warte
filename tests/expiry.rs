@@ -84,7 +84,7 @@ fn certificates_are_named_by_their_place_in_the_chain() {
 
 /// A TLS server on localhost sending `chain`.
 async fn tls_server(chain: Vec<Vec<u8>>, key: &KeyPair) -> std::net::SocketAddr {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -348,7 +348,7 @@ async fn the_api_and_overview_show_it_without_any_section() {
     // the first check runs at once and finds warte's own CA
     let mut v = serde_json::Value::Null;
     for _ in 0..50 {
-        v = reqwest::get(format!("{base}/api/expiry"))
+        v = warte::tls::get(format!("{base}/api/expiry"))
             .await
             .unwrap()
             .json()
@@ -379,7 +379,7 @@ async fn the_api_and_overview_show_it_without_any_section() {
         .iter()
         .any(|f| f["key"] == "expiry:token:briefing-job:" && f["sev"] == 2));
     assert!(!v.to_string().contains(dir.path().to_str().unwrap()));
-    let ov = reqwest::get(format!("{base}/api/dashboard/overview-partial"))
+    let ov = warte::tls::get(format!("{base}/api/dashboard/overview-partial"))
         .await
         .unwrap()
         .text()

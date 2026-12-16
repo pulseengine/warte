@@ -47,7 +47,7 @@ pub fn spawn(state: crate::server::AppState, shared: super::Shared) {
         *s = State::load(&path);
     }
     tokio::spawn(async move {
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http()
             .user_agent("warte")
             .timeout(std::time::Duration::from_secs(30))
             .build()

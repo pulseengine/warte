@@ -75,7 +75,7 @@ fn rate_header(r: &Response) -> Option<i64> {
 
 fn client(redirects: Policy) -> Result<Client, String> {
     // TLS roots come from the operating system's store (REQ-TLS-001)
-    Client::builder()
+    crate::tls::blocking()
         .timeout(std::time::Duration::from_secs(30))
         .redirect(redirects)
         .build()

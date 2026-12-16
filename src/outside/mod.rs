@@ -259,7 +259,7 @@ pub fn spawn(
     shared: Shared,
 ) {
     tokio::spawn(async move {
-        let Ok(http) = reqwest::Client::builder()
+        let Ok(http) = crate::tls::http()
             .timeout(std::time::Duration::from_secs(30))
             .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION")))
             .build()

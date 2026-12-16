@@ -289,7 +289,7 @@ async fn mark_fixed(state: &AppState, s: &Store, f: &Finding, e: &Evidence, by: 
         }
     };
     let owner = f.repo.split('/').next().unwrap_or_default();
-    let http = reqwest::Client::builder()
+    let http = crate::tls::http()
         .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(20))
         .build()

@@ -553,7 +553,7 @@ pub fn server_config(
     key_der: Vec<u8>,
 ) -> anyhow::Result<quinn::ServerConfig> {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls::provider();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(ca_der))?;
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(

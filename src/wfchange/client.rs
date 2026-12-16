@@ -293,7 +293,7 @@ async fn push_one(
 }
 
 async fn revoke(h: &Helper, token: &str) -> bool {
-    let Ok(c) = reqwest::Client::builder()
+    let Ok(c) = crate::tls::http()
         .user_agent("warte-push-helper")
         .timeout(std::time::Duration::from_secs(20))
         .build()

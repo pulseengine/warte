@@ -103,7 +103,7 @@ impl GitHubPlatform {
         Self {
             api_base: "https://api.github.com".to_string(),
             org: org.to_string(),
-            client: reqwest::Client::builder()
+            client: crate::tls::http()
                 .default_headers({
                     let mut headers = reqwest::header::HeaderMap::new();
                     headers.insert(
@@ -127,7 +127,7 @@ impl GitHubPlatform {
         Self {
             api_base: format!("{}/api/v3", ghe_url.trim_end_matches('/')),
             org: org.to_string(),
-            client: reqwest::Client::builder()
+            client: crate::tls::http()
                 .default_headers({
                     let mut headers = reqwest::header::HeaderMap::new();
                     headers.insert(
@@ -279,7 +279,7 @@ impl GitLabPlatform {
         Self {
             api_base: "https://gitlab.com/api/v4".to_string(),
             group: group.to_string(),
-            client: reqwest::Client::builder()
+            client: crate::tls::http()
                 .default_headers({
                     let mut headers = reqwest::header::HeaderMap::new();
                     headers.insert("PRIVATE-TOKEN", token.parse().unwrap());
@@ -296,7 +296,7 @@ impl GitLabPlatform {
         Self {
             api_base: format!("{}/api/v4", url.trim_end_matches('/')),
             group: group.to_string(),
-            client: reqwest::Client::builder()
+            client: crate::tls::http()
                 .default_headers({
                     let mut headers = reqwest::header::HeaderMap::new();
                     headers.insert("PRIVATE-TOKEN", token.parse().unwrap());

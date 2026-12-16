@@ -38,7 +38,7 @@ async fn serve(ca: &Ca) -> String {
     let leaf = p.signed_by(&key, &issuer).unwrap();
     let chain = vec![leaf.der().clone()];
     let pk = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()

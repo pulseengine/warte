@@ -46,7 +46,7 @@ async fn start(dir: tempfile::TempDir) -> Server {
 /// Register names `a1`; heartbeat and data go to `a1`, the id `mint` puts in
 /// the token (REQ-API-004: a token writes only as its own agent).
 async fn writes(s: &Server, bearer: Option<&str>) -> [u16; 3] {
-    let c = reqwest::Client::new();
+    let c = warte::tls::client();
     let with = |req: reqwest::RequestBuilder| match bearer {
         Some(t) => req.bearer_auth(t),
         None => req,
@@ -324,7 +324,7 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
     } else {
         serde_json::json!({})
     };
-    let mut req = reqwest::Client::new()
+    let mut req = warte::tls::client()
         .post(format!("{}{}", s.base, path.replace("{id}", target)))
         .json(&body);
     if let Some(t) = bearer {
@@ -622,7 +622,7 @@ fn docs_and_contract_list_each_routes_right() {
 
 /// Register `name` with `bearer`; the id the server assigned.
 async fn register_id(s: &Server, name: &str, bearer: &str) -> String {
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{}/api/agents/register", s.base))
         .bearer_auth(bearer)
         .json(&serde_json::json!({"name": name, "identity_type": "token", "public_key": "k"}))
@@ -681,7 +681,7 @@ async fn registering_a_name_again_returns_the_same_agent_and_makes_no_second_row
     let c = register_id(&s, "notice-repo", &t).await;
     assert_eq!(a, b, "one agent per name");
     assert_eq!(b, c, "one agent per name");
-    let list: Vec<serde_json::Value> = reqwest::Client::new()
+    let list: Vec<serde_json::Value> = warte::tls::client()
         .get(format!("{}/api/agents", s.base))
         .send()
         .await

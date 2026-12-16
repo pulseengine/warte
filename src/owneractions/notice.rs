@@ -147,7 +147,7 @@ pub async fn send(state: &AppState, now: i64) {
     if !claimed {
         return;
     }
-    let http = reqwest::Client::builder()
+    let http = crate::tls::http()
         .user_agent("warte")
         .build()
         .unwrap_or_default();

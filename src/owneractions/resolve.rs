@@ -590,7 +590,7 @@ impl Reader {
     fn new(state: &AppState) -> Option<Reader> {
         let account = super::resolver_account(&state.config)?;
         let app = state.config.github_app.clone()?;
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http()
             .user_agent("warte")
             .timeout(std::time::Duration::from_secs(15))
             .build()

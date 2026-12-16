@@ -607,7 +607,7 @@ const MAX_BODY: usize = 1 << 20;
 
 impl NorthStar {
     pub fn new(config: NorthStarConfig, data_dir: &std::path::Path) -> Self {
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http()
             .user_agent(concat!(
                 "warte/",
                 env!("CARGO_PKG_VERSION"),

@@ -23,7 +23,7 @@ async fn serve() -> (tempfile::TempDir, String) {
 #[tokio::test]
 async fn the_removed_routes_answer_like_any_unknown_route() {
     let (_d, base) = serve().await;
-    let c = reqwest::Client::new();
+    let c = warte::tls::client();
     let unknown = c
         .get(format!("{base}/api/no-such-route"))
         .send()

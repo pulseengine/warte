@@ -217,7 +217,7 @@ async fn idp() -> (Idp, String) {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    warte::tls::http()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap()
@@ -430,7 +430,7 @@ impl S {
     }
     async fn scan(&self) -> warte::lanes::scan::Scanned {
         warte::lanes::scan::scan_once(
-            &reqwest::Client::new(),
+            &warte::tls::client(),
             &self.cfg(),
             self.config.github_app.as_ref().unwrap(),
             &self.store(),

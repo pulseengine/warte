@@ -919,7 +919,7 @@ mod flow {
     }
 
     async fn send(t: &T, path: &str, bearer: &str, body: reqwest::Body) -> reqwest::Response {
-        reqwest::Client::new()
+        warte::tls::client()
             .post(format!("{}{path}", t.base))
             .bearer_auth(bearer)
             .body(body)

@@ -35,7 +35,7 @@ pub async fn run(
     trace: Option<(bool, &str)>,
     bearer: Option<&str>,
 ) -> i32 {
-    let mut http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
+    let mut http = crate::tls::http().timeout(std::time::Duration::from_secs(30));
     if let Some(p) = ca_cert {
         let certs = std::fs::read(p)
             .ok()

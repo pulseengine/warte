@@ -49,7 +49,7 @@ async fn a_scan_keeps_outside_authors_reads_inside_teams_and_survives_a_foreign_
         ..Default::default()
     };
     let s = scan(
-        &reqwest::Client::new(),
+        &warte::tls::client(),
         &base,
         "github.com",
         &["example-org".into()],
@@ -91,9 +91,9 @@ async fn serve(bind: &str) -> String {
 #[tokio::test]
 async fn without_a_login_outside_contributions_answer_only_on_loopback() {
     let lan = serve("0.0.0.0:8080").await;
-    let r = reqwest::get(format!("{lan}/api/outside")).await.unwrap();
+    let r = warte::tls::get(format!("{lan}/api/outside")).await.unwrap();
     assert_eq!(r.status().as_u16(), 401);
-    let page = reqwest::get(format!("{lan}/api/dashboard/outside-partial"))
+    let page = warte::tls::get(format!("{lan}/api/dashboard/outside-partial"))
         .await
         .unwrap()
         .text()
@@ -101,6 +101,8 @@ async fn without_a_login_outside_contributions_answer_only_on_loopback() {
         .unwrap();
     assert!(page.contains("private work data"), "{page}");
     let local = serve("127.0.0.1:8080").await;
-    let r = reqwest::get(format!("{local}/api/outside")).await.unwrap();
+    let r = warte::tls::get(format!("{local}/api/outside"))
+        .await
+        .unwrap();
     assert_eq!(r.status().as_u16(), 404, "loopback, no [outside]");
 }

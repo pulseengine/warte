@@ -437,7 +437,7 @@ impl News {
                 new: 0,
             })
             .collect();
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http()
             .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION"), " (news v1)"))
             .timeout(Duration::from_secs(30))
             // A redirect may not leave https, so a feed cannot point warte
@@ -542,7 +542,7 @@ pub mod client {
         ca_cert: Option<&std::path::Path>,
         token: Option<&str>,
     ) -> anyhow::Result<String> {
-        let mut http = reqwest::Client::builder();
+        let mut http = crate::tls::http();
         if let Some(p) = ca_cert {
             let bad = |e: &dyn std::fmt::Display| anyhow::anyhow!("--ca-cert {}: {e}", p.display());
             let pem = std::fs::read(p).map_err(|e| bad(&e))?;

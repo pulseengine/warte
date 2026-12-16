@@ -8,7 +8,7 @@ Warte's security model is based on STPA/STPA-Sec analysis (see
 | Layer | Control |
 |---|---|
 | Network | Edge proxy only internet-facing |
-| Transport | TLS 1.3, mTLS for agents |
+| Transport | TLS 1.3, mTLS for agents; key exchange X25519MLKEM768 (hybrid post-quantum) first, X25519 for a classical peer |
 | Authentication | Per-agent certificates, operator biometric |
 | Authorization | RBAC, per-resource per-action |
 | Integrity | Sigil/wsc signatures on artifacts |

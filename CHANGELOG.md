@@ -4,6 +4,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **TLS key exchange is hybrid post-quantum first** (REQ-TLS-002). The HTTPS clients, the QUIC hub and the certificate-expiry prober use aws-lc-rs and offer X25519MLKEM768 first. A peer without it, such as an older probe or a server without post-quantum support, still connects on X25519 or the NIST curves. No TLS path uses ring any more. Certificates and signatures are unchanged.
 - **A probe run no longer outlasts its report** (REQ-PROBE-021). While a volume was low, the disk-pressure sizing checked each worktree with `git status` for up to 20 s regardless of its 60 s budget. On a full volume with many worktrees one run took over 10 min, and the ground station refused the stale report. The git checks now share the budget, and a worktree not reached in time is shown as not checked, never idle. A git call past its limit is ended with everything it started. The report is stamped when it is sent and carries `collected_at`, when collection began, sends time out after 10 s to connect and 60 s overall, and a refused stale report is logged with its host and skew.
 - **`warte agent action post` takes the item's link as `--link`** (#286). It was `--url`, which is also warte's base URL, so a single `--url` was ambiguous. `--url` is now only the base URL, with no alias. A post that gives `--url` twice exits 2 and names `--link`. Scripts that passed the link as `--url` must change it.
 

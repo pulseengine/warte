@@ -53,7 +53,7 @@ fn report(host: &str, taken_at: i64) -> String {
 }
 
 async fn post(base: &str, body: &send::SignedReport) -> u16 {
-    reqwest::Client::new()
+    warte::tls::client()
         .post(format!("{base}/api/probe/report"))
         .json(body)
         .send()
@@ -64,7 +64,7 @@ async fn post(base: &str, body: &send::SignedReport) -> u16 {
 }
 
 async fn hosts(base: &str) -> Vec<String> {
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/machines"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/machines"))
         .await
         .unwrap()
         .json()
@@ -175,7 +175,7 @@ fn report_v(host: &str, taken_at: i64, version: &str) -> String {
 }
 
 async fn machine(base: &str, host: &str) -> serde_json::Value {
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/machines"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/machines"))
         .await
         .unwrap()
         .json()
@@ -223,7 +223,7 @@ async fn a_probes_version_and_certificate_end_are_shown_and_published() {
     assert_eq!(post(&base, &body).await, 204);
     assert!(machine(&base, "odd").await["report"]["probe_version"].is_null());
 
-    let page = reqwest::get(format!("{base}/api/dashboard/machines-partial"))
+    let page = warte::tls::get(format!("{base}/api/dashboard/machines-partial"))
         .await
         .unwrap()
         .text()

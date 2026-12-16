@@ -10,7 +10,7 @@ use serde_json::Value;
 pub const UNREACHABLE: i32 = 2;
 
 pub(crate) fn http(conn: &AgentConn) -> Result<reqwest::Client, String> {
-    let mut b = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20));
+    let mut b = crate::tls::http().timeout(std::time::Duration::from_secs(20));
     if let Some(p) = &conn.ca_cert {
         let pem = std::fs::read(p).map_err(|e| format!("{}: {}", p.display(), e.kind()))?;
         for c in reqwest::Certificate::from_pem_bundle(&pem)

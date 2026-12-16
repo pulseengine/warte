@@ -57,7 +57,7 @@ fn fixture() -> std::path::PathBuf {
 #[tokio::test]
 async fn the_model_and_its_differences_are_served_and_shown() {
     let (_d, base) = serve(Some(fixture())).await;
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/fleet"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/fleet"))
         .await
         .unwrap()
         .json()
@@ -82,7 +82,7 @@ async fn the_model_and_its_differences_are_served_and_shown() {
         "the laptop reports and is modelled"
     );
 
-    let page = reqwest::get(format!("{base}/api/dashboard/machines-partial"))
+    let page = warte::tls::get(format!("{base}/api/dashboard/machines-partial"))
         .await
         .unwrap()
         .text()
@@ -100,13 +100,13 @@ async fn the_model_and_its_differences_are_served_and_shown() {
 async fn a_missing_or_unreadable_model_is_said_not_fatal() {
     let (_d, base) = serve(None).await;
     assert_eq!(
-        reqwest::get(format!("{base}/api/fleet"))
+        warte::tls::get(format!("{base}/api/fleet"))
             .await
             .unwrap()
             .status(),
         404
     );
-    let page = reqwest::get(format!("{base}/api/dashboard/machines-partial"))
+    let page = warte::tls::get(format!("{base}/api/dashboard/machines-partial"))
         .await
         .unwrap()
         .text()
@@ -115,10 +115,10 @@ async fn a_missing_or_unreadable_model_is_said_not_fatal() {
     assert!(!page.contains("Fleet model"), "no model, no panel");
 
     let (_d2, base2) = serve(Some("/nonexistent/fleet.json".into())).await;
-    let r = reqwest::get(format!("{base2}/api/fleet")).await.unwrap();
+    let r = warte::tls::get(format!("{base2}/api/fleet")).await.unwrap();
     assert_eq!(r.status(), 503);
     assert!(r.text().await.unwrap().contains("fleet model unreadable"));
-    let page = reqwest::get(format!("{base2}/api/dashboard/machines-partial"))
+    let page = warte::tls::get(format!("{base2}/api/dashboard/machines-partial"))
         .await
         .unwrap()
         .text()
@@ -133,7 +133,7 @@ async fn a_missing_or_unreadable_model_is_said_not_fatal() {
         !page.contains("/nonexistent") && !page.contains("No such file"),
         "{page}"
     );
-    let body = reqwest::get(format!("{base2}/api/fleet"))
+    let body = warte::tls::get(format!("{base2}/api/fleet"))
         .await
         .unwrap()
         .text()
@@ -145,7 +145,7 @@ async fn a_missing_or_unreadable_model_is_said_not_fatal() {
     );
     // the rest of warte still works
     assert_eq!(
-        reqwest::get(format!("{base2}/api/health"))
+        warte::tls::get(format!("{base2}/api/health"))
             .await
             .unwrap()
             .status(),

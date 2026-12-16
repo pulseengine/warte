@@ -183,7 +183,7 @@ async fn an_app_source_scans_as_the_configured_login_with_an_installation_token(
     let base = github(seen.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_config(dir.path(), &base);
-    let http = reqwest::Client::new();
+    let http = warte::tls::client();
     let c = cfg(&base, Some("example-user"));
     let src = app_source(&base, &[]);
     let (token, login) = source_token(&http, &c, &src, Some(&app), warte::hub::now())
@@ -230,7 +230,7 @@ async fn an_app_source_refuses_an_overgrant_a_missing_login_and_another_host() {
     let base = github(seen.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_config(dir.path(), &base);
-    let http = reqwest::Client::new();
+    let http = warte::tls::client();
     let e = source_token(
         &http,
         &cfg(&base, Some("example-user")),
@@ -302,7 +302,7 @@ async fn below_the_rate_floor_a_scan_is_skipped_before_any_search() {
     let base = github(seen.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_config(dir.path(), &base);
-    let http = reqwest::Client::new();
+    let http = warte::tls::client();
     let c = cfg(&base, Some("example-user"));
     let src = app_source(&base, &[]);
     let (token, login) = source_token(&http, &c, &src, Some(&app), warte::hub::now())

@@ -71,7 +71,7 @@ async fn report(base: &str, dir: &std::path::Path, host: &str, at: i64) -> u16 {
         cert: read(dir, "probe-cert.pem"),
         report: r,
     };
-    reqwest::Client::new()
+    warte::tls::client()
         .post(format!("{base}/api/probe/report"))
         .json(&body)
         .send()
@@ -82,7 +82,7 @@ async fn report(base: &str, dir: &std::path::Path, host: &str, at: i64) -> u16 {
 }
 
 async fn post_renew(base: &str, body: &send::RenewRequest) -> u16 {
-    reqwest::Client::new()
+    warte::tls::client()
         .post(format!("{base}/api/probe/renew"))
         .json(body)
         .send()
@@ -117,7 +117,7 @@ async fn a_probe_renews_with_its_key_and_no_token() {
     enrolled(&base, &db, "gale", &p).await;
     let (key, old) = (read(&p, "probe-key.pem"), read(&p, "probe-cert.pem"));
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    send::renew(&reqwest::Client::new(), &base, &p, warte::hub::now())
+    send::renew(&warte::tls::client(), &base, &p, warte::hub::now())
         .await
         .unwrap();
     let new = read(&p, "probe-cert.pem");
@@ -219,7 +219,7 @@ async fn a_revoked_host_is_refused_until_it_enrolls_again() {
         report(&base, &p, "PowerBook", warte::hub::now() + 1).await,
         403
     );
-    let e = send::renew(&reqwest::Client::new(), &base, &p, warte::hub::now())
+    let e = send::renew(&warte::tls::client(), &base, &p, warte::hub::now())
         .await
         .unwrap_err();
     assert!(e.to_string().contains("403"), "{e}");

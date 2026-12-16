@@ -213,7 +213,7 @@ async fn serve_app_db(
 }
 
 async fn status(url: String) -> u16 {
-    reqwest::get(url).await.unwrap().status().as_u16()
+    warte::tls::get(url).await.unwrap().status().as_u16()
 }
 
 // rivet: verifies REQ-ASK-004
@@ -230,7 +230,7 @@ async fn the_router_serves_api_and_dashboard_where_documented() {
         assert_eq!(status(format!("{base}{p}")).await, 404, "{p}");
     }
     // the dashboard page is reachable and shows the real version
-    let page = reqwest::get(format!("{base}/")).await.unwrap();
+    let page = warte::tls::get(format!("{base}/")).await.unwrap();
     assert_eq!(page.status(), 200);
     let page = page.text().await.unwrap();
     // every same-origin URL in the page is relative, so the dashboard also works
@@ -264,7 +264,9 @@ async fn the_router_serves_api_and_dashboard_where_documented() {
         assert_eq!(status(format!("{base}/{r}")).await, 200, "{r}");
     }
     // unknown paths get a readable 404, not an empty body a browser saves as a file
-    let nf = reqwest::get(format!("{base}/no-such-page")).await.unwrap();
+    let nf = warte::tls::get(format!("{base}/no-such-page"))
+        .await
+        .unwrap();
     assert_eq!(nf.status(), 404);
     assert!(
         nf.headers()["content-type"]
@@ -279,7 +281,7 @@ async fn the_router_serves_api_and_dashboard_where_documented() {
         "footer version"
     );
     // the rewired views answer, and say why they are empty
-    let q = reqwest::get(format!("{base}/api/dashboard/queue-partial"))
+    let q = warte::tls::get(format!("{base}/api/dashboard/queue-partial"))
         .await
         .unwrap()
         .text()
@@ -295,7 +297,7 @@ async fn the_router_serves_api_and_dashboard_where_documented() {
     }
     // removed endpoints stay removed, and the old auth exemption for them is gone:
     // an unauthenticated POST is refused before routing
-    let c = reqwest::Client::new();
+    let c = warte::tls::client();
     for p in ["/api/webhooks/github", "/api/webhooks/gitlab"] {
         let r = c.post(format!("{base}{p}")).send().await.unwrap();
         assert_eq!(r.status(), 401, "{p}");
@@ -308,7 +310,7 @@ async fn the_router_serves_api_and_dashboard_where_documented() {
     assert_eq!(status(format!("{base}/ci/healthz")).await, 410);
     // Ask is a read-only GET an anonymous dashboard viewer can use (a POST
     // needs auth and came back 401 with an empty body)
-    let r = reqwest::get(format!(
+    let r = warte::tls::get(format!(
         "{base}/api/dashboard/ask-partial?repo=pulseengine%2Frivet&branch=main"
     ))
     .await
@@ -323,7 +325,7 @@ async fn the_router_serves_api_and_dashboard_where_documented() {
         "agents-partial",
         "overview-partial",
     ] {
-        let t = reqwest::get(format!("{base}/api/dashboard/{p}"))
+        let t = warte::tls::get(format!("{base}/api/dashboard/{p}"))
             .await
             .unwrap()
             .text()
@@ -378,7 +380,7 @@ async fn serve_with_a_hub_answers_under_its_own_api_and_no_longer_at_ci() {
         ("/ci/api/state", "/api/queue"),
         ("/ci/", "/"),
     ] {
-        let r = reqwest::get(format!("{base}{old}")).await.unwrap();
+        let r = warte::tls::get(format!("{base}{old}")).await.unwrap();
         assert_eq!(r.status().as_u16(), 410, "{old}");
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["error"], "gone", "{old}");
@@ -388,7 +390,7 @@ async fn serve_with_a_hub_answers_under_its_own_api_and_no_longer_at_ci() {
     assert_eq!(status(format!("{base}/cix")).await, 404);
     // before telemetry: the ground station says so, and so does the view
     assert_eq!(status(format!("{base}/api/eta?repo=spar&pr=1")).await, 503);
-    let q = reqwest::get(format!("{base}/api/dashboard/queue-partial"))
+    let q = warte::tls::get(format!("{base}/api/dashboard/queue-partial"))
         .await
         .unwrap()
         .text()
@@ -523,7 +525,7 @@ async fn every_view_escapes_author_controlled_text() {
         "schedule-partial",
         "health-partial",
     ] {
-        let r = reqwest::get(format!("{base}/api/dashboard/{p}"))
+        let r = warte::tls::get(format!("{base}/api/dashboard/{p}"))
             .await
             .unwrap();
         if r.status() == 404 {
@@ -536,7 +538,7 @@ async fn every_view_escapes_author_controlled_text() {
     assert!(checked >= 8, "only {checked} views answered");
     // rivet: verifies REQ-DASH-014 (escaping)
     // the overview did receive the hostile runner fields, escaped
-    let o = reqwest::get(format!("{base}/api/dashboard/overview-partial"))
+    let o = warte::tls::get(format!("{base}/api/dashboard/overview-partial"))
         .await
         .unwrap()
         .text()
@@ -544,7 +546,7 @@ async fn every_view_escapes_author_controlled_text() {
         .unwrap();
     assert!(o.matches("&lt;script&gt;").count() >= 6, "{o}");
     // the queue view did receive the hostile names, escaped
-    let q = reqwest::get(format!("{base}/api/dashboard/queue-partial"))
+    let q = warte::tls::get(format!("{base}/api/dashboard/queue-partial"))
         .await
         .unwrap()
         .text()
@@ -552,7 +554,7 @@ async fn every_view_escapes_author_controlled_text() {
         .unwrap();
     assert!(q.contains("&lt;script&gt;"), "{q}");
     // Ask echoes its input back
-    let a = reqwest::get(format!(
+    let a = warte::tls::get(format!(
         "{base}/api/dashboard/ask-partial?repo=%3Cscript%3Ealert(1)%3C%2Fscript%3E&branch=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
     ))
     .await
@@ -588,7 +590,7 @@ async fn with_a_hub_stale_data_is_shown_as_stale() {
     };
     let (_d, base) = serve_app(Some(cfg)).await;
     for p in ["queue-partial", "critical-path-partial", "health-partial"] {
-        let t = reqwest::get(format!("{base}/api/dashboard/{p}"))
+        let t = warte::tls::get(format!("{base}/api/dashboard/{p}"))
             .await
             .unwrap()
             .text()
@@ -840,7 +842,7 @@ async fn machines_publish_no_paths_pids_or_dirs_and_no_cross_origin_reads() {
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
-    let resp = reqwest::Client::new()
+    let resp = warte::tls::client()
         .get(format!("{base}/api/machines"))
         .header("Origin", "https://evil.example")
         .send()
@@ -857,7 +859,7 @@ async fn machines_publish_no_paths_pids_or_dirs_and_no_cross_origin_reads() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["machines"][0]["report"]["tools"][0]["installed"], true);
     assert_eq!(v["machines"][0]["report"]["sessions"]["claude"], 1);
-    let page = reqwest::get(format!("{base}/api/dashboard/machines-partial"))
+    let page = warte::tls::get(format!("{base}/api/dashboard/machines-partial"))
         .await
         .unwrap()
         .text()
@@ -868,7 +870,7 @@ async fn machines_publish_no_paths_pids_or_dirs_and_no_cross_origin_reads() {
     }
     // the airport shows the repo's folder name (the owner's decision,
     // REQ-PROBE-009), never a pid, a path or a tool error
-    let airport = reqwest::get(format!("{base}/api/airport"))
+    let airport = warte::tls::get(format!("{base}/api/airport"))
         .await
         .unwrap()
         .text()
@@ -943,7 +945,7 @@ fn critical_path_draws_the_declared_chain_with_its_bottleneck() {
 #[tokio::test]
 async fn ask_refreshes_its_answer_and_list_but_never_the_form() {
     let (_d, base) = serve_app(None).await;
-    let page = reqwest::get(format!(
+    let page = warte::tls::get(format!(
         "{base}/api/dashboard/ask-partial?repo=pulseengine%2Fspar&branch=feat%2Fa%20b"
     ))
     .await
@@ -967,7 +969,7 @@ async fn ask_refreshes_its_answer_and_list_but_never_the_form() {
     ] {
         assert!(!page.contains(p), "{p}");
     }
-    let live = reqwest::get(format!(
+    let live = warte::tls::get(format!(
         "{base}/api/dashboard/ask-live?repo=spar&branch=feat%2Fa%20b"
     ))
     .await
@@ -982,7 +984,7 @@ async fn ask_refreshes_its_answer_and_list_but_never_the_form() {
         "{live}"
     );
     // escaped like the rest of Ask
-    let x = reqwest::get(format!(
+    let x = warte::tls::get(format!(
         "{base}/api/dashboard/ask-live?repo=%3Cscript%3E&branch=%3Cb%3E"
     ))
     .await

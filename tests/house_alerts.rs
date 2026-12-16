@@ -120,7 +120,7 @@ async fn the_list_is_read_over_http_and_a_bad_answer_reads_as_none() {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    let http = reqwest::Client::new();
+    let http = warte::tls::client();
     let cfg = |p: &str| HouseConfig {
         url: format!("http://{addr}{p}"),
         silent_hold_min: 360,

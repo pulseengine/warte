@@ -99,7 +99,7 @@ impl Server {
 }
 
 async fn post_with(s: &Server, token: Option<&str>, body: &str) -> (u16, String) {
-    let mut r = reqwest::Client::new()
+    let mut r = warte::tls::client()
         .post(format!("{}/api/skill-usage", s.base))
         .header("Content-Type", "application/json")
         .body(body.to_string());
@@ -115,7 +115,7 @@ async fn post(s: &Server, body: &serde_json::Value) -> (u16, String) {
 }
 
 async fn get_json(base: &str) -> serde_json::Value {
-    reqwest::get(format!("{base}/api/skill-usage"))
+    warte::tls::get(format!("{base}/api/skill-usage"))
         .await
         .unwrap()
         .json()
@@ -124,7 +124,7 @@ async fn get_json(base: &str) -> serde_json::Value {
 }
 
 async fn page(base: &str) -> String {
-    reqwest::get(format!("{base}/api/dashboard/skills-partial"))
+    warte::tls::get(format!("{base}/api/dashboard/skills-partial"))
         .await
         .unwrap()
         .text()

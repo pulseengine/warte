@@ -65,7 +65,7 @@ fn report() -> serde_json::Value {
 }
 
 async fn get(url: String) -> String {
-    reqwest::get(url).await.unwrap().text().await.unwrap()
+    warte::tls::get(url).await.unwrap().text().await.unwrap()
 }
 
 /// The lines of the page's "Needs a look" block; None when it has none.
@@ -100,7 +100,7 @@ async fn the_compliance_badge_counts_the_lines_of_its_block_worst_first() {
     let file = dir.path().join("report.json");
     std::fs::write(&file, serde_json::to_vec(&report()).unwrap()).unwrap();
     send::send_feed(
-        &reqwest::Client::new(),
+        &warte::tls::client(),
         &base,
         &p,
         "temper",

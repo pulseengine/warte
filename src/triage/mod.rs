@@ -359,7 +359,7 @@ impl Triage {
 /// Poll every `interval_s`.
 pub fn spawn(t: std::sync::Arc<Triage>) {
     tokio::spawn(async move {
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http()
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("warte/", env!("CARGO_PKG_VERSION"), " triage"))
             .build()

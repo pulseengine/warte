@@ -65,6 +65,7 @@ pub mod skills;
 pub mod status;
 pub mod temper;
 pub mod timefmt;
+pub mod tls;
 pub mod triage;
 pub mod watch;
 pub mod wfchange;

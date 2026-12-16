@@ -337,7 +337,7 @@ async fn the_pass_resolves_heads_once_and_the_api_serves_only_the_agreed_fields(
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
-    let r = reqwest::get(format!("{base}/api/requeue?repo=relay"))
+    let r = warte::tls::get(format!("{base}/api/requeue?repo=relay"))
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
@@ -359,7 +359,7 @@ async fn the_pass_resolves_heads_once_and_the_api_serves_only_the_agreed_fields(
     assert_eq!(o["earliest"], json!(now - 120 + 30 * 60));
 
     // no offers is an empty list with 200; no repo is a 400
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/requeue?repo=gale"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/requeue?repo=gale"))
         .await
         .unwrap()
         .json()
@@ -367,14 +367,14 @@ async fn the_pass_resolves_heads_once_and_the_api_serves_only_the_agreed_fields(
         .unwrap();
     assert_eq!(v["offers"], json!([]));
     assert_eq!(
-        reqwest::get(format!("{base}/api/requeue"))
+        warte::tls::get(format!("{base}/api/requeue"))
             .await
             .unwrap()
             .status(),
         400
     );
     // clearing needs a login
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{base}/api/requeue/clear"))
         .json(&json!({"repo": "relay"}))
         .send()
