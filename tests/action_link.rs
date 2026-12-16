@@ -95,6 +95,13 @@ fn url_twice_names_link_and_posts_nothing() {
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--link"), "{err}");
+    // exit 2 is documented as a usage error too, not only "unreachable"
+    let help = std::process::Command::new(bin)
+        .args(["agent", "action", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8_lossy(&help.stdout).replace(char::is_whitespace, "");
+    assert!(help.contains("orthearguments"), "{help}");
     // other commands are untouched by the check
     assert!(warte::cli::url_twice_hint(&[
         "warte".into(),

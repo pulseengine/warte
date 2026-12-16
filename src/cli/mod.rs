@@ -638,7 +638,8 @@ pub enum FindingsCommands {
 #[allow(clippy::large_enum_variant)] // parsed once per process
 pub enum OwnerActionCommands {
     /// Queue an action for the owner: exit 0 with its id, 1 when warte refuses
-    /// it (the reason on stderr), 2 when warte cannot be reached
+    /// it (the reason on stderr), 2 when warte cannot be reached or the
+    /// arguments are invalid
     Post {
         /// push, merge, rerun, review, setting or confirm; label or tag-go (v3)
         #[arg(long, value_parser = ["push", "merge", "rerun", "review", "setting", "confirm", "label", "tag-go"])]
