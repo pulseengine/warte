@@ -49,7 +49,7 @@ artifacts:
   - id: REQ-TLS-002
     type: requirement
     title: warte's TLS offers the hybrid post-quantum key exchange first and falls back to a classical group
-    status: implemented
+    status: verified
     release: v1.6.83
     description: "Every TLS endpoint warte builds (the HTTPS clients, the QUIC hub server, the certificate-expiry prober) SHALL use one crypto provider, aws-lc-rs, whose key exchange groups offer X25519MLKEM768 first, then X25519, P-256 and P-384. Two warte ends SHALL agree on X25519MLKEM768; a peer without a post-quantum group SHALL still complete the handshake on a classical group, in either role. No TLS path SHALL use ring. Signatures (certificates, release signing, long-lived roots) are not changed by this requirement. Owner decision pqc-tls (2026-12-12, via coordinator)."
     fields:
