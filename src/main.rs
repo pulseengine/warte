@@ -19,6 +19,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    // #286: the item's link was --url; name its new spelling
+    if let Some(m) = warte::cli::url_twice_hint(&std::env::args().collect::<Vec<_>>()) {
+        eprintln!("{m}");
+        std::process::exit(2);
+    }
     let cli = Cli::parse();
     // REQ-DEPLOY-003: every command reads the config --config names
     let config_path = cli.config.clone();

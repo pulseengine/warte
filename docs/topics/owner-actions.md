@@ -12,10 +12,15 @@ session reads what became of it.
 ```sh
 warte agent action post --action merge --repo example-org/example-repo \
   --machine build-host --command 'gh pr merge 12 --squash' \
-  --url https://github.com/example-org/example-repo/pull/12 \
+  --link https://github.com/example-org/example-repo/pull/12 \
   --why 'every check passed' --done-when 'pr-merged:example-org/example-repo#12' \
   --unblocks 'the release can be tagged; until then the fix waits'
 ```
+
+`--link` is the item's link. `--url` is warte's base URL (else `WARTE_URL` or
+`PULSEENGINE_WARTE_URL`). Before v1.6.83 the link was also spelled `--url`;
+since then a post that gives `--url` twice exits 2 with a message naming
+`--link` (#286).
 
 Since v1.6.73 (REQ-OWNERACT-005) a post with `--unblocks` is
 `owner-action.v2`, which warte ranks fully:
