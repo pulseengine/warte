@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "warte"
-version = "1.6.82"
+version = "1.6.83"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3462,7 +3462,7 @@ dependencies = [
 
 [[package]]
 name = "warte-check"
-version = "1.6.82"
+version = "1.6.83"
 dependencies = [
  "chrono",
  "serde",
