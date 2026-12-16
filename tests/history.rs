@@ -235,7 +235,7 @@ async fn serve_with_history() -> (tempfile::TempDir, String, History) {
 }
 
 async fn get(url: String) -> (u16, String) {
-    let r = reqwest::get(url).await.unwrap();
+    let r = warte::tls::get(url).await.unwrap();
     (r.status().as_u16(), r.text().await.unwrap())
 }
 

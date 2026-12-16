@@ -137,7 +137,7 @@ async fn each_notice_is_pushed_with_the_token_from_its_file() {
     let c = cfg(&url, Some(tf.display().to_string()));
     let now = chrono::Utc::now();
     let ns = alerts::notices(&[Event::Opened(disk(2)), Event::Opened(disk(1))], now, None);
-    assert_eq!(ntfy::deliver(&reqwest::Client::new(), &c, &ns).await, 2);
+    assert_eq!(ntfy::deliver(&warte::tls::client(), &c, &ns).await, 2);
     {
         let got = seen.lock().unwrap();
         assert_eq!(got.len(), 2);
@@ -149,14 +149,11 @@ async fn each_notice_is_pushed_with_the_token_from_its_file() {
 
     // a token file other users can read sends nothing
     std::fs::set_permissions(&tf, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(ntfy::deliver(&reqwest::Client::new(), &c, &ns).await, 0);
+    assert_eq!(ntfy::deliver(&warte::tls::client(), &c, &ns).await, 0);
     assert_eq!(seen.lock().unwrap().len(), 2);
 
     // without a token file, no Authorization header
     let c = cfg(&url, None);
-    assert_eq!(
-        ntfy::deliver(&reqwest::Client::new(), &c, &ns[..1]).await,
-        1
-    );
+    assert_eq!(ntfy::deliver(&warte::tls::client(), &c, &ns[..1]).await, 1);
     assert_eq!(seen.lock().unwrap()[2].0, None);
 }

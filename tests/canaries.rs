@@ -394,7 +394,9 @@ async fn serve(canaries: Option<CanariesConfig>) -> (tempfile::TempDir, String) 
 #[tokio::test]
 async fn the_api_and_overview_answer_without_a_ground_station() {
     let (_d, base) = serve(None).await;
-    let r = reqwest::get(format!("{base}/api/canaries")).await.unwrap();
+    let r = warte::tls::get(format!("{base}/api/canaries"))
+        .await
+        .unwrap();
     assert_eq!(r.status(), 503, "without [canaries]");
 
     let good = mock(Some(0)).await;
@@ -405,7 +407,9 @@ async fn the_api_and_overview_answer_without_a_ground_station() {
     // the first round runs at once
     let mut body = String::new();
     for _ in 0..50 {
-        let r = reqwest::get(format!("{base}/api/canaries")).await.unwrap();
+        let r = warte::tls::get(format!("{base}/api/canaries"))
+            .await
+            .unwrap();
         if r.status() == 200 {
             body = r.text().await.unwrap();
             break;
@@ -418,7 +422,7 @@ async fn the_api_and_overview_answer_without_a_ground_station() {
     assert_eq!(v["findings"], serde_json::json!([]));
     assert!(!body.contains(&good.port().to_string()), "{body}");
     // and the overview shows the panel
-    let ov = reqwest::get(format!("{base}/api/dashboard/overview-partial"))
+    let ov = warte::tls::get(format!("{base}/api/dashboard/overview-partial"))
         .await
         .unwrap()
         .text()

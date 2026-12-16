@@ -104,7 +104,7 @@ impl Server {
 }
 
 async fn post(s: &Server, body: &serde_json::Value) -> (u16, String) {
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{}/api/costs", s.base))
         .bearer_auth(&s.token)
         .header("Content-Type", "application/json")
@@ -116,7 +116,7 @@ async fn post(s: &Server, body: &serde_json::Value) -> (u16, String) {
 }
 
 async fn get_json(base: &str, p: &str) -> serde_json::Value {
-    reqwest::get(format!("{base}{p}"))
+    warte::tls::get(format!("{base}{p}"))
         .await
         .unwrap()
         .json()
@@ -125,7 +125,7 @@ async fn get_json(base: &str, p: &str) -> serde_json::Value {
 }
 
 async fn page(base: &str) -> String {
-    reqwest::get(format!("{base}/api/dashboard/costs-partial"))
+    warte::tls::get(format!("{base}/api/dashboard/costs-partial"))
         .await
         .unwrap()
         .text()
@@ -267,7 +267,7 @@ fn the_view_escapes_names_and_flags_a_stale_report() {
 #[tokio::test]
 async fn a_post_without_a_token_is_refused() {
     let srv = serve().await;
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{}/api/costs", srv.base))
         .header("Content-Type", "application/json")
         .body(report().to_string())

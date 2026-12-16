@@ -466,7 +466,7 @@ async fn warte_serve_with_github_answers_eta_queue_and_admission() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     // the start estimate, under warte's own API (REQ-SMITHY-005)
-    let own: serde_json::Value = reqwest::get(format!("{url}/api/eta?repo=spar&pr=511"))
+    let own: serde_json::Value = warte::tls::get(format!("{url}/api/eta?repo=spar&pr=511"))
         .await
         .unwrap()
         .json()
@@ -479,18 +479,18 @@ async fn warte_serve_with_github_answers_eta_queue_and_admission() {
     ] {
         assert!(part.get(k).is_some(), "queued part lacks {k}: {own}");
     }
-    let q: serde_json::Value = reqwest::get(format!("{url}/api/queue?repo=spar"))
+    let q: serde_json::Value = warte::tls::get(format!("{url}/api/queue?repo=spar"))
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
     assert_eq!(q["repo"]["queued_runs"], 1, "{q}");
-    let a = reqwest::get(format!("{url}/api/admission?repo=spar&kind=docs"))
+    let a = warte::tls::get(format!("{url}/api/admission?repo=spar&kind=docs"))
         .await
         .unwrap();
     assert_eq!(a.status(), 200);
-    let ask = reqwest::get(format!("{url}/api/dashboard/ask-partial?repo=spar&pr=511"))
+    let ask = warte::tls::get(format!("{url}/api/dashboard/ask-partial?repo=spar&pr=511"))
         .await
         .unwrap()
         .text()

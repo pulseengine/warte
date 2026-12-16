@@ -65,7 +65,7 @@ fn report(swept_ago: i64) -> serde_json::Value {
 }
 
 async fn compliance(base: &str) -> serde_json::Value {
-    reqwest::get(format!("{base}/api/compliance"))
+    warte::tls::get(format!("{base}/api/compliance"))
         .await
         .unwrap()
         .json()
@@ -89,7 +89,7 @@ fn signed(dir: &std::path::Path, packets: &[u8], at: i64) -> send::SignedFeed {
 }
 
 async fn post(base: &str, f: &send::SignedFeed) -> u16 {
-    reqwest::Client::new()
+    warte::tls::client()
         .post(format!("{base}/api/probe/feed/temper"))
         .json(f)
         .send()
@@ -126,7 +126,7 @@ async fn the_example_vps_probe_forwards_temper_report_and_warte_shows_it() {
     std::fs::write(&file, serde_json::to_vec(&r).unwrap()).unwrap();
     assert!(std::fs::metadata(&file).unwrap().len() > 20 * 1293);
     send::send_feed(
-        &reqwest::Client::new(),
+        &warte::tls::client(),
         &base,
         &p,
         "temper",
@@ -140,7 +140,7 @@ async fn the_example_vps_probe_forwards_temper_report_and_warte_shows_it() {
     assert_eq!(c["stale"], false);
     assert_eq!(c["failures"], 1);
     assert_eq!(c["report"]["repos"].as_array().unwrap().len(), 302);
-    let page = reqwest::get(format!("{base}/api/dashboard/compliance-partial"))
+    let page = warte::tls::get(format!("{base}/api/dashboard/compliance-partial"))
         .await
         .unwrap()
         .text()
@@ -193,7 +193,7 @@ async fn another_host_a_replay_altered_packets_and_a_bad_report_are_refused() {
     // a report outside the schema: rejected, nothing stored, input not quoted
     let mut evil = report(60);
     evil["repos"][0]["name"] = "<script>x</script>".into();
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{base}/api/probe/feed/temper"))
         .json(&signed(&n, &packets(&evil), now + 3))
         .send()
@@ -229,7 +229,7 @@ async fn an_old_sweep_shows_as_stale_and_unknown_feeds_are_refused_by_the_cli() 
         204
     );
     assert_eq!(compliance(&base).await["stale"], true);
-    let page = reqwest::get(format!("{base}/api/dashboard/compliance-partial"))
+    let page = warte::tls::get(format!("{base}/api/dashboard/compliance-partial"))
         .await
         .unwrap()
         .text()
@@ -256,7 +256,7 @@ async fn an_old_sweep_shows_as_stale_and_unknown_feeds_are_refused_by_the_cli() 
 #[tokio::test]
 async fn the_middleware_exempts_exactly_the_documented_probe_paths() {
     let (_d, base, _db) = serve().await;
-    let c = reqwest::Client::new();
+    let c = warte::tls::client();
     for p in warte::auth::PROBE_OPEN_PATHS {
         let s = c
             .post(format!("{base}{p}"))

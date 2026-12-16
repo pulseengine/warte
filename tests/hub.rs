@@ -15,7 +15,7 @@ use warte::hub::{now, Hub, OPENAPI};
 /// `reqwest::get` on warte's TLS provider (REQ-TLS-002).
 async fn http_get(url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::Response> {
     warte::tls::install();
-    reqwest::get(url).await
+    warte::tls::get(url).await
 }
 
 const CI_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 201));

@@ -17,7 +17,7 @@ async fn serve() -> (tempfile::TempDir, String) {
 }
 
 async fn uptime(base: &str) -> u64 {
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/health"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/health"))
         .await
         .unwrap()
         .json()
@@ -41,7 +41,7 @@ async fn uptime_counts_from_the_start() {
 #[tokio::test]
 async fn health_reports_the_github_cache_size_and_evictions() {
     let (_dir, base) = serve().await;
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/health"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/health"))
         .await
         .unwrap()
         .json()
@@ -55,7 +55,7 @@ async fn health_reports_the_github_cache_size_and_evictions() {
 #[tokio::test]
 async fn health_reports_the_process_memory_and_each_store() {
     let (_dir, base) = serve().await;
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/health"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/health"))
         .await
         .unwrap()
         .json()
@@ -78,7 +78,7 @@ async fn health_reports_the_process_memory_and_each_store() {
 #[tokio::test]
 async fn the_health_page_marks_its_time_up_for_local_display() {
     let (_dir, base) = serve().await;
-    let html = reqwest::get(format!("{base}/api/dashboard/health-partial"))
+    let html = warte::tls::get(format!("{base}/api/dashboard/health-partial"))
         .await
         .unwrap()
         .text()

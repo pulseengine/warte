@@ -179,7 +179,7 @@ fn signed(dir: &std::path::Path, body: &Value, at: i64) -> send::SignedFeed {
 }
 
 async fn post(base: &str, f: &send::SignedFeed) -> u16 {
-    reqwest::Client::new()
+    warte::tls::client()
         .post(format!("{base}/api/probe/feed/security"))
         .json(f)
         .send()

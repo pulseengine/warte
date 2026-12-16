@@ -341,7 +341,7 @@ async fn the_api_and_overview_read_the_ledger() {
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/ci-health"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/ci-health"))
         .await
         .unwrap()
         .json()
@@ -349,7 +349,7 @@ async fn the_api_and_overview_read_the_ledger() {
         .unwrap();
     assert_eq!(v["all"]["this"]["failed"], 10, "{v}");
     assert_eq!(v["warnings"][0]["what"], "failure_rate", "{v}");
-    let ov = reqwest::get(format!("{base}/api/dashboard/overview-partial"))
+    let ov = warte::tls::get(format!("{base}/api/dashboard/overview-partial"))
         .await
         .unwrap()
         .text()

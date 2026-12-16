@@ -36,6 +36,12 @@ pub fn client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
+/// `reqwest::get` on [`provider`].
+pub async fn get(url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::Response> {
+    install();
+    reqwest::get(url).await
+}
+
 /// The blocking builder, for code on plain threads.
 pub fn blocking() -> reqwest::blocking::ClientBuilder {
     install();

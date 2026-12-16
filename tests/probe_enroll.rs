@@ -27,7 +27,7 @@ fn csr_for(name: &str) -> String {
 }
 
 async fn post(base: &str, token: &str, host: &str, csr: String) -> (u16, String) {
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{base}/api/probe/enroll"))
         .json(&EnrollRequest {
             token: token.into(),
@@ -120,7 +120,7 @@ async fn a_token_is_bound_to_its_host_its_time_and_one_use() {
 #[tokio::test]
 async fn the_exemption_is_enrollment_only() {
     let (_d, base, _db) = serve().await;
-    let c = reqwest::Client::new();
+    let c = warte::tls::client();
     for p in [
         "/api/agents/register",
         "/api/access/grant",

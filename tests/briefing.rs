@@ -416,7 +416,7 @@ async fn serve(gh: &str) -> Server {
 }
 
 async fn get(base: &str, p: &str) -> serde_json::Value {
-    reqwest::get(format!("{base}{p}"))
+    warte::tls::get(format!("{base}{p}"))
         .await
         .unwrap()
         .json()
@@ -425,7 +425,7 @@ async fn get(base: &str, p: &str) -> serde_json::Value {
 }
 
 async fn post(s: &Server, token: Option<&str>, body: &serde_json::Value) -> (u16, String) {
-    let mut r = reqwest::Client::new()
+    let mut r = warte::tls::client()
         .post(format!("{}/api/briefing", s.base))
         .header("Content-Type", "application/json")
         .body(body.to_string());
@@ -478,7 +478,7 @@ async fn a_model_text_replaces_the_template_only_when_it_fits_the_facts() {
     assert!(v["briefing"]["rejected"].is_null());
     assert_eq!(v["periods"][0], from.as_str());
 
-    let html = reqwest::get(format!("{}/api/dashboard/briefing-partial", s.base))
+    let html = warte::tls::get(format!("{}/api/dashboard/briefing-partial", s.base))
         .await
         .unwrap()
         .text()
@@ -501,7 +501,7 @@ async fn a_model_text_replaces_the_template_only_when_it_fits_the_facts() {
     );
 
     // a period that is not a date is not a file name
-    let r = reqwest::get(format!("{}/api/briefing?from=../../etc", s.base))
+    let r = warte::tls::get(format!("{}/api/briefing?from=../../etc", s.base))
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 404);

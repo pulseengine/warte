@@ -322,7 +322,7 @@ use warte::reviews::{
 /// `reqwest::get` on warte's TLS provider (REQ-TLS-002).
 async fn http_get(url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::Response> {
     warte::tls::install();
-    reqwest::get(url).await
+    warte::tls::get(url).await
 }
 
 fn msg(a: &str, t: &str, body: &str) -> (String, String, String) {

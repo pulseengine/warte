@@ -27,7 +27,7 @@ async fn serve(blocking: &[&str]) -> (tempfile::TempDir, String, String) {
 }
 
 async fn admit_with(base: &str, repo: &str, extra: &str, token: Option<&str>) -> (u16, String) {
-    let mut r = reqwest::Client::new().get(format!(
+    let mut r = warte::tls::client().get(format!(
         "{base}/api/admission?repo={repo}&kind=feature{extra}"
     ));
     if let Some(t) = token {
@@ -87,8 +87,8 @@ async fn a_blocking_repository_holds_an_untraced_branch_and_others_only_count_it
 
     // the summary names repositories and branches: a token with agents:read
     let url = format!("{base}/api/admission/trace");
-    assert_eq!(reqwest::get(&url).await.unwrap().status(), 401);
-    let v: serde_json::Value = reqwest::Client::new()
+    assert_eq!(warte::tls::get(&url).await.unwrap().status(), 401);
+    let v: serde_json::Value = warte::tls::client()
         .get(&url)
         .bearer_auth(&token)
         .send()

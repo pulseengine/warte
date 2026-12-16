@@ -116,7 +116,7 @@ async fn post(
     token: &str,
     body: serde_json::Value,
 ) -> (u16, serde_json::Value) {
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{base}{path}"))
         .bearer_auth(token)
         .json(&body)
@@ -164,7 +164,7 @@ async fn an_agent_reads_and_answers_only_its_own_red_runs() {
     .await;
     assert_eq!(s, 409);
     // no token at all
-    let r = reqwest::Client::new()
+    let r = warte::tls::client()
         .post(format!("{base}/api/agents/jig/inbox"))
         .json(&serde_json::json!({}))
         .send()

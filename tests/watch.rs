@@ -91,7 +91,9 @@ async fn serve() -> (tempfile::TempDir, String, Hub) {
 }
 
 async fn watch(base: &str, q: &str) -> (u16, serde_json::Value) {
-    let r = reqwest::get(format!("{base}/api/watch?{q}")).await.unwrap();
+    let r = warte::tls::get(format!("{base}/api/watch?{q}"))
+        .await
+        .unwrap();
     let code = r.status().as_u16();
     let v = r.json().await.unwrap_or(serde_json::Value::Null);
     (code, v)
@@ -188,7 +190,7 @@ async fn bad_requests_are_refused_not_held() {
         assert!(t.elapsed() < Duration::from_secs(1), "{q} was held");
     }
     // the contract lists the endpoint
-    let doc: serde_json::Value = reqwest::get(format!("{base}/api/openapi.json"))
+    let doc: serde_json::Value = warte::tls::get(format!("{base}/api/openapi.json"))
         .await
         .unwrap()
         .json()

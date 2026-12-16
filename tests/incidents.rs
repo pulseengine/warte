@@ -409,7 +409,7 @@ async fn the_api_overview_and_alerts_show_a_shared_incident() {
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
-    let v: serde_json::Value = reqwest::get(format!("{base}/api/incidents"))
+    let v: serde_json::Value = warte::tls::get(format!("{base}/api/incidents"))
         .await
         .unwrap()
         .json()
@@ -419,7 +419,7 @@ async fn the_api_overview_and_alerts_show_a_shared_incident() {
     assert_eq!(v["incidents"][0]["repos"], json!(["gale", "warte"]), "{v}");
     assert_eq!(v["incidents"][0]["kind"], "resolver");
     assert!(!v.to_string().contains("secret"), "{v}");
-    let ov = reqwest::get(format!("{base}/api/dashboard/overview-partial"))
+    let ov = warte::tls::get(format!("{base}/api/dashboard/overview-partial"))
         .await
         .unwrap()
         .text()

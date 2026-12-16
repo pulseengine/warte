@@ -94,7 +94,7 @@ async fn serve() -> (tempfile::TempDir, String, warte::db::Database) {
 }
 
 async fn nav(base: &str) -> serde_json::Value {
-    reqwest::get(format!("{base}/api/dashboard/nav-state"))
+    warte::tls::get(format!("{base}/api/dashboard/nav-state"))
         .await
         .unwrap()
         .json()
@@ -133,7 +133,7 @@ async fn every_view_in_the_menu_still_answers_on_its_route() {
     let (_d, base, _db) = serve().await;
     let mut checked = 0;
     for (_, label, route) in views() {
-        let r = reqwest::get(format!("{base}/{route}")).await.unwrap();
+        let r = warte::tls::get(format!("{base}/{route}")).await.unwrap();
         assert!(
             r.status().is_success(),
             "{label} ({route}) answered {}",

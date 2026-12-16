@@ -92,28 +92,39 @@ async fn the_https_client_builds_with_the_installed_provider() {
 
 // rivet: verifies REQ-TLS-002
 #[test]
-fn every_https_client_in_src_is_built_through_warte_tls() {
-    // a client built directly would panic for want of a provider, or, if
-    // ring came back as a feature, skip the hybrid group
+fn every_https_client_in_src_and_tests_is_built_through_warte_tls() {
+    // a client built directly panics for want of a provider, unless another
+    // test in the same process happened to install one first; that order
+    // differs between machines (it passed locally and failed on CI once)
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src"
-    ))];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("src/tls.rs") {
+    for (dir, any_client) in [("src", true), ("tests", false)] {
+        let mut stack = vec![root.join(dir)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                if !p.extension().is_some_and(|x| x == "rs")
+                    || p.ends_with("src/tls.rs")
+                    || p.ends_with("tests/pqc_tls.rs")
+                {
+                    continue;
+                }
                 let text = std::fs::read_to_string(&p).unwrap();
                 for (i, l) in text.lines().enumerate() {
-                    let direct = ["Client::builder()", "Client::new()"].iter().any(|c| {
-                        l.contains(&format!("reqwest::{c}"))
-                            || l.contains(&format!("reqwest::blocking::{c}"))
-                            || l.contains(&format!(" {c}"))
-                            || l.trim_start().starts_with(c)
-                    });
+                    let direct = l.contains("reqwest::get(")
+                        || l.contains("reqwest::blocking::get(")
+                        || ["Client::builder()", "Client::new()"].iter().any(|c| {
+                            l.contains(&format!("reqwest::{c}"))
+                                || l.contains(&format!("reqwest::blocking::{c}"))
+                                // in src, an imported `Client` too
+                                || (any_client
+                                    && (l.contains(&format!(" {c}"))
+                                        || l.trim_start().starts_with(c)))
+                        });
                     if direct {
                         found.push(format!("{}:{}", p.display(), i + 1));
                     }

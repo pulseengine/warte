@@ -336,7 +336,7 @@ fn tok(t: &T, agent: &str, rights: &[&str]) -> String {
 }
 
 async fn ask(t: &T, path_agent: &str, bearer: Option<&str>, body: Value) -> (u16, Value) {
-    let mut r = reqwest::Client::new()
+    let mut r = warte::tls::client()
         .post(format!("{}/api/agents/{path_agent}/github-token", t.base))
         .json(&body);
     if let Some(b) = bearer {
@@ -860,7 +860,7 @@ async fn the_config_and_key_are_refused_when_unsafe() {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    let s = reqwest::Client::new()
+    let s = warte::tls::client()
         .post(format!("{base}/api/agents/a1/github-token"))
         .bearer_auth(token)
         .send()
@@ -1182,7 +1182,7 @@ async fn a_write_grant_limited_to_one_repo_is_checked_and_shown() {
 }
 
 async fn rerun(t: &T, path_agent: &str, bearer: Option<&str>, body: Value) -> (u16, String) {
-    let mut r = reqwest::Client::new()
+    let mut r = warte::tls::client()
         .post(format!("{}/api/agents/{path_agent}/rerun", t.base))
         .json(&body);
     if let Some(b) = bearer {
@@ -1236,7 +1236,7 @@ async fn an_agent_re_runs_its_own_failed_run_through_warte_once_with_a_reason_an
     }
     // REQ-OWNERACT-015: the re-runs show under Health to a signed-in viewer
     // only; anonymous Health never lists them
-    let health = reqwest::get(format!("{}/api/dashboard/health-partial", t.base))
+    let health = warte::tls::get(format!("{}/api/dashboard/health-partial", t.base))
         .await
         .unwrap()
         .text()

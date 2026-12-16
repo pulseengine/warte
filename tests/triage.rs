@@ -135,7 +135,7 @@ async fn the_feed_is_polled_conditionally_and_the_hour_caps_what_is_handed_out()
     ];
     let dir = tempfile::tempdir().unwrap();
     let t = Triage::open(dir.path().to_str().unwrap(), cfg(&base)).unwrap();
-    let http = reqwest::Client::new();
+    let http = warte::tls::client();
     assert_eq!(t.poll(&http, 1000).await.unwrap(), 3);
     // the same feed again: 304, nothing new
     assert_eq!(t.poll(&http, 1600).await.unwrap(), 0);
@@ -224,7 +224,7 @@ async fn the_run_reads_the_queue_openly_and_marks_done_with_its_right() {
 
     let mut v = Value::Null;
     for _ in 0..50 {
-        v = reqwest::get(format!("{base}/api/triage"))
+        v = warte::tls::get(format!("{base}/api/triage"))
             .await
             .unwrap()
             .json()
@@ -236,7 +236,7 @@ async fn the_run_reads_the_queue_openly_and_marks_done_with_its_right() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(v["ready"][0]["number"], 1, "{v}");
-    let c = reqwest::Client::new();
+    let c = warte::tls::client();
     let post = |t: Option<&str>, b: Value| {
         let mut r = c
             .post(format!("{base}/api/triage/done"))
@@ -270,7 +270,7 @@ async fn the_run_reads_the_queue_openly_and_marks_done_with_its_right() {
         422,
         "done twice"
     );
-    let v: Value = reqwest::get(format!("{base}/api/triage"))
+    let v: Value = warte::tls::get(format!("{base}/api/triage"))
         .await
         .unwrap()
         .json()
