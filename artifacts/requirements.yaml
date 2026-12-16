@@ -1025,7 +1025,7 @@ artifacts:
     title: A probe run stays within its time budget and its report is fresh when it arrives
     status: implemented
     release: v1.6.83
-    description: "The disk-pressure sizing's git checks SHALL share the sizing's time budget: each worktree check gets at most 20 s and never more than the time left, both git calls of one check share that limit, and a worktree reached after the deadline SHALL be reported unknown (not checked), never idle. The probe SHALL stamp taken_at when the report is signed for sending, and SHALL send with a 10 s connect timeout and a 60 s request timeout, so a stalled run fails and the next run sends a fresh report. The ground station's refusal of a report outside the allowed skew SHALL name the certificate's host and the skew in seconds in its log."
+    description: "The disk-pressure sizing's git checks SHALL share the sizing's time budget: each worktree check gets at most 20 s and never more than the time left, both git calls of one check share that limit, a git call past its limit SHALL be killed with everything it started (its process group) and reaped, and a worktree reached after the deadline SHALL be reported unknown (not checked), never idle. The probe SHALL stamp taken_at when the report is signed for sending and SHALL report collected_at, when collection began, so the age of the data stays visible (the disk-pressure totals keep their own measured_at), and SHALL send with a 10 s connect timeout and a 60 s request timeout, so a stalled run fails and the next run sends a fresh report. The ground station's refusal of a report outside the allowed skew SHALL name the certificate's host and the skew in seconds in its log."
     fields:
       category: functional
       priority: must

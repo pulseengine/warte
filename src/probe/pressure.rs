@@ -374,6 +374,9 @@ pub type GitCheck = Result<Option<String>, String>;
 /// Run git in `dir` within `limit`; its stdout, or why not.
 fn git_out(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
     use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    // its own process group, so a timeout also ends what git started (a
+    // hook, an fsmonitor), not only git
     let mut child = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -381,6 +384,7 @@ fn git_out(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String>
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
+        .process_group(0)
         .spawn()
         .map_err(|_| "git could not run".to_string())?;
     let deadline = Instant::now() + limit;
@@ -404,7 +408,13 @@ fn git_out(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String>
             Ok(Some(_)) => return Err(format!("git {} failed", args[0])),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                // our own child, by its handle
+                // our own child's group (its pid is the group id), then the
+                // child by its handle, then reap it
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", child.id())])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("git {} took too long", args[0]));
