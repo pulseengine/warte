@@ -2,6 +2,22 @@
 
 use clap::{Parser, Subcommand};
 
+/// `warte agent action post` once took the item's link as `--url`, which is
+/// also warte's base URL (#286). The link is `--link` now; a post that gives
+/// `--url` twice gets this message instead of clap's, so the caller learns
+/// the new name. None for every other command line.
+pub fn url_twice_hint(args: &[String]) -> Option<String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let is_post = words.windows(3).any(|w| w == ["agent", "action", "post"]);
+    let urls = words
+        .iter()
+        .filter(|a| **a == "--url" || a.starts_with("--url="))
+        .count();
+    (is_post && urls > 1).then(|| {
+        "warte agent action post: --url is warte's base URL and is given once; the item's link is --link".to_string()
+    })
+}
+
 /// Warte — the PulseEngine control tower.
 #[derive(Parser)]
 #[command(name = "warte")]
@@ -622,7 +638,8 @@ pub enum FindingsCommands {
 #[allow(clippy::large_enum_variant)] // parsed once per process
 pub enum OwnerActionCommands {
     /// Queue an action for the owner: exit 0 with its id, 1 when warte refuses
-    /// it (the reason on stderr), 2 when warte cannot be reached
+    /// it (the reason on stderr), 2 when warte cannot be reached or the
+    /// arguments are invalid
     Post {
         /// push, merge, rerun, review, setting or confirm; label or tag-go (v3)
         #[arg(long, value_parser = ["push", "merge", "rerun", "review", "setting", "confirm", "label", "tag-go"])]
@@ -636,8 +653,9 @@ pub enum OwnerActionCommands {
         /// The one-line command the owner runs (shown, never run by warte)
         #[arg(long)]
         command: String,
-        /// A link: https on github.com or the GHE host, or a warte path
-        #[arg(long = "url", value_name = "URL")]
+        /// The item's link: https on github.com or the GHE host, or a warte
+        /// path (--url is warte's base URL, #286)
+        #[arg(long = "link", value_name = "URL")]
         link: Option<String>,
         /// Why it is needed, one line
         #[arg(long)]

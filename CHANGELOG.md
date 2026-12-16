@@ -2,6 +2,10 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
+## Unreleased
+
+- **`warte agent action post` takes the item's link as `--link`** (#286). It was `--url`, which is also warte's base URL, so a single `--url` was ambiguous. `--url` is now only the base URL, with no alias. A post that gives `--url` twice exits 2 and names `--link`. Scripts that passed the link as `--url` must change it.
+
 ## v1.6.82 — 2026-12-15
 
 No database migration. Memory: `warte serve` on a loopback test instance, 3 runs each, after 4000 traced admissions and 400 reads: 30171 KB (v1.6.81) and 30288 KB (v1.6.82) mean resident set, inside the 400 KB spread between runs.
