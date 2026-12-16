@@ -416,6 +416,8 @@ fn git_out(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String>
 /// Uncommitted changes, or commits no remote has, in the worktree at `dir`.
 /// A repository without a remote has all its commits on no remote.
 pub fn git_check(dir: &Path, limit: Duration) -> GitCheck {
+    // both git calls share `limit`
+    let end = Instant::now() + limit;
     let status = git_out(dir, &["status", "--porcelain"], limit)?;
     if !status.trim().is_empty() {
         let n = status.lines().count();
@@ -424,7 +426,7 @@ pub fn git_check(dir: &Path, limit: Duration) -> GitCheck {
     let ahead = git_out(
         dir,
         &["rev-list", "--count", "HEAD", "--not", "--remotes"],
-        limit,
+        end.saturating_duration_since(Instant::now()),
     )?;
     match ahead.trim().parse::<u64>() {
         Ok(0) => Ok(None),
@@ -665,6 +667,26 @@ pub fn measure(
     budget: Duration,
     now: i64,
 ) -> Stored {
+    measure_with(cands, cwds, mounts, wanted, budget, now, git_check)
+}
+
+/// Why a worktree the sizing had no time left for is `unknown`.
+pub const NOT_CHECKED: &str = "not checked: the sizing used its time budget";
+
+/// [`measure`] with the git check passed in. The git checks share the run's
+/// budget with the sizing: each gets at most [`GIT_CHECK`] and never more
+/// than the time left, and a worktree reached after the deadline is
+/// `unknown` ([`NOT_CHECKED`]), never idle. A run with many worktrees on a
+/// slow volume therefore ends near `budget`, not at N x [`GIT_CHECK`].
+pub fn measure_with(
+    cands: Vec<Candidate>,
+    cwds: &[PathBuf],
+    mounts: &[String],
+    wanted: &[String],
+    budget: Duration,
+    now: i64,
+    git: impl Fn(&Path, Duration) -> GitCheck,
+) -> Stored {
     let deadline = Instant::now() + budget;
     let mut holders: Vec<Holder> = cands
         .into_iter()
@@ -676,7 +698,12 @@ pub fn measure(
                 size_bytes(&c.path, deadline)
             };
             let (verdict, why) = judge(c.kind, &c.path, &c.agents, cwds, |p| {
-                git_check(p, GIT_CHECK)
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    Err(NOT_CHECKED.into())
+                } else {
+                    git(p, left.min(GIT_CHECK))
+                }
             });
             Some(Holder {
                 verdict,

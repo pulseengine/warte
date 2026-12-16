@@ -21,6 +21,10 @@ use x509_parser::prelude::*;
 
 /// How far a report's `taken_at` may be from the ground station's clock.
 pub const MAX_SKEW_S: i64 = 10 * 60;
+/// The probe's connect timeout to the ground station.
+pub const SEND_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The probe's whole-request timeout (renewal, report, feeds), each.
+pub const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Body of POST /api/probe/report.
 #[derive(Debug, Serialize, Deserialize)]
@@ -138,7 +142,12 @@ pub fn verify(ca_der: &[u8], body: &SignedReport, now: i64) -> anyhow::Result<Ve
         return Err(anyhow!("report host is not the certificate's host"));
     }
     if (report.taken_at - now).abs() > MAX_SKEW_S {
-        return Err(anyhow!("report too old or from the future"));
+        // signed by this host's certificate, so the host is known here
+        return Err(anyhow!(
+            "report too old or from the future: host {}, taken {}s from now",
+            report.host,
+            report.taken_at - now
+        ));
     }
     Ok(Verified {
         report,
@@ -383,7 +392,10 @@ pub async fn send(
     ca_cert: Option<&std::path::Path>,
     feeds: &[(String, std::path::PathBuf)],
 ) -> anyhow::Result<()> {
-    let mut client = reqwest::Client::builder();
+    // a stalled connection fails this run; the next run sends a fresh report
+    let mut client = reqwest::Client::builder()
+        .connect_timeout(SEND_CONNECT_TIMEOUT)
+        .timeout(SEND_TIMEOUT);
     if let Some(p) = ca_cert {
         let pem = std::fs::read(p).context("reading --ca-cert")?;
         client = client.add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
@@ -416,6 +428,10 @@ pub async fn send(
     if let Some(cn) = cert_host(&cert)? {
         report.host = cn;
     }
+    // stamped when it leaves: the disk-pressure sizing above may take up to
+    // its budget, and the ground station refuses a report older than
+    // MAX_SKEW_S
+    report.taken_at = chrono::Utc::now().timestamp();
     let report = serde_json::to_string(&report)?;
     let body = SignedReport {
         sig: sign(&key, &report)?,

@@ -138,6 +138,15 @@ async fn a_machine_cannot_speak_for_another_or_alter_or_forge() {
         report: r,
     };
     assert_eq!(post(&base, &b).await, 403);
+    // the refusal reason (logged by the ground station) names the sender and
+    // how far off its report was
+    let ca = std::fs::read(dir.path().join("ca.pem")).unwrap();
+    let (_, pem) = x509_parser::pem::parse_x509_pem(&ca).unwrap();
+    let e = send::verify(&pem.contents, &b, now)
+        .unwrap_err()
+        .to_string();
+    let skew = format!("taken {}s from now", -send::MAX_SKEW_S - 60);
+    assert!(e.contains("host PowerBook") && e.contains(&skew), "{e}");
 
     // a self-made certificate with the right name, not from warte's CA
     let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();

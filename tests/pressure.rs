@@ -530,3 +530,62 @@ fn measure_marks_a_worktree_in_use_by_a_process_though_no_session_is_live_there(
     let text = serde_json::to_string(&h).unwrap();
     assert!(text.contains("\"verdict\":\"in-use\""), "{text}");
 }
+
+// rivet: verifies REQ-PROBE-021
+#[test]
+fn slow_git_checks_share_the_budget_and_an_unchecked_worktree_is_never_idle() {
+    use warte::probe::pressure::{measure_with, Candidate, NOT_CHECKED};
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = std::fs::canonicalize(tmp.path()).unwrap();
+    let cands: Vec<Candidate> = (0..8)
+        .map(|i| {
+            let p = tmp.join(format!("wt{i}"));
+            std::fs::create_dir_all(&p).unwrap();
+            Candidate {
+                kind: Kind::Worktree,
+                path: p,
+                session_id: None,
+                repo: None,
+                agents: vec![],
+            }
+        })
+        .collect();
+    let mounts = vec!["/".to_string(), tmp.to_string_lossy().into_owned()];
+    let here = warte::probe::pressure::mount_of(&tmp, &mounts).unwrap();
+    let limits = std::sync::Mutex::new(Vec::new());
+    // a git that takes a full second per worktree and sees no work
+    let slow = |_: &Path, limit: Duration| {
+        limits.lock().unwrap().push(limit);
+        std::thread::sleep(Duration::from_secs(1).min(limit));
+        Ok(None)
+    };
+    let start = std::time::Instant::now();
+    let s = measure_with(
+        cands,
+        &[],
+        &mounts,
+        std::slice::from_ref(&here),
+        Duration::from_millis(2500),
+        7,
+        slow,
+    );
+    let took = start.elapsed();
+    // 8 x 1 s would be 8 s; the budget ends the run near 2.5 s
+    assert!(took < Duration::from_millis(4000), "took {took:?}");
+    assert_eq!(s.holders.len(), 8, "every worktree is listed");
+    let unchecked: Vec<_> = s
+        .holders
+        .iter()
+        .filter(|h| h.why.as_deref() == Some(NOT_CHECKED))
+        .collect();
+    assert!(unchecked.len() >= 4, "{:?}", s.holders);
+    assert!(unchecked.iter().all(|h| h.verdict == Use::Unknown));
+    let idle = s.holders.iter().filter(|h| h.verdict == Use::Idle).count();
+    assert_eq!(idle + unchecked.len(), 8);
+    // no check was given more than the per-worktree limit or the time left
+    let limits = limits.lock().unwrap();
+    assert!(
+        limits.iter().all(|l| *l <= Duration::from_millis(2500)),
+        "{limits:?}"
+    );
+}
