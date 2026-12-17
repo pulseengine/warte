@@ -251,7 +251,7 @@ const ALL_RIGHTS: [&str; 19] = [
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 30] = [
+const ROUTES: [(&str, &str); 31] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -265,6 +265,7 @@ const ROUTES: [(&str, &str); 30] = [
     ("/api/agents/{id}/github-token", "github:token"),
     ("/api/agents/{id}/inbox", "agents:data"),
     ("/api/agents/{id}/inbox/ack", "agents:data"),
+    ("/api/agents/{id}/answers/wait", "agents:data"),
     ("/api/agents/{id}/owner-actions", "owner_actions:write"),
     ("/api/agents/{id}/owner-actions/list", "owner_actions:write"),
     (
@@ -317,6 +318,9 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
         serde_json::json!({"repo": "example-org/tool", "run": 9, "reason": "flaky runner"})
     } else if path.ends_with("/data") {
         serde_json::json!({"data_type": "notice", "content": "x"})
+    } else if path.ends_with("/answers/wait") {
+        // a short hold: an accepted wait times out after 1 s
+        serde_json::json!({"wait": 1})
     } else if path.ends_with("/grant") {
         serde_json::json!({"agent_id": target, "rights": right, "granted_by": "t"})
     } else if path.ends_with("/revoke") {

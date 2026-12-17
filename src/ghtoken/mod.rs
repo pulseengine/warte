@@ -1699,6 +1699,16 @@ pub mod cli {
             AgentClientCommands::Decision { action } => {
                 return crate::decisions::recorded::client(action).await
             }
+            AgentClientCommands::Answers {
+                action:
+                    crate::cli::AnswersCommands::Wait {
+                        flow,
+                        timeout,
+                        since,
+                        format,
+                        conn,
+                    },
+            } => return crate::decisions::wait::client(conn, flow, timeout, since, &format).await,
             AgentClientCommands::Rerun {
                 repo,
                 run,

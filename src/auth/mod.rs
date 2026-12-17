@@ -374,7 +374,7 @@ pub struct RouteRule {
 /// valid token, so a route added without a row is closed, not open; the
 /// test `every_mutating_route_in_the_router_has_a_right` also fails.
 /// The probe routes (`PROBE_OPEN_PATHS`) authenticate themselves and are not here.
-pub const MUTATING_ROUTES: [RouteRule; 30] = [
+pub const MUTATING_ROUTES: [RouteRule; 31] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/register",
@@ -439,6 +439,13 @@ pub const MUTATING_ROUTES: [RouteRule; 30] = [
         method: "POST",
         pattern: "/api/agents/{id}/github-token",
         right: RIGHT_GITHUB_TOKEN,
+        binding: Binding::TokenAgent,
+    },
+    // an agent waits for answers to its own decisions (REQ-DECIDE-011)
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/answers/wait",
+        right: "agents:data",
         binding: Binding::TokenAgent,
     },
     // an agent reads and answers its own red runs (REQ-ROUTE-005)

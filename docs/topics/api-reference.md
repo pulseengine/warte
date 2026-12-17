@@ -165,6 +165,21 @@ POST /api/owner-actions/done  {"id": "...", "outcome"?: "done"|"failed", "note"?
 The agent routes are bound to the token's own agent name. See
 `warte docs owner-actions` for the shapes, the conditions and the states.
 
+## Waiting for an answer (REQ-DECIDE-011)
+
+```
+POST /api/agents/{name}/answers/wait  {"flow"?, "since"?, "wait"?}  # right agents:data; bound to the token's agent
+```
+
+Holds the request until an `answer.v1` row of the agent arrives after
+`since` (a cursor `captured_at|id` from an earlier reply; without it, the
+newest answer at the call), or until `wait` seconds pass (1 to 600, default
+600). With `flow`, only answers to that flow's notices are returned. The
+reply is `{"answers": [{"notice_id"}], "cursor", "timed_out"}`; a notice id
+that is not 1 to 80 characters of letters, digits or `-_.:` is shown as `?`.
+A bad body is `400` (`422` for an unknown field), an unknown agent `404`, a
+third wait of one agent `429`, 256 open waits or a restart `503`.
+
 ## Decisions answered in chat (REQ-DECIDE-005)
 
 ```

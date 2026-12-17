@@ -31,6 +31,8 @@ pub struct AppState {
     /// Workflow changes approved in warte (REQ-WFPUSH-001).
     pub workflow_push: Option<Arc<crate::wfchange::service::Service>>,
     pub realtime: Arc<crate::realtime::EventBroadcaster>,
+    /// Agent sessions waiting for a decision answer (REQ-DECIDE-011).
+    pub answer_waiters: Arc<crate::decisions::wait::Waiters>,
     pub status: Arc<crate::status::StatusClient>,
     /// The ground station, when `[hub]` is configured.
     pub hub: Option<crate::hub::Hub>,
@@ -132,6 +134,7 @@ pub async fn serve(config: Config, db: Database) -> anyhow::Result<()> {
     crate::owneractions::resolve::spawn(state.clone()); // REQ-OWNERACT-003
     crate::lanes::scan::spawn(state.clone()); // REQ-LANE-001
     let history = state.machines.as_ref().and_then(|m| m.history().cloned());
+    let waiters = state.answer_waiters.clone();
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
 
@@ -142,7 +145,11 @@ pub async fn serve(config: Config, db: Database) -> anyhow::Result<()> {
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // held answer waits end now, not after their hold (REQ-DECIDE-011)
+        waiters.close();
+    })
     .await?;
 
     // buffered history samples become durable (REQ-MHIST-001)
@@ -541,6 +548,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         access: Arc::new(AccessControl::new(pool.clone(), instance_id.clone())),
         tokens: Arc::new(crate::auth::TokenManager::from_seed(&token_seed, 24)),
         realtime: Arc::new(crate::realtime::EventBroadcaster::new()),
+        answer_waiters: Default::default(),
         status: Arc::new(
             match config.github.as_ref().map(|g| g.status_url.as_str()) {
                 Some(url) => crate::status::StatusClient::new(url),

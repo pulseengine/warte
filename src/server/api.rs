@@ -21,6 +21,8 @@ pub fn build_routes() -> Router<AppState> {
         .route("/agents/{id}/github-token", post(api_github_token))
         .route("/agents/{id}/inbox", post(api_agent_inbox))
         .route("/agents/{id}/inbox/ack", post(api_agent_inbox_ack))
+        // held until one of the agent's decisions is answered (REQ-DECIDE-011)
+        .route("/agents/{id}/answers/wait", post(api_agent_answers_wait))
         .route("/agents/{id}/owner-actions", post(api_agent_owner_action))
         .route(
             "/agents/{id}/decisions/recorded",
@@ -1757,7 +1759,13 @@ async fn capture_data(
     .await;
 
     match result {
-        Ok(_) => (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))),
+        Ok(_) => {
+            // an answer given on the machine (notice.py answer) wakes too
+            if req.data_type == "answer.v1" {
+                state.answer_waiters.wake();
+            }
+            (StatusCode::CREATED, Json(serde_json::json!({ "id": id })))
+        }
         Err(e) => {
             tracing::error!(error = %e, "failed to capture agent data");
             (
@@ -2578,6 +2586,7 @@ async fn api_decisions_answer(
     .await;
     match r {
         Ok(_) => {
+            state.answer_waiters.wake();
             tracing::info!(user = %who.name, notice = %req.notice_id, option = %req.option_id, "decision answered");
             (StatusCode::CREATED, Json(answer)).into_response()
         }
@@ -2916,6 +2925,59 @@ async fn api_agent_owner_actions(
         }
     }
     Json(serde_json::json!({ "items": items })).into_response()
+}
+
+/// Hold until one of the token's own agent's decisions is answered
+/// (REQ-DECIDE-011), for `warte agent answers wait`: bound to the token's
+/// agent name, right agents:data. Returns the answered notice ids and a
+/// cursor, or the cursor at the timeout; never an answer's option or note.
+async fn api_agent_answers_wait(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::decisions::wait as w;
+    let req: w::WaitRequest = if body.is_empty() {
+        Default::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(_) => return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a wait request"),
+        }
+    };
+    if let Err(e) = req.check() {
+        return plain(StatusCode::BAD_REQUEST, &e);
+    }
+    let (_, rows) = inbox_scope(&state, &name).await;
+    if rows.is_empty() {
+        return plain(StatusCode::NOT_FOUND, "unknown agent");
+    }
+    let _slot = match state.answer_waiters.take(&name) {
+        Ok(s) => s,
+        Err(w::Full::Agent) => {
+            return plain(
+                StatusCode::TOO_MANY_REQUESTS,
+                "this agent already holds 2 waits",
+            )
+        }
+        Err(w::Full::All) => {
+            return plain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too many waits; retry later",
+            )
+        }
+    };
+    match w::wait(&state.answer_waiters, state.db.pool(), &rows, &req).await {
+        Ok(out) => Json(out).into_response(),
+        Err(w::Ended::Closing) => plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "warte is restarting; retry",
+        ),
+        Err(w::Ended::Db(e)) => {
+            tracing::error!(error = %e, "answer wait");
+            plain(StatusCode::INTERNAL_SERVER_ERROR, "database error")
+        }
+    }
 }
 
 /// The open owner actions (REQ-OWNERACT-002), signed-in only: each with the

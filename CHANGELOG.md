@@ -2,6 +2,11 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
+## Unreleased
+
+- **An agent can wait on warte for its own answers** (REQ-DECIDE-011, #291). `warte agent answers wait [--flow f] [--timeout s] [--since cursor]` holds for up to 600 s and returns as soon as the owner answers one of the agent's decisions, on the page or through `notice.py answer`. It prints `answer <notice-id>` per answer and `cursor <c>`, and exits 0 on an answer, 3 on a timeout, 2 when warte is unreachable, refuses the token or the arguments are invalid, and 1 when warte refuses the wait. The route is `POST /api/agents/{name}/answers/wait`, bound to the token's agent; each agent holds at most 2 waits, and a restart ends open waits with 503.
+- **An item link given as `--url` is refused before anything is sent** (REQ-OWNERACT-025). A rerun post that passed the run's link as `--url` sent the request to GitHub, which answered 422 with a web page, and the client printed that page as warte's answer. The agent clients now refuse a `--url` on github.com or naming a run, pull request, issue or commit, and say the link goes in `--link`; a web page in a refusal is named, never printed.
+
 ## v1.6.83 — 2026-12-16
 
 **Scripts must change:** `warte agent action post` takes the item's link as `--link`. A script that passed the link as `--url` must change it to `--link`; `--url` is now only warte's own address. A post that gives `--url` twice exits 2 and names `--link`.

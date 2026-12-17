@@ -5,6 +5,7 @@
 //! notice-warte/decision-answers.
 
 pub mod recorded;
+pub mod wait;
 
 use serde::Serialize;
 use serde_json::{json, Value};

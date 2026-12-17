@@ -473,6 +473,34 @@ pub enum WorkflowChangeCommands {
 }
 
 #[derive(Subcommand)]
+pub enum AnswersCommands {
+    /// Wait until the owner answers one of this agent's decisions, then
+    /// exit: run `notice.py poll` next, which accepts or rejects the answer.
+    /// Prints `answer <notice id>` per answer and `cursor <c>`. Exit 0 when
+    /// an answer arrived, 3 at the timeout, 2 when warte cannot be reached,
+    /// refuses the token or the arguments are invalid, 1 when warte refuses
+    /// the wait (unknown agent, already 2 waits)
+    Wait {
+        /// Only answers to decisions of this flow
+        #[arg(long)]
+        flow: Option<String>,
+        /// Seconds to wait, 1 to 600
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u64).range(1..=600))]
+        timeout: u64,
+        /// The cursor a previous wait printed: answers after it count, so
+        /// none is missed between two waits. Without it, only answers given
+        /// after the call
+        #[arg(long)]
+        since: Option<String>,
+        /// text or json
+        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+        format: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum AgentClientCommands {
     /// Print a GitHub token for this agent on stdout (for GH_TOKEN=$(...))
     GithubToken {
@@ -540,6 +568,11 @@ pub enum AgentClientCommands {
     Decision {
         #[command(subcommand)]
         action: DecisionCommands,
+    },
+    /// Answers to this agent's decisions (REQ-DECIDE-011)
+    Answers {
+        #[command(subcommand)]
+        action: AnswersCommands,
     },
     /// Adversarial findings of this agent's repositories (REQ-LANE-004):
     /// list them (confidential ones included), accept one, or mark one fixed
@@ -760,11 +793,34 @@ impl AgentConn {
 
     /// The base URL, or why there is none.
     pub fn base(&self) -> Result<&str, String> {
-        self.url
+        let u = self
+            .url
             .as_deref()
             .filter(|u| !u.is_empty())
-            .ok_or_else(|| "give --url (or WARTE_URL / PULSEENGINE_WARTE_URL)".to_string())
+            .ok_or_else(|| "give --url (or WARTE_URL / PULSEENGINE_WARTE_URL)".to_string())?;
+        if looks_like_an_item_link(u) {
+            return Err(
+                "--url is warte's base URL, not the item's link; give the link as --link".into(),
+            );
+        }
+        Ok(u)
     }
+}
+
+/// A GitHub page rather than a warte base URL: github.com itself, or a run,
+/// pull request, issue or commit path on any host (a GHE host included).
+pub fn looks_like_an_item_link(u: &str) -> bool {
+    let rest = u.split_once("://").map_or(u, |(_, r)| r);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.rsplit('@').next().unwrap_or(host).to_ascii_lowercase();
+    let host = host.split(':').next().unwrap_or("");
+    if host == "github.com" || host == "www.github.com" {
+        return true;
+    }
+    let path = format!("/{path}");
+    ["/actions/runs/", "/pull/", "/issues/", "/commit/"]
+        .iter()
+        .any(|p| path.contains(p))
 }
 
 #[derive(Subcommand)]
@@ -951,4 +1007,30 @@ fn parse_feed(s: &str) -> Result<(String, std::path::PathBuf), String> {
         return Err("empty path".into());
     }
     Ok((name.to_string(), path.into()))
+}
+
+#[cfg(test)]
+mod base_url_tests {
+    use super::looks_like_an_item_link as item;
+
+    // rivet: verifies REQ-OWNERACT-025
+    #[test]
+    fn an_item_link_is_not_taken_for_warte_s_base_url() {
+        for u in [
+            "https://github.com/example-org/repo/actions/runs/1",
+            "https://GitHub.com/example-org/repo",
+            "https://ghe.example/example-org/repo/pull/7",
+            "https://ghe.example/example-org/repo/issues/7",
+            "https://ghe.example/example-org/repo/commit/abc",
+        ] {
+            assert!(item(u), "{u}");
+        }
+        for u in [
+            "https://hub.example/warte",
+            "http://127.0.0.1:18480",
+            "https://192.0.2.10:8443/warte/",
+        ] {
+            assert!(!item(u), "{u}");
+        }
+    }
 }
