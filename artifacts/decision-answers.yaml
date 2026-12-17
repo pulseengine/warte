@@ -223,7 +223,7 @@ artifacts:
   - id: REQ-DECIDE-011
     type: requirement
     title: An agent waits on warte for its own answers and wakes when one arrives
-    status: implemented
+    status: verified
     release: v1.6.84
     description: "Owner decision D-20261217-wake (coordinator CONFIRMED readback, warte#291; consumer factory-notice): a built-in way for an agent session to sleep until the owner answers. POST /api/agents/{name}/answers/wait (right agents:data, bound to the token's agent) SHALL hold the request until an answer.v1 row of that agent's rows arrives after the cursor, or until the hold ends. The body {flow?, since?, wait?} SHALL be refused (400) for an empty, over-80-character or control-character flow, a cursor that does not parse and wait 0; unknown fields 422; an unknown agent 404. The hold SHALL be at most 600 s (the default). The cursor SHALL be captured_at|id; without one, the newest answer at the call is the baseline. With a flow, only answers to that flow's notices SHALL be returned and the cursor SHALL still pass the others. An answer written on the owner's page or through the data route SHALL wake the waits at once. Each agent SHALL hold at most 2 waits (a third 429) and warte at most 256 (503). Shutdown SHALL end open waits with 503. The reply SHALL be {answers: [{notice_id}], cursor, timed_out}, and a notice id that is not 1-80 characters of alnum or -_.: SHALL be shown as ?. `warte agent answers wait [--flow f] [--timeout s] [--since c] [--format text|json]` SHALL print one `answer <id>` line per answer and `cursor <c>`, and exit 0 on an answer, 3 on a timeout, 2 when warte is unreachable, refuses the token or the arguments are invalid, and 1 when warte refuses the wait. Memory: one task and one map entry per open wait."
     fields:
@@ -240,7 +240,7 @@ artifacts:
   - id: DD-DECIDE-004
     type: design-decision
     title: The answer wait is a token-bound POST long-poll woken by an in-process notify; the rows stay the truth
-    status: implemented
+    status: verified
     release: v1.6.84
     description: "One tokio Notify wakes every open wait when either answer write path stores an answer.v1 row; each woken wait re-reads its agent's rows after its cursor (pages of 50, ordered captured_at, id), so a missed wake costs at most the hold, never an answer. The route is a POST under the token-bound agent routes, like the inbox, rather than a GET, because warte's GETs are the unauthenticated read API. A per-agent count (2) and a global count (256) bound the open waits; a slot is given back on drop, so a client that hangs up frees it. Shutdown sets a closing flag and wakes all waits so a deploy does not hold for 600 s. The flow of an answer comes from the agent's notice.v1 rows, since answer.v1 carries no flow."
     fields:
@@ -256,7 +256,7 @@ artifacts:
   - id: TEST-DECIDE-011
     type: verification
     title: A wait ends on an answer at once, times out at its hold, filters by flow, is bound to its token, capped per agent and ended by shutdown
-    status: implemented
+    status: verified
     release: v1.6.84
     description: "tests/answer_wait.rs through the real router: an answer written through the data route ends a 30 s wait with that notice id, timed_out false, and the slot given back; a wait from the returned cursor sees nothing and times out; a 1 s wait with no answer times out after about 1 s; a flow wait returns only that flow's answer; another agent's token 403, no token 401; wait 0, a bad cursor, an empty or 81-character flow 400 and an unknown field 422, none holding a slot; two held waits make a third 429 while another agent still waits, and close() ends both with 503. Unit tests in src/decisions/wait.rs: cursor round trip and refusal, the per-agent count with a dropped slot, printable notice ids, request faults."
     links:
