@@ -2,6 +2,10 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
+## Unreleased
+
+- **Reading recent CI days no longer parses whole months** (REQ-MEM-002). My actions (on every load and 30 s refresh), the alerts tick and the fleet view read every day file of the current month, and the previous one, to use a few days, holding the ledger lock meanwhile. They now read only the days in range, after the lock is released. On 120000 records in 30 days, one day takes 3.1 ms instead of 117 ms and parses 1.2 MB of records instead of 35.6 MB. A range over three months no longer skips the middle month.
+
 ## v1.6.84 — 2026-12-17
 
 No database migration. Memory: `warte serve` release build on a loopback test instance over plain HTTP, 3 runs each, after 4000 traced admissions and 400 reads: 31045 KB (v1.6.83) and 31307 KB (v1.6.84) mean resident set when loaded, 30736 and 31008 KB idle. Each open answer wait adds about 83 KB (200 open waits: 16.6 to 17.2 MB over idle, 200 idle connections without a request: 0.2 MB), at most about 21 MB at the 256-wait cap. The approval grants (waiting on sigil v0.14.0) and the relay v1.1 handshake (REQ-SEC-006) move to v1.6.85.

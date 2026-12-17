@@ -750,17 +750,13 @@ impl Hub {
     }
 
     /// Ledger records of the days `from..=until` (`YYYY-MM-DD`), for the
-    /// briefing's CI facts (REQ-BRIEF-001). Reads files: call off the async
-    /// workers for long ranges.
+    /// briefing's CI facts (REQ-BRIEF-001). Reads only the day files in the
+    /// range, after the ledger lock is released (REQ-MEM-002); call off the
+    /// async workers for long ranges.
     pub fn ledger_days(&self, from: &str, until: &str) -> Vec<JobRecord> {
-        let l = lk(&self.ledger);
-        let mut months: Vec<String> = vec![from[..7.min(from.len())].to_string()];
-        if until.get(..7) != from.get(..7) {
-            months.push(until[..7.min(until.len())].to_string());
-        }
-        months
-            .iter()
-            .flat_map(|m| l.month(m))
+        let (dir, days) = lk(&self.ledger).days_between(from, until);
+        days.iter()
+            .flat_map(|d| belt::read_day(&dir, d))
             .filter(|r| r.d.as_str() >= from && r.d.as_str() <= until)
             .collect()
     }
