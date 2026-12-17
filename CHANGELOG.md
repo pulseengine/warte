@@ -4,6 +4,7 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **Sign-in returns to the view you started from** (REQ-AUTH-005). Every Sign in link on the dashboard now sends the current view (for example `#my-actions` or a machine's page), and the sign-in callback returns there instead of the start page. A back that is not a local path still lands on the start page.
 - **Reading recent CI days no longer parses whole months** (REQ-MEM-002). My actions (on every load and 30 s refresh), the alerts tick and the fleet view read every day file of the current month, and the previous one, to use a few days, holding the ledger lock meanwhile. They now read only the days in range, after the lock is released. On 120000 records in 30 days, one day takes 3.1 ms instead of 117 ms and parses 1.2 MB of records instead of 35.6 MB. A range over three months no longer skips the middle month.
 
 ## v1.6.84 — 2026-12-17

@@ -625,6 +625,56 @@ async fn back_is_a_local_path_even_at_the_root() {
     assert_eq!(r.headers()["location"], "/x/y", "a local path is kept");
 }
 
+// rivet: verifies REQ-AUTH-005
+#[tokio::test]
+async fn sign_in_returns_to_the_view_it_started_from() {
+    let (i, iss) = idp().await;
+    let mut c = cfg(&iss);
+    c.base_url = "https://tower.example/warte".into();
+    let s = serve(Some(c)).await;
+    // the dashboard sends the view as back, URL-encoded
+    for (n, (back, want)) in [
+        ("/%23my-actions", "/warte/#my-actions"),
+        (
+            "/%23machines%2Fm1%3Frange%3D7d",
+            "/warte/#machines/m1?range=7d",
+        ),
+        ("//evil.example/%23x", "/warte/"),
+        ("https://evil.example/%23x", "/warte/"),
+        ("%23x", "/warte/"),
+        // percent-encoded: the query decode gives //, \\ or a leading //
+        ("/%2F%2Fevil.example", "/warte/"),
+        ("/%5C%5Cevil.example", "/warte/"),
+        ("%2F%2Fevil.example", "/warte/"),
+        // double-encoded: one decode leaves %2F / %5C, which stay a path
+        // segment under /warte/ (no decode step follows the redirect)
+        ("/%252F%252Fevil.example", "/warte/%2F%2Fevil.example"),
+        ("/%255C%255Cevil.example", "/warte/%5C%5Cevil.example"),
+        // markup in a view: refused, never passed on
+        ("/%23%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E", "/warte/"),
+        ("/%23machines%2F%3Cimg%3E", "/warte/"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let code = format!("v{n}");
+        let (st, lc) = start_login(&s, &i, back, &code).await;
+        let r = callback(&s, &code, &st, Some(&lc)).await;
+        assert_eq!(r.status().as_u16(), 303, "{back}");
+        assert_eq!(r.headers()["location"], *want, "{back}");
+    }
+    // the page's Sign in links carry the view
+    let page = warte::tls::client()
+        .get(format!("{}/", s.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("auth/login?back="), "Sign in links pass back");
+}
+
 // rivet: verifies REQ-AUTH-002
 #[tokio::test]
 async fn only_this_project_s_roles_and_no_critical_extensions() {

@@ -48,3 +48,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-28T14:00:00Z
+
+  - id: REQ-AUTH-005
+    type: requirement
+    title: Sign-in returns to the view it started from
+    status: implemented
+    release: v1.6.85
+    description: "Owner decision 2026-12-17 (card 0a68c7, build): signing in from a view landed on the start page, because the Sign in links passed no back and the back check refused a '#'. Every Sign in link on the dashboard (the header's and a view's sign-in prompt) SHALL send back=/<the current #view> at the click, and the callback SHALL redirect to the base path plus that view. The back check SHALL keep '#' and still refuse any back that is not a local path (another host, //, a scheme, a control character, a backslash, over 200 characters), falling back to the start page."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-AUTH-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-17T21:00:00Z
+
+  - id: TEST-AUTH-005
+    type: verification
+    title: Sign-in comes back to the view; a foreign back still lands on the start page
+    status: implemented
+    release: v1.6.85
+    description: "tests/auth.rs sign_in_returns_to_the_view_it_started_from, through the real router and a test identity provider with the base under /warte: back=/#my-actions and /#machines/m1?range=7d (URL-encoded) come back to /warte/#my-actions and /warte/#machines/m1?range=7d; //evil.example/#x, https://evil.example/#x and a back without a leading slash come back to /warte/; percent-encoded /%2F%2F, /%5C%5C and %2F%2F land on /warte/, double-encoded ones stay a path under /warte/, and a view with markup (%3Cimg ... onerror ...%3E) lands on /warte/; the dashboard page carries auth/login?back=. tests/playwright/sign-in.spec.ts: in Chromium, the header's Sign in link clicked on #machines asks auth/login with back=/#machines; three fragments with img onerror markup (plain, in a machine name, breaking out of a quote) run no script and add no img[onerror], and an unknown view opens a known one. back_is_a_local_path_even_at_the_root still holds."
+    links:
+      - type: verifies
+        target: REQ-AUTH-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-17T21:00:00Z

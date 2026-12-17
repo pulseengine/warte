@@ -260,6 +260,13 @@
         el.appendChild(b);
       }
     }).catch(function () {});
+    // REQ-AUTH-005: every Sign in link (the header's and a view's "sign in to
+    // see it") returns to the view shown at the click: auth/login?back=/#view
+    document.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[href^="auth/login"]');
+      if (!a) return;
+      a.setAttribute('href', 'auth/login?back=' + encodeURIComponent('/' + location.hash));
+    }, true);
   </script>
   <script>
     // nav: the app switcher closes on a tap outside it or on Escape

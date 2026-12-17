@@ -157,13 +157,14 @@ fn enc(s: &str) -> String {
 /// A path to return to after login: a local absolute path from a short
 /// allow-list, never another site. No control character (a browser drops a
 /// tab, so "/\t/evil" would become "//evil"), no backslash, and no second
-/// slash first.
+/// slash first. A `#` view is kept (REQ-AUTH-005): the dashboard's views are
+/// fragments, and a fragment never leaves the origin.
 fn local_path(p: &str) -> String {
     let ok = p.len() <= 200
         && p.starts_with('/')
         && !p[1..].starts_with('/')
         && p.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/_.-~?=&%".contains(c));
+            .all(|c| c.is_ascii_alphanumeric() || "/_.-~?=&%#".contains(c));
     if ok {
         p.to_string()
     } else {
