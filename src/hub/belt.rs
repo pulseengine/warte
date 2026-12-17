@@ -105,9 +105,25 @@ impl HubLedger {
             .flat_map(|d| read_day(&self.dir, d))
             .collect()
     }
+
+    /// The ledger directory and the stored days in `from..=until`
+    /// (`YYYY-MM-DD`), so a caller reads only those files, after the lock is
+    /// released (REQ-MEM-002).
+    pub fn days_between(&self, from: &str, until: &str) -> (PathBuf, Vec<String>) {
+        let days = if from <= until {
+            self.stored
+                .range(from.to_string()..=until.to_string())
+                .map(|(d, _)| d.clone())
+                .collect()
+        } else {
+            vec![]
+        };
+        (self.dir.clone(), days)
+    }
 }
 
-fn read_day(dir: &std::path::Path, day: &str) -> Vec<JobRecord> {
+/// The records of one ledger day file.
+pub fn read_day(dir: &std::path::Path, day: &str) -> Vec<JobRecord> {
     fs::read_to_string(dir.join(format!("{day}.jsonl")))
         .unwrap_or_default()
         .lines()
@@ -1012,6 +1028,86 @@ mod tests {
         let again = HubLedger::open(dir.to_str().unwrap()).unwrap();
         assert_eq!(again.stored["2026-10-21"], (2, 1 ^ 2), "survives a restart");
         assert_eq!(again.month("2026-10").len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn on(day: &str, id: u64) -> JobRecord {
+        let mut r = rec(id, "hosted", "x", 0, 1, 2);
+        r.d = day.into();
+        r
+    }
+
+    // rivet: verifies REQ-MEM-002
+    #[test]
+    fn a_day_range_names_only_its_own_days_across_months() {
+        let dir = std::env::temp_dir().join(format!("warte-belt-range-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut h = HubLedger::open(dir.to_str().unwrap()).unwrap();
+        let days = [
+            "2026-10-30",
+            "2026-10-31",
+            "2026-11-15",
+            "2026-12-01",
+            "2026-12-02",
+        ];
+        let recs: Vec<_> = days
+            .iter()
+            .enumerate()
+            .map(|(i, d)| on(d, i as u64 + 1))
+            .collect();
+        assert_eq!(h.ingest(recs), 5);
+        // three months: the old month-based read skipped the middle one
+        let (d, got) = h.days_between("2026-10-31", "2026-12-01");
+        assert_eq!(got, ["2026-10-31", "2026-11-15", "2026-12-01"]);
+        let read: Vec<u64> = got
+            .iter()
+            .flat_map(|x| read_day(&d, x))
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(read, [2, 3, 4]);
+        assert!(h.days_between("2026-12-02", "2026-10-30").1.is_empty());
+        assert_eq!(h.days_between("2026-12-02", "2026-12-02").1, ["2026-12-02"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Measurement, not a check: one day read by range against the whole
+    /// month the old code parsed. Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn measure_one_day_against_the_month() {
+        let dir = std::env::temp_dir().join(format!("warte-belt-measure-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut h = HubLedger::open(dir.to_str().unwrap()).unwrap();
+        let mut id = 0;
+        for day in 1..=30 {
+            let d = format!("2026-11-{day:02}");
+            let recs: Vec<_> = (0..4000)
+                .map(|_| {
+                    id += 1;
+                    on(&d, id)
+                })
+                .collect();
+            h.ingest(recs);
+        }
+        let t = std::time::Instant::now();
+        let month: Vec<_> = h
+            .month("2026-11")
+            .into_iter()
+            .filter(|r| r.d == "2026-11-30")
+            .collect();
+        let old = t.elapsed();
+        let t = std::time::Instant::now();
+        let (d, days) = h.days_between("2026-11-30", "2026-11-30");
+        let range: Vec<_> = days.iter().flat_map(|x| read_day(&d, x)).collect();
+        let new = t.elapsed();
+        assert_eq!(month.len(), range.len());
+        println!(
+            "120000 records in 30 days; one day: month read {old:?}, range read {new:?}, {} records; \
+             parsed before the filter: {} KB (month) vs {} KB (range), struct sizes only",
+            range.len(),
+            120_000 * std::mem::size_of::<JobRecord>() / 1024,
+            range.len() * std::mem::size_of::<JobRecord>() / 1024,
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
