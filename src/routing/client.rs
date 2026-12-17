@@ -10,7 +10,12 @@ use serde_json::Value;
 pub const UNREACHABLE: i32 = 2;
 
 pub(crate) fn http(conn: &AgentConn) -> Result<reqwest::Client, String> {
-    let mut b = crate::tls::http().timeout(std::time::Duration::from_secs(20));
+    http_for(conn, 20)
+}
+
+/// A client for `conn` whose requests may take up to `secs` seconds.
+pub(crate) fn http_for(conn: &AgentConn, secs: u64) -> Result<reqwest::Client, String> {
+    let mut b = crate::tls::http().timeout(std::time::Duration::from_secs(secs));
     if let Some(p) = &conn.ca_cert {
         let pem = std::fs::read(p).map_err(|e| format!("{}: {}", p.display(), e.kind()))?;
         for c in reqwest::Certificate::from_pem_bundle(&pem)
@@ -50,12 +55,25 @@ pub(crate) async fn post(
     let status = r.status();
     let text = r.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err((
-            1,
-            format!("warte answered {}: {}", status.as_u16(), text.trim()),
-        ));
+        return Err((1, refusal(status.as_u16(), &text)));
     }
     serde_json::from_str(&text).map_err(|_| (1, "warte's answer did not parse".to_string()))
+}
+
+/// warte refuses in one plain line; a web page is another server's answer,
+/// never printed (REQ-OWNERACT-025).
+pub(crate) fn refusal(code: u16, text: &str) -> String {
+    let t = text.trim();
+    if t.starts_with('<') {
+        return format!(
+            "the server at --url answered {code} with a web page, not warte's API; \
+             --url must be warte's base URL (the item's link goes in --link)"
+        );
+    }
+    format!(
+        "warte answered {code}: {}",
+        t.chars().take(500).collect::<String>()
+    )
 }
 
 fn age(s: i64) -> String {
@@ -181,5 +199,21 @@ pub async fn ack(conn: AgentConn, id: &str, action: &str, arg: Option<&str>) -> 
             eprintln!("warte agent ack: {why}");
             code
         }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    // rivet: verifies REQ-OWNERACT-025
+    #[test]
+    fn a_web_page_is_named_not_printed() {
+        let page = "<!DOCTYPE html><html><body>Unprocessable</body></html>";
+        let got = super::refusal(422, page);
+        assert!(!got.contains("<html"), "{got}");
+        assert!(got.contains("422") && got.contains("--link"), "{got}");
+        assert_eq!(
+            super::refusal(429, "too many\n"),
+            "warte answered 429: too many"
+        );
     }
 }

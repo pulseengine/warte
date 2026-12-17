@@ -427,6 +427,18 @@ approval; `warte agent workflow-change status` lists the agent's own
 lists and takes back the agent's own steps for the owner (REQ-OWNERACT-001,
 REQ-OWNERACT-019). See `warte docs owner-actions`.
 
+`warte agent answers wait [--flow <f>] [--timeout <s>] [--since <cursor>]
+[--format text|json]` waits up to `--timeout` seconds (1 to 600, default
+600) until the owner answers one of the agent's own decisions
+(REQ-DECIDE-011). Without `--since`, the newest answer at the call is the
+baseline; with `--flow`, only answers to that flow's notices count. Text
+output is one `answer <notice-id>` line per answer, then `cursor <c>`; pass
+that cursor as `--since` to the next wait. Exit 0 on an answer, 3 on a
+timeout, 2 when warte cannot be reached, refuses the token or the arguments
+are invalid, 1 when warte refuses the wait (unknown agent, or 2 waits
+already open). It prints notice ids only, never an answer's option or note:
+read those with `notice.py poll`, which applies the answer checks.
+
 `warte agent decision record --id <id> --question <q> --option <o>...
 --answer <a> --decided-at <rfc3339> --readback-session <s>` records a
 decision the owner answered in chat; it needs `decisions:record`
