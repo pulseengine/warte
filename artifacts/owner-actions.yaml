@@ -697,7 +697,7 @@ artifacts:
   - id: REQ-OWNERACT-025
     type: requirement
     title: An agent client refuses an item link given as warte's base URL and never prints another server's web page as warte's answer
-    status: implemented
+    status: verified
     release: v1.6.84
     description: "Reported 2026-12-17 via the coordinator: a rerun post answered 422 with a GitHub HTML page and created nothing, because the run's link was given as --url, so the client posted to the run page. The agent clients SHALL refuse, before sending, a --url (or WARTE_URL / PULSEENGINE_WARTE_URL) whose host is github.com or whose path names a run, pull request, issue or commit, with exit 1 and a message naming --link. A refusal whose body is a web page SHALL be reported as the server at --url answering with a web page, not warte's API, without printing the page; warte's own refusals SHALL be printed, at most 500 characters."
     fields:
@@ -714,7 +714,7 @@ artifacts:
   - id: TEST-OWNERACT-025
     type: verification
     title: Item links are not taken for warte's base URL; a web page refusal is named, not printed
-    status: implemented
+    status: verified
     release: v1.6.84
     description: "src/cli/mod.rs an_item_link_is_not_taken_for_warte_s_base_url: github.com and run, pull, issue and commit paths on another host are refused; a warte base URL, a loopback and an RFC 5737 address are not. src/routing/client.rs a_web_page_is_named_not_printed: a 422 HTML body yields a message with 422 and --link and no markup; warte's plain refusal is printed trimmed."
     links:
