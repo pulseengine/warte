@@ -642,6 +642,17 @@ async fn sign_in_returns_to_the_view_it_started_from() {
         ("//evil.example/%23x", "/warte/"),
         ("https://evil.example/%23x", "/warte/"),
         ("%23x", "/warte/"),
+        // percent-encoded: the query decode gives //, \\ or a leading //
+        ("/%2F%2Fevil.example", "/warte/"),
+        ("/%5C%5Cevil.example", "/warte/"),
+        ("%2F%2Fevil.example", "/warte/"),
+        // double-encoded: one decode leaves %2F / %5C, which stay a path
+        // segment under /warte/ (no decode step follows the redirect)
+        ("/%252F%252Fevil.example", "/warte/%2F%2Fevil.example"),
+        ("/%255C%255Cevil.example", "/warte/%5C%5Cevil.example"),
+        // markup in a view: refused, never passed on
+        ("/%23%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E", "/warte/"),
+        ("/%23machines%2F%3Cimg%3E", "/warte/"),
     ]
     .iter()
     .enumerate()

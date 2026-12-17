@@ -21,3 +21,24 @@ test("Sign in sends the current view as back", async ({ page }) => {
   await expect.poll(() => asked).toContain("auth/login?back=");
   expect(new URL(asked).searchParams.get("back")).toBe("/#machines");
 });
+
+// rivet: verifies REQ-AUTH-005
+// A fragment is the attacker's to choose (a crafted link, or a view after
+// sign-in). The router only compares it with the views' fixed names, and a
+// machine name from it is only a membership test on the server: markup in it
+// never runs and never reaches the page.
+for (const hash of [
+  "#<img src=x onerror=window.__pwned=1>",
+  "#machines/%3Cimg%20src%3Dx%20onerror%3Dwindow.__pwned%3D1%3E",
+  "#machines/x%22%3E%3Cimg%20src%3Dx%20onerror%3Dwindow.__pwned%3D1%3E?range=7d",
+]) {
+  test(`markup in the fragment does not run: ${hash.slice(0, 24)}`, async ({ page }) => {
+    await page.goto("/" + hash);
+    await waitForHtmx(page);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => (window as any).__pwned)).toBeUndefined();
+    expect(await page.locator("img[onerror]").count()).toBe(0);
+    // an unknown view opens a known one
+    await expect(page.locator(".nav-btn.active")).toHaveCount(1);
+  });
+}
