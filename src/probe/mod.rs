@@ -905,7 +905,7 @@ pub fn findings_with(seen: &[Seen], now: i64, disk: &crate::config::DiskLevels) 
                 }
             }
         }
-        for j in inv.scheduled.iter().filter(|j| j.failed) {
+        for j in inv.scheduled.iter().filter(|j| j.at_fault()) {
             let how = match j.last_exit {
                 Some(x) if x < 0 => format!("killed by signal {}", -x),
                 Some(x) => format!("exited {x}"),
