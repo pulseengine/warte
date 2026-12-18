@@ -9,6 +9,8 @@ export default defineConfig({
   timeout: 30_000,
   retries: process.env.CI ? 1 : 0,
   workers: 1,
+  // name every test in the CI log; the CI default prints only dots
+  reporter: "list",
   use: {
     baseURL: "http://127.0.0.1:3013",
     trace: "on-first-retry",
