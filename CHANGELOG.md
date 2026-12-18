@@ -4,6 +4,8 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **My actions keeps its tabs after a refresh, and a refresh no longer takes over another view** (REQ-OWNERACT-026). When the list refreshed itself, all four tabs' lists showed at once and clicking a tab changed nothing until the view was opened again. And when another view was opened while a refresh was loading, My actions came back in its place.
+
 - **A kept-alive job that runs again is no longer a failed job** (REQ-PROBE-022). launchd restarts a job with KeepAlive whenever it exits, so the exit it reports while the job runs is the previous run's. The drift findings flagged such jobs (an ssh tunnel restarted after exit 255) as failed. They now raise no finding, and the Machines view shows them as running with the last restart's exit. A kept-alive job that is not running still raises one, and so does any other job whose last run failed. A conditional KeepAlive (restart only after a failed exit) counts as kept alive. The probe samples every 60 s, so a job that crashes within seconds of each start can be seen running and pass; a restart-rate rule would need the probe to read launchd's run count. Reports from older probes carry the fields this needs, so the change takes effect when the hub updates.
 
 - **Sign-in returns to the view you started from** (REQ-AUTH-005). Every Sign in link on the dashboard now sends the current view (for example `#my-actions` or a machine's page), and the sign-in callback returns there instead of the start page. A back that is not a local path still lands on the start page.
