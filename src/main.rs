@@ -85,6 +85,13 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(code);
         }
         Commands::Agents {
+            action: Some(warte::cli::AgentsCommands::Merge { from, into, reason }),
+            ..
+        } => {
+            let code = warte::agent::merge_cli(config_path.as_deref(), &from, &into, &reason).await;
+            std::process::exit(code);
+        }
+        Commands::Agents {
             action: Some(warte::cli::AgentsCommands::Repos { action }),
             ..
         } => {
