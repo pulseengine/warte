@@ -3023,3 +3023,108 @@ async fn only_the_posting_agents_own_read_marks_a_pickup() {
     assert_eq!(not_yet(&page), 0, "{page}");
     assert_eq!(page.matches(r#"class="pickup ok""#).count(), 2, "{page}");
 }
+
+// rivet: verifies REQ-OWNERACT-027
+#[tokio::test]
+async fn a_done_is_held_on_the_server_survives_a_reload_and_can_be_undone() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    register(&s, "a1", &s.reader).await;
+    let mut ids = vec![];
+    for n in [12, 13] {
+        let action = json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+            "machine": "build-host", "command": format!("gh pr merge {n} --squash"),
+            "url": format!("https://github.com/example-org/tool/pull/{n}"), "why": "every check passed",
+            "done_when": format!("pr-merged:example-org/tool#{n}"), "posted_by": "a1"});
+        let (code, v) = post_owner_action(&s, "a1", &s.reader, &action).await;
+        assert_eq!(code, 201, "{v}");
+        ids.push(v["id"].as_str().unwrap().to_string());
+    }
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let csrf = page_csrf(&owner_actions_page(&s, &owner).await);
+    let host = s.base.trim_start_matches("http://").to_string();
+    let send = |path: &'static str, body: Value, token: String| {
+        client()
+            .post(format!("{}/api/owner-actions/{path}", s.base))
+            .header("Cookie", owner.clone())
+            .header("X-Warte-CSRF", token)
+            .header("Origin", format!("http://{host}"))
+            .json(&body)
+            .send()
+    };
+    let status = |v: &[Value], id: &str| {
+        v.iter()
+            .find(|x| x["id"] == id)
+            .map(|x| x["state"].as_str().expect("a state").to_string())
+    };
+    for id in &ids {
+        let body = json!({"id": id, "outcome": "failed", "note": "stale info", "hold": true});
+        let r = send("done", body, csrf.clone()).await.unwrap();
+        assert_eq!(r.status().as_u16(), 202);
+    }
+    // a reload shows both, and the agent has not been told
+    let page = owner_actions_page(&s, &owner).await;
+    assert_eq!(page.matches(r#"data-outcome="failed""#).count(), 2);
+    let before = list_owner_actions(&s, "a1", &s.reader).await;
+    assert!(!serde_json::to_string(&before)
+        .unwrap()
+        .contains("stale info"));
+    // Undo: not without the page's token; then the mark goes, and it is open
+    let r = send("undo", json!({"id": ids[0]}), "x".into())
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    let r = send("undo", json!({"id": ids[0]}), csrf.clone())
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    let r = send("undo", json!({"id": ids[0]}), csrf.clone())
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 409, "nothing left to undo");
+    let page = owner_actions_page(&s, &owner).await;
+    assert_eq!(page.matches(r#"data-outcome="failed""#).count(), 1);
+    // the countdown ends: the held note is stored, not this body
+    let r = send("done", json!({"id": ids[1]}), csrf.clone())
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 201);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(
+        (v["outcome"].as_str(), v["note"].as_str()),
+        (Some("failed"), Some("stale info"))
+    );
+    // told twice, stored once; too late to undo
+    let r = send("done", json!({"id": ids[1]}), csrf.clone())
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 201);
+    let r = send("undo", json!({"id": ids[1]}), csrf.clone())
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    let after = list_owner_actions(&s, "a1", &s.reader).await;
+    assert_eq!(
+        status(&after, &ids[0]),
+        status(&before, &ids[0]),
+        "undone: still open"
+    );
+    assert_ne!(
+        status(&after, &ids[1]),
+        status(&before, &ids[1]),
+        "{after:?}"
+    );
+    // a page that was closed: warte passes it on by itself after the hold
+    let r = send("done", json!({"id": ids[0], "hold": true}), csrf)
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 202);
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let now = list_owner_actions(&s, "a1", &s.reader).await;
+        if status(&now, &ids[0]) != status(&before, &ids[0]) {
+            return;
+        }
+    }
+    panic!("a held Done was not passed on without the page");
+}

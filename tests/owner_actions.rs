@@ -2084,6 +2084,7 @@ fn decisions_are_answered_in_my_actions_only_and_the_menu_has_no_second_page() {
 
 // rivet: verifies REQ-OWNERACT-016
 // rivet: verifies REQ-OWNERACT-017
+// rivet: verifies REQ-OWNERACT-027
 #[test]
 fn the_tab_counter_writes_only_changes_and_done_waits_ten_seconds_for_undo() {
     let html = warte::owneractions::ranked_view("", &[], "", &BTreeMap::new(), "", "tok", true);
@@ -2097,9 +2098,14 @@ fn the_tab_counter_writes_only_changes_and_done_waits_ten_seconds_for_undo() {
     assert!(html.contains("if (mark.hidden !== hide) mark.hidden = hide;"));
     assert!(!html.contains(r#"t.querySelector(".n").textContent ="#));
     assert!(html.contains("new MutationObserver(count)"));
-    // Done sends nothing for 10 s; Undo cancels
-    assert!(html.contains("var left = 10") && html.contains(r#"undo.textContent = "Undo""#));
-    assert!(html.contains("clearInterval(tick); send();") && html.contains(r#""Not done.""#));
+    // Done is sent at once and held by warte (REQ-OWNERACT-027); Undo takes
+    // it back there, and the page passes it on when its countdown ends
+    assert!(html.contains("outcome: outcome, hold: true"));
+    assert!(html.contains(r#"undo.textContent = "Undo""#) && html.contains(r#"post("undo""#));
+    assert!(
+        html.contains(r#"post("done", {id: li.dataset.id}"#) && html.contains(r#""Not done.""#)
+    );
+    assert!(html.contains("if (li.dataset.held) countdown("));
     assert!(html.contains("api/owner-actions/reopen"));
 }
 

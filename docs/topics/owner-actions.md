@@ -163,6 +163,12 @@ states, never ages. On a change:
   typed, text selected or a Details fold open): only a "New or changed
   items. Show" bar appears, and nothing moves until it is clicked.
 
+Since v1.6.85 (REQ-OWNERACT-027) a Done or Didn't work goes to warte at once,
+and warte holds it for 10 s before the agent can read it. The card changes
+colour immediately. A reload meanwhile shows the countdown still running, with
+Undo. With no page open, warte passes it on by itself. If warte restarts in
+those seconds, the item stays open.
+
 - **Decisions** come first: every open needs-decision notice, with its rank,
   the question, and the case against the recommendation. That is the text
   after `Against:` and `Wrong if:` in `recommended_why` (plugin 0.71.7). A

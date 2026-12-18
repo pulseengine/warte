@@ -204,7 +204,8 @@ test.describe("A finished chore keeps its place", () => {
     const height = (await first.boundingBox())!.height;
     await page.clock.runFor(11_000);
     await expect(first.locator(".oa-stub-text")).toContainText("Didn't work");
-    expect(sent).toEqual([{ id, outcome: "failed", note: "error: stale info\nrejected" }]);
+    // held at once, then passed on when the countdown ends (REQ-OWNERACT-027)
+    expect(sent).toEqual([{ id, outcome: "failed", note: "error: stale info\nrejected", hold: true }, { id }]);
     // the poll lands with a changed list: only the bar, the stub stays
     await page.clock.runFor(51_000);
     await expect(page.locator(".oa-new")).toBeVisible();
@@ -314,4 +315,54 @@ test.describe("My actions with the htmx warte serves", () => {
       await expect(page.locator("#owner-actions")).toBeVisible();
     });
   }
+});
+
+// REQ-OWNERACT-027: warte holds a Done for 10 s, so the page can be reloaded
+// meanwhile: it comes back marked data-held and carries on the countdown.
+// rivet: verifies REQ-OWNERACT-027
+test.describe("A Done that warte still holds", () => {
+  const id = BODY.match(/<li class="owner-action[^"]*" data-id="([^"]+)"/)![1];
+  const held = (left: number, outcome: string) =>
+    PAGE.replace(` data-id="${id}"`, ` data-id="${id}" data-held="${left}" data-outcome="${outcome}"`).replace(
+      "</head>",
+      `<style>${CSS}</style></head>`,
+    );
+  const posts = (page: Page) => {
+    const sent: any[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST") sent.push([new URL(r.url()).pathname, JSON.parse(r.postData() || "{}")]);
+    });
+    return sent;
+  };
+
+  test("after a reload the countdown goes on and the card keeps its colour", async ({ page }) => {
+    const sent = posts(page);
+    await page.clock.install();
+    await open(page, held(4, "done"));
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const card = page.locator(`li.owner-action[data-id="${id}"]`);
+    await expect(card).toHaveClass(/\bheld\b/);
+    await expect(card.locator(".status")).toContainText("the agent is told in 4 s");
+    await expect(card.locator(".oa-undo")).toBeVisible();
+    const bg = (l: ReturnType<Page["locator"]>) => l.evaluate((e) => getComputedStyle(e).backgroundColor);
+    expect(await bg(card)).not.toBe(await bg(page.locator("li.owner-action").nth(1)));
+    expect(sent).toEqual([]);
+    await page.clock.runFor(5_000);
+    await expect(card.locator(".oa-stub-text")).toContainText("✓ Done");
+    expect(sent).toEqual([["/api/owner-actions/done", { id }]]);
+  });
+
+  test("Undo after a reload takes it back", async ({ page }) => {
+    const sent = posts(page);
+    await page.clock.install();
+    await open(page, held(8, "failed"));
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const card = page.locator(`li.owner-action[data-id="${id}"]`);
+    await expect(card).toHaveClass(/\bfailed\b/);
+    await card.locator(".oa-undo").click();
+    await expect(card.locator(".status")).toHaveText("Not done.");
+    await expect(card).not.toHaveClass(/\bheld\b/);
+    await page.clock.runFor(12_000);
+    expect(sent).toEqual([["/api/owner-actions/undo", { id }]]);
+  });
 });
