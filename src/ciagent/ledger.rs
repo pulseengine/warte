@@ -66,6 +66,10 @@ pub fn record_of(day: &str, repo: &str, run: &Value, j: &Value) -> JobRecord {
         c: t("created_at").unwrap_or(0),
         r: j["conclusion"].as_str().unwrap_or("").to_string(),
         sig: None,
+        br: run["head_branch"]
+            .as_str()
+            .filter(|b| !b.is_empty())
+            .map(|b| b.chars().take(100).collect()),
     }
 }
 
@@ -511,6 +515,14 @@ mod tests {
             ("hosted:ubuntu-latest", 7),
             "run id falls back to the run"
         );
+        // REQ-ROUTE-008: the branch, or the hub cannot call a push red on main
+        assert_eq!(r.br, None);
+        let run = json!({"id": 7, "name": "CI", "event": "push", "head_branch": "main"});
+        let r = record_of("2026-10-21", "spar", &run, &ran);
+        assert_eq!(r.br.as_deref(), Some("main"));
+        assert!(serde_json::to_string(&r)
+            .unwrap()
+            .contains(r#""br":"main""#));
     }
 
     #[test]

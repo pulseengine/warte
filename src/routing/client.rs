@@ -142,6 +142,14 @@ pub fn text(items: &[Value]) -> String {
         if let Some(u) = i["url"].as_str().filter(|u| !u.is_empty()) {
             out.push_str(&format!("  {u}\n"));
         }
+        for a in i["also"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "  same cause: {} {}  {}\n",
+                a["repo"].as_str().unwrap_or(""),
+                a["workflow"].as_str().unwrap_or(""),
+                a["url"].as_str().unwrap_or("")
+            ));
+        }
         for j in i["jobs"].as_array().into_iter().flatten() {
             out.push_str(&format!(
                 "  failing: {} / {}\n",

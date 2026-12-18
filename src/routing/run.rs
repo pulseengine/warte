@@ -8,7 +8,7 @@
 //! read ([`crate::ghtoken::routing_permissions`]). The token is minted only
 //! for a pass that has something to read, and dropped with it.
 
-use super::{Detail, Entry, Out, State};
+use super::{place, After, Detail, Entry, Out, State};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -45,6 +45,9 @@ pub fn spawn(state: crate::server::AppState, shared: super::Shared) {
     };
     if let Ok(mut s) = shared.lock() {
         *s = State::load(&path);
+        if s.check.watched_since == 0 {
+            s.check.watched_since = crate::hub::now();
+        }
     }
     tokio::spawn(async move {
         let http = crate::tls::http()
@@ -92,11 +95,17 @@ async fn acks(state: &crate::server::AppState, kind: &str, now: i64) -> Vec<(Str
     .collect()
 }
 
-async fn put_row(state: &crate::server::AppState, agent: &str, kind: &str, content: &Value) {
+async fn put_row(
+    state: &crate::server::AppState,
+    agent: &str,
+    kind: &str,
+    content: &Value,
+) -> Option<String> {
+    let id = uuid::Uuid::now_v7().to_string();
     let r = sqlx::query(
         "INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) VALUES (?, ?, ?, ?, ?, ?)",
     )
-    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&id)
     .bind(agent)
     .bind(kind)
     .bind(content.to_string())
@@ -106,7 +115,181 @@ async fn put_row(state: &crate::server::AppState, agent: &str, kind: &str, conte
     .await;
     if let Err(e) = r {
         tracing::error!(error = %e, "ci-red row");
+        return None;
     }
+    Some(id)
+}
+
+/// The App token of one pass, minted at the first read and dropped with it.
+struct Reader<'a> {
+    http: &'a reqwest::Client,
+    app: &'a crate::ghtoken::GithubAppConfig,
+    account: &'a str,
+    base: String,
+    now: i64,
+    token: Option<Result<String, String>>,
+}
+
+impl Reader<'_> {
+    async fn token(&mut self) -> Result<String, String> {
+        if self.token.is_none() {
+            let t = crate::ghtoken::installation_token_with(
+                self.http,
+                self.app,
+                self.account,
+                crate::ghtoken::routing_permissions(),
+                self.now,
+            )
+            .await
+            .map_err(|e| e.to_string());
+            self.token = Some(t);
+        }
+        self.token.clone().unwrap_or_else(|| Err("no token".into()))
+    }
+
+    /// The branch a run was on: empty when GitHub no longer has the run,
+    /// `None` when it could not be read.
+    async fn branch(&mut self, org: &str, repo: &str, run: u64) -> Option<String> {
+        let token = self.token().await.ok()?;
+        let r = self
+            .http
+            .get(format!(
+                "{}/repos/{org}/{repo}/actions/runs/{run}",
+                self.base
+            ))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .ok()?;
+        if r.status().as_u16() == 404 {
+            return Some(String::new());
+        }
+        if !r.status().is_success() {
+            return None;
+        }
+        let v: Value = r.json().await.ok()?;
+        Some(v["head_branch"].as_str().unwrap_or("").to_string())
+    }
+}
+
+/// Look up the branches the verdicts need (REQ-ROUTE-008), newest run first,
+/// at most [`place::MAX_READS`] a pass; the answers are kept in the state.
+/// Returns what stays undecided, of how many workflows with a failed run.
+async fn place_runs(
+    r: &mut Reader<'_>,
+    org: &str,
+    w: &mut crate::dashboard::RedInputs,
+    known: &mut place::Branches,
+    unanswered: &mut std::collections::BTreeMap<u64, i64>,
+) -> (Vec<place::Ask>, usize) {
+    let (mut reads, mut refused) = (0, 0);
+    let mut tried = std::collections::BTreeSet::new();
+    loop {
+        place::fill(&mut w.recs, known);
+        let (asks, of) = place::undecided(&w.recs, &w.public, &w.defaults);
+        let before = known.len();
+        for a in &place::queue(&asks, unanswered) {
+            if tried.contains(&a.run) {
+                continue;
+            }
+            // GitHub down or out of budget: the next pass goes on from here
+            if reads >= place::MAX_READS || refused >= place::MAX_REFUSED {
+                break;
+            }
+            reads += 1;
+            tried.insert(a.run);
+            match r.branch(org, &a.repo, a.run).await {
+                Some(b) => {
+                    known.insert(a.run, b);
+                    unanswered.remove(&a.run);
+                }
+                None => {
+                    refused += 1;
+                    unanswered.insert(a.run, r.now);
+                }
+            }
+        }
+        if known.len() == before {
+            return (asks, of);
+        }
+    }
+}
+
+/// The daily planted red run (REQ-ROUTE-011): a real push as the collector
+/// delivered it, failed and renamed to the test repository, goes through the
+/// lookup, the rule, the step, the stored notice and the inbox. Nothing of it
+/// enters the real state. Err says where it got lost.
+async fn self_test(
+    state: &crate::server::AppState,
+    r: &mut Reader<'_>,
+    org: &str,
+    w: &crate::dashboard::RedInputs,
+    known: &place::Branches,
+    coordinator: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    let to = coordinator.ok_or("no coordinator agent is registered")?;
+    let found = place::templates(&w.recs, &w.public, known, now - 7 * super::DAY_S);
+    if found.is_empty() {
+        return Err("the ledger has no finished push of the last 7 days".into());
+    }
+    let test = place::TEST_REPO.to_string();
+    let owners = [(test.clone(), to.to_string())].into();
+    for (repo, run, recs) in found {
+        let Some(default) = w.defaults.get(&repo) else {
+            continue;
+        };
+        let public = [test.clone()].into();
+        let defaults = [(test.clone(), default.clone())].into();
+        let mut recs = place::plant(&recs);
+        // a record that came without its branch makes this a real read
+        if !place::undecided(&recs, &public, &defaults).0.is_empty() {
+            let b = r
+                .branch(org, &repo, run)
+                .await
+                .ok_or("GitHub did not answer for a run's branch")?;
+            for x in recs.iter_mut() {
+                x.br = Some(b.clone());
+            }
+        }
+        if recs[0].br.as_ref() != Some(default) {
+            continue;
+        }
+        let (red, _) = crate::briefing::red_runs(&recs, &public, &defaults);
+        let mut st = State::default();
+        let outs = super::step(&mut st, &red, &owners, &[], super::DAY_S, now);
+        let Some(Out::Notify { key, .. }) = outs.first() else {
+            return Err("the rule did not call it red".into());
+        };
+        let e = st.entries.get(key).cloned().unwrap_or_default();
+        let mut row = super::notice(&e, org, &Detail::default(), None);
+        row["test"] = Value::from(true);
+        row["url"] = Value::from("");
+        let id = put_row(state, to, "ci-red.v1", &row)
+            .await
+            .ok_or("the notice was not stored")?;
+        let back: Option<(String,)> =
+            sqlx::query_as("SELECT content FROM agent_data WHERE id = ? AND agent_id = ?")
+                .bind(&id)
+                .bind(to)
+                .fetch_optional(state.db.pool())
+                .await
+                .ok()
+                .flatten();
+        let back: Vec<Value> = back
+            .iter()
+            .filter_map(|(c,)| serde_json::from_str(c).ok())
+            .collect();
+        let seen = super::inbox(&st, &owners, &[to.to_string()].into(), &back, now);
+        return if back.len() == 1 && seen.len() == 1 {
+            Ok(())
+        } else {
+            Err("the notice is not in the inbox".into())
+        };
+    }
+    Err("no recent push to a default branch to test with".into())
 }
 
 /// A GET to GitHub's API; the only verb this module sends to it.
@@ -219,9 +402,35 @@ async fn pass(
     if state.briefing.as_ref().and_then(|b| b.latest()).is_none() {
         return;
     }
-    let red = crate::dashboard::red_runs_within(state, now, WINDOW_DAYS).await;
-    let agents = state.agents.list().await.unwrap_or_default();
+    let Some(mut w) = crate::dashboard::red_inputs(state, now, WINDOW_DAYS).await else {
+        return;
+    };
     let org = org_of(state);
+    let mut reader = Reader {
+        http,
+        app,
+        account: &cfg.account,
+        base: app.api_base.trim_end_matches('/').to_string(),
+        now,
+        token: None,
+    };
+    let mut branches = shared
+        .lock()
+        .map(|s| s.branches.clone())
+        .unwrap_or_default();
+    let mut unanswered = shared
+        .lock()
+        .map(|s| s.gap.unanswered.clone())
+        .unwrap_or_default();
+    let (asks, of) = place_runs(&mut reader, &org, &mut w, &mut branches, &mut unanswered).await;
+    let in_window: std::collections::BTreeSet<u64> = w.recs.iter().map(|r| r.run).collect();
+    branches.retain(|run, _| in_window.contains(run));
+    // kept even when nothing can be sent below: the views read them
+    if let Ok(mut s) = shared.lock() {
+        s.branches = branches.clone();
+    }
+    let red = crate::briefing::red_runs(&w.recs, &w.public, &w.defaults).0;
+    let agents = state.agents.list().await.unwrap_or_default();
     let owners = super::owners(&agents, &org);
     let coordinator = agents
         .iter()
@@ -234,9 +443,45 @@ async fn pass(
         &red,
         &owners,
         &red_acks,
-        cfg.escalate_after_h as i64 * 3600,
+        After {
+            main: cfg.escalate_main_after_h as i64 * 3600,
+            schedule: cfg.escalate_after_h as i64 * 3600,
+        },
         now,
     );
+    st.gap.unanswered = unanswered;
+    if st.gap.update(&asks, of, now) {
+        tracing::warn!(open = ?st.gap.open, names = ?st.gap.names, "routing: failed runs whose branch cannot be read");
+    }
+    // kept even when the pass ends early below
+    if let Ok(mut s) = shared.lock() {
+        s.gap = st.gap.clone();
+    }
+    if st.check.due(now) {
+        let r = self_test(
+            state,
+            &mut reader,
+            &org,
+            &w,
+            &branches,
+            coordinator.as_deref(),
+            now,
+        )
+        .await;
+        st.check.tried_at = Some(now);
+        if r.is_ok() {
+            st.check.ok_at = Some(now);
+        }
+        st.check.why = r.err();
+        if let Some(why) = &st.check.why {
+            tracing::error!(why = %why, "routing: the planted red main did not arrive");
+        }
+        // kept even when the pass ends early below
+        if let Ok(mut s) = shared.lock() {
+            s.check = st.check.clone();
+        }
+    }
+    drop(w);
     let due: Vec<String> = st
         .entries
         .iter()
@@ -248,35 +493,77 @@ async fn pass(
         .map(|(k, _)| k.clone())
         .collect();
     if !outs.is_empty() || !due.is_empty() {
-        let base = app.api_base.trim_end_matches('/').to_string();
-        match crate::ghtoken::installation_token_with(
-            http,
-            app,
-            &cfg.account,
-            crate::ghtoken::routing_permissions(),
-            now,
-        )
-        .await
-        {
+        let base = reader.base.clone();
+        match reader.token().await {
             Ok(token) => {
+                // the agents first: their notices also give each entry its cause
                 for o in &outs {
-                    let (key, to, why) = match o {
-                        Out::Notify { agent, key } => (key, Some(agent.clone()), None),
-                        Out::Escalate { key, why } => (key, coordinator.clone(), Some(*why)),
+                    let Out::Notify { agent, key } = o else {
+                        continue;
                     };
                     let Some(e) = st.entries.get(key).cloned() else {
                         continue;
                     };
                     let d = detail(http, &base, &token, &org, &e).await;
-                    match to {
-                        Some(agent) => {
-                            put_row(
-                                state,
-                                &agent,
-                                "ci-red.v1",
-                                &super::notice(&e, &org, &d, why),
-                            )
-                            .await
+                    if let Some(x) = st.entries.get_mut(key) {
+                        x.cause = place::cause(&d.errors);
+                    }
+                    put_row(
+                        state,
+                        agent,
+                        "ci-red.v1",
+                        &super::notice(&e, &org, &d, None),
+                    )
+                    .await;
+                }
+                let mut covered = std::collections::BTreeSet::new();
+                for o in &outs {
+                    let Out::Escalate { key, why } = o else {
+                        continue;
+                    };
+                    if covered.contains(key) {
+                        continue;
+                    }
+                    let Some(mut e) = st.entries.get(key).cloned() else {
+                        continue;
+                    };
+                    let d = detail(http, &base, &token, &org, &e).await;
+                    e.cause = place::cause(&d.errors).or(e.cause);
+                    // REQ-ROUTE-010: one cause in several repositories within
+                    // minutes is one notice; a latecomer joins the one sent
+                    let with = place::same_cause(&st, &e);
+                    let sent = with
+                        .iter()
+                        .filter(|k| {
+                            !outs
+                                .iter()
+                                .any(|o| matches!(o, Out::Escalate { key, .. } if key == *k))
+                        })
+                        .find_map(|k| st.entries[k].escalated_at.and(st.entries[k].group));
+                    let group = sent.or(Some(e.run));
+                    for k in with.iter().chain([key]) {
+                        covered.insert(k.clone());
+                        if let Some(x) = st.entries.get_mut(k) {
+                            x.group = group;
+                            x.escalated_at = Some(now);
+                        }
+                    }
+                    if let Some(x) = st.entries.get_mut(key) {
+                        x.cause = e.cause.clone();
+                    }
+                    if sent.is_some() {
+                        continue;
+                    }
+                    let mut row = super::notice(&e, &org, &d, Some(*why));
+                    if !with.is_empty() {
+                        row["also"] = with
+                            .iter()
+                            .map(|k| place::also(&st.entries[k], &org))
+                            .collect();
+                    }
+                    match &coordinator {
+                        Some(c) => {
+                            put_row(state, c, "ci-red.v1", &row).await;
                         }
                         None => tracing::warn!(
                             repo = %e.repo,
@@ -347,7 +634,9 @@ async fn pass(
                     ),
                 };
                 match to {
-                    Some(a) => put_row(state, &a, "flake-report.v1", &row).await,
+                    Some(a) => {
+                        put_row(state, &a, "flake-report.v1", &row).await;
+                    }
                     None => tracing::warn!("routing: no coordinator agent for a flake report"),
                 }
             }

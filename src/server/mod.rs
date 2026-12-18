@@ -287,6 +287,11 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         ))
     });
 
+    let routing = config
+        .routing
+        .as_ref()
+        .map(|_| crate::routing::Shared::default());
+
     // the briefing keeps its files in its own data_dir, or the ground
     // station's, or the GitHub source's
     let briefing = match &config.briefing {
@@ -299,7 +304,13 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
                 .or_else(|| config.github.as_ref().map(|g| g.data_dir.clone()))
                 .ok_or_else(|| anyhow::anyhow!("[briefing] needs data_dir, [hub] or [github]"))?;
             let store = Arc::new(crate::briefing::Store::open(&dir).map_err(anyhow::Error::msg)?);
-            crate::briefing::spawn(store.clone(), b.clone(), hub.clone(), costs.clone());
+            crate::briefing::spawn(
+                store.clone(),
+                b.clone(),
+                hub.clone(),
+                costs.clone(),
+                routing.clone(),
+            );
             Some(store)
         }
         None => None,
@@ -510,10 +521,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             crate::reviews::spawn(r, config.github_app.clone(), shared.clone());
             shared
         }),
-        routing: config
-            .routing
-            .as_ref()
-            .map(|_| crate::routing::Shared::default()),
+        routing,
         outside: match (&config.outside, &config.reviews) {
             (Some(o), Some(r)) => {
                 let shared: crate::outside::Shared = Default::default();

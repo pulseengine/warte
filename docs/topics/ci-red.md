@@ -11,7 +11,8 @@ agent acts with its own token.
 [routing]
 coordinator = "example-coordinator"   # agent name that gets escalations
 account = "example-org"               # the App installation warte reads with
-escalate_after_h = 24                 # 1 to 168, default 24
+escalate_after_h = 24                 # 1 to 168, default 24: scheduled runs
+escalate_main_after_h = 1             # 1 to 168, default 1: a red main, since v1.6.85
 stuck_queue_h = 3                     # 1 to 48, default 3: a job queued this long is reported
 ```
 
@@ -75,9 +76,30 @@ else does not answer the red run.
 
 ## Escalation
 
+Since v1.6.85 a red main escalates `escalate_main_after_h` after its agent was
+told. Several repositories that go red on main within 15 minutes with the same
+first error line (numbers aside) are one notice, with the others under `also`.
+The coordinator's `warte agent inbox` lists what escalated.
+
 A red run with no answer after `escalate_after_h`, one answered `not-ours`,
 and one whose repository has no agent escalate to the coordinator and to the
 attention strip, at most once a day per red run.
+
+## A run without a branch, and the daily test
+
+Since v1.6.85 (REQ-ROUTE-008, -009, -011). A push or manual run counts as main
+only when warte knows its branch. When the ledger's record has none, warte
+reads the run from GitHub, newest first, until one run decides the workflow's
+verdict, and keeps the answer in `routing.json`. When at least 10% of the
+workflows with a failed run stay undecided for an hour, the coordinator's
+inbox gets `ci-red-unplaced`.
+
+Once a day warte takes a real passing push exactly as the collector delivered
+it, marks it failed under the name `warte-self-test`, and sends it through the
+lookup, the rule, the stored notice and the inbox. The stored `ci-red.v1` row
+carries `"test": true` and shows in no view. If it does not arrive, or no test
+ran for 26 hours, the coordinator's inbox gets `ci-red-self-test` with the
+reason, and the attention strip says that warte may miss a red main.
 
 ## On the agent: `warte agent inbox` and `warte agent ack`
 

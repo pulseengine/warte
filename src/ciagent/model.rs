@@ -273,6 +273,10 @@ pub struct JobRecord {
     /// from fixed patterns at the end of its log; never log text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sig: Option<String>,
+    /// The run's head branch (REQ-BRIEF-007): without it the hub cannot tell
+    /// a push to main from any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub br: Option<String>,
 }
 
 /// What the agent holds for one UTC day: lets the hub tell a complete day from
