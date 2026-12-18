@@ -90,8 +90,8 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
-      WASMTIME_VERSION: v42.0.1
-      WASMTIME_SHA256: dd5253f3cb521bb094f9951c3d2c45c746b31e5723b07ce56f162ec9bab44d59
+      WASMTIME_VERSION: v51.0.2
+      WASMTIME_SHA256: e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe
       # exit-with-code lets the component report 2 (usage or read error) apart from 1
       CARGO_TARGET_WASM32_WASIP2_RUNNER: wasmtime run -S cli-exit-with-code
     steps:
