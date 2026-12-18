@@ -229,3 +229,89 @@ test.describe("A finished chore keeps its place", () => {
     expect(sent).toEqual([]);
   });
 });
+
+// REQ-OWNERACT-026: the stub above only sets innerHTML. These run the htmx
+// warte serves, because the bugs were in what htmx does around a swap: it puts
+// back the class an element with the same id arrived with, and a refresh that
+// finishes late replaces whatever view is open by then.
+const VENDOR = join(__dirname, "..", "..", "templates");
+const HTMX = readFileSync(join(VENDOR, "vendor", "htmx-2.0.4.min.js"), "utf8");
+const CSS = readFileSync(join(VENDOR, "dashboard.css"), "utf8");
+const BODY = PAGE.slice(PAGE.indexOf('<div class="overview" id="owner-actions"'), PAGE.lastIndexOf("</main>"));
+const PARTIAL = "api/dashboard/owner-actions-partial";
+
+// Serves the dashboard's frame; every partial has a new data-rev, and
+// `hold` can keep back the n-th request for it until released.
+async function real(page: Page, hold: (n: number) => Promise<void> = async () => {}) {
+  let n = 0;
+  await page.route(`${ORIGIN}/**`, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><style>${CSS}</style><body><button id="other-btn" hx-get="other" hx-target="#content">Other</button><button id="mine-btn" hx-get="${PARTIAL}" hx-target="#content">My actions</button><main id="content"></main></body>`,
+      });
+    }
+    if (path === "/other") return route.fulfill({ contentType: "text/html", body: '<p id="other">other view</p>' });
+    if (path === `/${PARTIAL}`) {
+      const mine = ++n;
+      await hold(mine);
+      const rev = mine.toString(16).padStart(16, "0");
+      return route.fulfill({ contentType: "text/html", body: BODY.replace(/data-rev="[0-9a-f]+"/, `data-rev="${rev}"`) });
+    }
+    return route.fulfill({ status: 404, body: "" });
+  });
+  await page.goto(`${ORIGIN}/`);
+  await page.addScriptTag({ content: HTMX });
+  await page.evaluate(() => (window as any).htmx.process(document.body));
+  await page.locator("#mine-btn").click();
+  await expect(page.locator("#owner-actions")).toBeVisible();
+}
+
+const visible = (page: Page) =>
+  page.locator(".oa-panel:visible").evaluateAll((ps) => ps.map((p) => (p as HTMLElement).dataset.tab));
+const poll = (page: Page) => page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+const settled = (page: Page) =>
+  page.evaluate(() => new Promise<void>((r) => document.body.addEventListener("htmx:afterSettle", () => setTimeout(r, 50), { once: true })));
+
+// rivet: verifies REQ-OWNERACT-026
+test.describe("My actions with the htmx warte serves", () => {
+  test("after a refresh one tab shows and the tabs still switch", async ({ page }) => {
+    await real(page);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const done = settled(page);
+    await poll(page);
+    await done;
+    await expect(page.locator("#owner-actions")).not.toHaveAttribute("data-rev", "0000000000000001");
+    expect(await visible(page)).toEqual(["chores"]);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    expect(await visible(page)).toEqual(["decisions"]);
+  });
+
+  // request 1 opens the view, 2 is the check, 3 the refresh
+  for (const [held, what] of [[2, "check"], [3, "refresh"]] as [number, string][]) {
+    test(`a view opened while the ${what} is loading stays open`, async ({ page }) => {
+      let reached!: () => void, release!: () => void;
+      const out = new Promise<void>((r) => (reached = r));
+      const go = new Promise<void>((r) => (release = r));
+      await real(page, async (n) => {
+        if (n === held) {
+          reached();
+          await go;
+        }
+      });
+      await poll(page);
+      await out;
+      await page.locator("#other-btn").click();
+      await expect(page.locator("#other")).toBeVisible();
+      const answered = page.waitForResponse((r) => r.url().endsWith(PARTIAL));
+      release();
+      await (await answered).finished();
+      await page.waitForTimeout(500);
+      await expect(page.locator("#other")).toBeVisible();
+      await expect(page.locator("#owner-actions")).toHaveCount(0);
+      await page.locator("#mine-btn").click();
+      await expect(page.locator("#owner-actions")).toBeVisible();
+    });
+  }
+});

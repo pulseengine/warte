@@ -825,7 +825,7 @@ li.owner-action pre.command, #owner-actions pre.command { white-space: pre-wrap;
 .oa-tab.on { color: var(--accent); border-color: var(--accent-dim); background: var(--raise); }
 .oa-tab .n { color: inherit; opacity: .8; }
 .oa-tab .p1 { margin-left: .35rem; font: 700 .62rem var(--mono); padding: .05rem .35rem; border-radius: 4px; background: rgba(255, 77, 106, .15); color: var(--err); }
-#owner-actions.oa-tabbed .oa-panel:not(.on) { display: none; }
+#owner-actions[data-tabbed] .oa-panel:not(.on) { display: none; }
 /* REQ-OWNERACT-021: the result form; REQ-OWNERACT-022: a done card stays as a stub */
 li.owner-action .oa-form { margin: .4rem 0; padding: .5rem .6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 li.owner-action .oa-form textarea { width: 100%; box-sizing: border-box; font: .8rem var(--mono); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: .35rem .5rem; }
@@ -975,7 +975,7 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
     });
   });
 })();
-</script></section></section><section class="oa-panel" data-tab="chores" role="tabpanel"><h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p><p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p><p class="dim">Chores: P4 2.</p><h4>build-host</h4><ul class="owner-actions"><li class="owner-action p4 computer" data-id="open-1"><p class="prio">P4: mechanical (push), 3 h old</p><p><b>push example-org/tool</b> — a workflow file changed</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 3 h ago (<time datetime="2026-12-15T19:27:43Z" data-f="dt">2026-12-15 19:27 UTC</time>)</span> · done when manual</p><pre class="command"><code>git push origin feat/x</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li><li class="owner-action p4 computer" data-id="open-2"><p class="prio">P4: mechanical (rerun), 2 h old</p><p><b>rerun example-org/tool</b> — a flaky job</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 2 h ago (<time datetime="2026-12-15T20:27:43Z" data-f="dt">2026-12-15 20:27 UTC</time>)</span> · done when manual</p><pre class="command"><code>gh run rerun 77</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li></ul></section><section class="oa-panel" data-tab="blocked" role="tabpanel"><p class="empty">Nothing is blocked.</p></section><section class="oa-panel" data-tab="closed" role="tabpanel"><p class="dim">Closed in the last 7 days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed"><li class="owner-action-closed" data-id="closed-1"><b>merge example-org/tool</b> — every check passed · from a1 · you marked it done, 60 min ago (<time datetime="2026-12-15T21:27:43Z" data-f="dt">2026-12-15 21:27 UTC</time>) <button type="button" class="btn-small" data-reopen>Reopen</button><span class="status" role="status"></span></li></ul></section><script>
+</script></section></section><section class="oa-panel" data-tab="chores" role="tabpanel"><h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p><p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p><p class="dim">Chores: P4 2.</p><h4>build-host</h4><ul class="owner-actions"><li class="owner-action p4 computer" data-id="open-1"><p class="prio">P4: mechanical (push), 3 h old</p><p><b>push example-org/tool</b> — a workflow file changed</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 3 h ago (<time datetime="2026-12-18T16:17:30Z" data-f="dt">2026-12-18 16:17 UTC</time>)</span> · done when manual</p><pre class="command"><code>git push origin feat/x</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li><li class="owner-action p4 computer" data-id="open-2"><p class="prio">P4: mechanical (rerun), 2 h old</p><p><b>rerun example-org/tool</b> — a flaky job</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 2 h ago (<time datetime="2026-12-18T17:17:30Z" data-f="dt">2026-12-18 17:17 UTC</time>)</span> · done when manual</p><pre class="command"><code>gh run rerun 77</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li></ul></section><section class="oa-panel" data-tab="blocked" role="tabpanel"><p class="empty">Nothing is blocked.</p></section><section class="oa-panel" data-tab="closed" role="tabpanel"><p class="dim">Closed in the last 7 days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed"><li class="owner-action-closed" data-id="closed-1"><b>merge example-org/tool</b> — every check passed · from a1 · you marked it done, 60 min ago (<time datetime="2026-12-18T18:17:30Z" data-f="dt">2026-12-18 18:17 UTC</time>) <button type="button" class="btn-small" data-reopen>Reopen</button><span class="status" role="status"></span></li></ul></section><script>
 (function () {
   var root = document.getElementById("owner-actions");
   if (!root) return;
@@ -1006,7 +1006,10 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
     try { localStorage.setItem("warte.myactions.tab", k); } catch (e) {}
   }
   count();
-  root.classList.add("oa-tabbed");
+  // a data attribute, not a class: after a swap htmx puts back the class an
+  // element with the same id arrived with, about 20 ms after this script ran
+  // (REQ-OWNERACT-026)
+  root.dataset.tabbed = "1";
   var saved = null;
   try { saved = localStorage.getItem("warte.myactions.tab"); } catch (e) {}
   var p1 = Array.prototype.filter.call(tabs, function (t) { return !t.querySelector(".p1").hidden; })[0];
@@ -1037,7 +1040,18 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
   }
   function swap() {
     try { sessionStorage.setItem("warte.myactions.y", String(window.scrollY)); } catch (e) {}
-    if (window.htmx) htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content");
+    if (!window.htmx) return;
+    // REQ-OWNERACT-026: if another view opened while this loads, drop it. Only
+    // this refresh has the body as its source; a menu click has its button.
+    function guard(e) {
+      var c = e.detail && e.detail.requestConfig;
+      if (!c || c.elt !== document.body || document.body.contains(root)) return;
+      e.detail.shouldSwap = false;
+      try { sessionStorage.removeItem("warte.myactions.y"); } catch (x) {}
+    }
+    function off() { document.body.removeEventListener("htmx:beforeSwap", guard); }
+    document.body.addEventListener("htmx:beforeSwap", guard);
+    htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content").then(off, off);
   }
   function check() {
     if (busy || document.hidden || !document.body.contains(root)) return;
@@ -1046,6 +1060,7 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
       .then(function (r) { return r.ok ? r.text() : ""; })
       .then(function (t) {
         busy = false;
+        if (!document.body.contains(root)) return;
         var m = t.match(/data-rev="([0-9a-f]+)"/);
         if (!m || m[1] === root.dataset.rev) return;
         if (idle()) { swap(); return; }

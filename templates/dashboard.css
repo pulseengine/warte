@@ -823,7 +823,7 @@ li.owner-action pre.command, #owner-actions pre.command { white-space: pre-wrap;
 .oa-tab.on { color: var(--accent); border-color: var(--accent-dim); background: var(--raise); }
 .oa-tab .n { color: inherit; opacity: .8; }
 .oa-tab .p1 { margin-left: .35rem; font: 700 .62rem var(--mono); padding: .05rem .35rem; border-radius: 4px; background: rgba(255, 77, 106, .15); color: var(--err); }
-#owner-actions.oa-tabbed .oa-panel:not(.on) { display: none; }
+#owner-actions[data-tabbed] .oa-panel:not(.on) { display: none; }
 /* REQ-OWNERACT-021: the result form; REQ-OWNERACT-022: a done card stays as a stub */
 li.owner-action .oa-form { margin: .4rem 0; padding: .5rem .6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 li.owner-action .oa-form textarea { width: 100%; box-sizing: border-box; font: .8rem var(--mono); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: .35rem .5rem; }

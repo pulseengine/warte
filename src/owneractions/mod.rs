@@ -964,7 +964,10 @@ const TABS_JS: &str = r##"(function () {
     try { localStorage.setItem("warte.myactions.tab", k); } catch (e) {}
   }
   count();
-  root.classList.add("oa-tabbed");
+  // a data attribute, not a class: after a swap htmx puts back the class an
+  // element with the same id arrived with, about 20 ms after this script ran
+  // (REQ-OWNERACT-026)
+  root.dataset.tabbed = "1";
   var saved = null;
   try { saved = localStorage.getItem("warte.myactions.tab"); } catch (e) {}
   var p1 = Array.prototype.filter.call(tabs, function (t) { return !t.querySelector(".p1").hidden; })[0];
@@ -1002,7 +1005,18 @@ const LIVE_JS: &str = r##"(function () {
   }
   function swap() {
     try { sessionStorage.setItem("warte.myactions.y", String(window.scrollY)); } catch (e) {}
-    if (window.htmx) htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content");
+    if (!window.htmx) return;
+    // REQ-OWNERACT-026: if another view opened while this loads, drop it. Only
+    // this refresh has the body as its source; a menu click has its button.
+    function guard(e) {
+      var c = e.detail && e.detail.requestConfig;
+      if (!c || c.elt !== document.body || document.body.contains(root)) return;
+      e.detail.shouldSwap = false;
+      try { sessionStorage.removeItem("warte.myactions.y"); } catch (x) {}
+    }
+    function off() { document.body.removeEventListener("htmx:beforeSwap", guard); }
+    document.body.addEventListener("htmx:beforeSwap", guard);
+    htmx.ajax("GET", "api/dashboard/owner-actions-partial", "#content").then(off, off);
   }
   function check() {
     if (busy || document.hidden || !document.body.contains(root)) return;
@@ -1011,6 +1025,7 @@ const LIVE_JS: &str = r##"(function () {
       .then(function (r) { return r.ok ? r.text() : ""; })
       .then(function (t) {
         busy = false;
+        if (!document.body.contains(root)) return;
         var m = t.match(/data-rev="([0-9a-f]+)"/);
         if (!m || m[1] === root.dataset.rev) return;
         if (idle()) { swap(); return; }
