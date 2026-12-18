@@ -242,7 +242,7 @@ artifacts:
     title: "The coordinator is told when the branches of failed runs cannot be read"
     status: implemented
     release: v1.6.85
-    description: "The verdicts that stay unknown SHALL NOT be silent. When 10% or more of the workflows with a failed run have waited an hour for a branch, the coordinator's inbox SHALL carry one item, ci-red-unplaced, with both counts and the waiting workflows by name (at most 10, newest first), until the share falls below; the attention strip SHALL say that warte may miss a red main. A single workflow below that share SHALL NOT raise it; the briefing SHALL name every such workflow (at most 10) in one line, and SHALL use the branches already looked up."
+    description: "The verdicts that stay unknown SHALL NOT be silent. When 10% or more of the workflows with a failed run have waited an hour for a branch, the coordinator's inbox SHALL carry one item, ci-red-unplaced, with both counts and the waiting workflows by name (at most 10, newest first), until the share falls below; the attention strip SHALL say that warte may miss a red main. A single workflow below that share SHALL NOT raise it; the briefing SHALL name every such workflow (at most 10) in one line, and SHALL use the branches already looked up. A public repository with a failed push or manual run whose default branch is unknown SHALL be named at once, in the inbox as ci-red-no-default and in the briefing."
     fields:
       category: functional
       priority: must
@@ -259,7 +259,7 @@ artifacts:
     title: "A wide gap is one item after an hour; a new or narrow one is none"
     status: implemented
     release: v1.6.85
-    description: "src/routing/place.rs a_wide_gap_is_reported_once_and_a_narrow_or_new_one_is_not: 1 of 20 never, 2 of 20 after an hour and once, closed when placed. tests/red_main_path.rs when_the_branches_cannot_be_read_the_coordinator_is_told_instead_of_silence: with GitHub refusing every run nothing is called red, and after an hour the coordinator's inbox has ci-red-unplaced while the agents' have nothing."
+    description: "src/routing/place.rs a_wide_gap_is_reported_once_and_a_narrow_or_new_one_is_not: 1 of 20 never, 2 of 20 after an hour and once, closed when placed. tests/red_main_path.rs when_the_branches_cannot_be_read_the_coordinator_is_told_instead_of_silence: with GitHub refusing every run nothing is called red, and after an hour the coordinator's inbox has ci-red-unplaced while the agents' have nothing. src/routing/place.rs a_repository_without_a_known_default_branch_is_named_not_dropped: the rule alone is silent, the inbox and the briefing line name the repository, and the item closes when the default branch is known."
     links:
       - type: verifies
         target: REQ-ROUTE-009

@@ -92,7 +92,9 @@ only when warte knows its branch. When the ledger's record has none, warte
 reads the run from GitHub, newest first, until one run decides the workflow's
 verdict, and keeps the answer in `routing.json`. When at least 10% of the
 workflows with a failed run stay undecided for an hour, the coordinator's
-inbox gets `ci-red-unplaced`.
+inbox gets `ci-red-unplaced`. A public repository with a failed push or manual
+run whose default branch warte does not know is named at once, as
+`ci-red-no-default`. The briefing names both.
 
 Once a day warte takes a real passing push exactly as the collector delivered
 it, marks it failed under the name `warte-self-test`, and sends it through the

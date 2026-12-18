@@ -991,6 +991,9 @@ pub async fn build(
         // REQ-ROUTE-009: also below the share that tells the coordinator
         let (asks, of) = crate::routing::place::undecided(&recs, &public, &f.default_branches);
         f.gaps.extend(crate::routing::place::gap_line(&asks, of));
+        let repos = crate::routing::place::no_default(&recs, &public, &f.default_branches);
+        f.gaps
+            .extend(crate::routing::place::no_default_line(&repos));
     }
     f.tokens = costs
         .and_then(|c| c.latest())

@@ -139,6 +139,38 @@ pub fn undecided(
     (out, with_failed)
 }
 
+/// Public repositories with a failed push or manual run whose default branch
+/// is unknown: a red main there cannot be told from any other branch.
+pub fn no_default(
+    recs: &[JobRecord],
+    public: &BTreeSet<String>,
+    defaults: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    recs.iter()
+        .filter(|r| public.contains(&r.repo) && !defaults.contains_key(&r.repo))
+        .filter(|r| r.ev == "push" || r.ev == "workflow_dispatch")
+        .filter(|r| matches!(r.r.as_str(), "failure" | "timed_out"))
+        .map(|r| r.repo.clone())
+        .collect()
+}
+
+/// The first [`NAMED`] of these repositories, for a sentence.
+fn named<'a>(repos: impl Iterator<Item = &'a String>) -> String {
+    let all: Vec<&str> = repos.map(String::as_str).collect();
+    let more = if all.len() > NAMED { ", ..." } else { "" };
+    format!("{}{more}", all[..all.len().min(NAMED)].join(", "))
+}
+
+/// The briefing's line for repositories whose default branch is unknown.
+pub fn no_default_line(repos: &BTreeSet<String>) -> Option<String> {
+    (!repos.is_empty()).then(|| {
+        format!(
+            "default branch unknown, a red main there is not shown: {}",
+            named(repos.iter())
+        )
+    })
+}
+
 /// The order a pass reads in: newest first, but a run GitHub gave no answer
 /// for waits behind those not asked yet, the longest-waiting of them first,
 /// so it never blocks a newer or an older one.
@@ -187,9 +219,20 @@ pub struct Gap {
     /// Runs without an answer so far -> when last asked.
     #[serde(default)]
     pub unanswered: BTreeMap<u64, i64>,
+    /// Repository with a failed run but no known default branch -> since when.
+    #[serde(default)]
+    pub no_default: BTreeMap<String, i64>,
 }
 
 impl Gap {
+    /// Take this pass's repositories without a known default branch.
+    pub fn defaults(&mut self, repos: BTreeSet<String>, now: i64) {
+        self.no_default.retain(|r, _| repos.contains(r));
+        for r in repos {
+            self.no_default.entry(r).or_insert(now);
+        }
+    }
+
     /// Take this pass's undecided workflows. True when the gap opened now.
     pub fn update(&mut self, asks: &[Ask], of: usize, now: i64) -> bool {
         let keys: BTreeSet<String> = asks
@@ -413,6 +456,17 @@ pub fn coordinator_inbox(
             since,
         ));
     }
+    if let Some(since) = s.gap.no_default.values().min() {
+        out.push(own(
+            "ci-red-no-default",
+            format!(
+                "default branch unknown; a red main may be missing: {}",
+                named(s.gap.no_default.keys())
+            ),
+            "data gap",
+            *since,
+        ));
+    }
     if let Some(why) = s.check.broken(now) {
         let since = s.check.ok_at.unwrap_or(s.check.watched_since);
         out.push(own(
@@ -433,6 +487,38 @@ pub fn also(e: &Entry, org: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // rivet: verifies REQ-ROUTE-009
+    #[test]
+    fn a_repository_without_a_known_default_branch_is_named_not_dropped() {
+        let (p, known) = world();
+        let none = BTreeMap::new();
+        let fail = [rec("CI", 1, "push", "failure", Some("main"))];
+        // the rule alone stays silent: it cannot tell main from a branch
+        assert!(crate::briefing::red_runs(&fail, &p, &none).0.is_empty());
+        let repos = no_default(&fail, &p, &none);
+        assert_eq!(repos, ["jig".to_string()].into());
+        assert!(no_default_line(&repos).unwrap().ends_with(": jig"));
+        let mut s = State::default();
+        s.gap.defaults(repos.clone(), 50);
+        s.gap.defaults(repos, 90);
+        let inbox = |s: &State| {
+            coordinator_inbox(s, &BTreeMap::new(), &BTreeSet::new(), "acme", &[], 100)
+                .into_iter()
+                .find(|v| v["id"] == "ci-red-no-default")
+        };
+        let item = inbox(&s).expect("named at once");
+        assert_eq!(item["since"], 50);
+        assert!(item["workflow"].as_str().unwrap().ends_with(": jig"));
+        // a passed run, a known default or a repository not public: nothing
+        let pass = [rec("CI", 1, "push", "success", Some("main"))];
+        assert!(no_default(&pass, &p, &none).is_empty());
+        assert!(no_default(&fail, &p, &known).is_empty());
+        assert!(no_default(&fail, &BTreeSet::new(), &none).is_empty());
+        assert_eq!(no_default_line(&BTreeSet::new()), None);
+        s.gap.defaults(BTreeSet::new(), 100);
+        assert!(inbox(&s).is_none());
+    }
 
     fn rec(wf: &str, run: u64, ev: &str, result: &str, br: Option<&str>) -> JobRecord {
         JobRecord {

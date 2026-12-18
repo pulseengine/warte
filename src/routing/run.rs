@@ -453,6 +453,8 @@ async fn pass(
     if st.gap.update(&asks, of, now) {
         tracing::warn!(open = ?st.gap.open, names = ?st.gap.names, "routing: failed runs whose branch cannot be read");
     }
+    st.gap
+        .defaults(place::no_default(&w.recs, &w.public, &w.defaults), now);
     // kept even when the pass ends early below
     if let Ok(mut s) = shared.lock() {
         s.gap = st.gap.clone();
