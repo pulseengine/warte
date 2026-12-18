@@ -399,6 +399,21 @@ pub enum AgentsCommands {
         #[arg(long)]
         with_data: bool,
     },
+    /// Fold a duplicate agent row into another row of the same name (run on
+    /// the ground station host; never over HTTP). Its data rows move to the
+    /// other row and the duplicate agent row is removed; no data row is
+    /// deleted. Refused while it holds access policies. Logged with the
+    /// reason next to the database in agents-removed.jsonl. REQ-API-008.
+    Merge {
+        /// The duplicate agent id, removed after its data moves
+        from: String,
+        /// The agent id that keeps the name and receives the data
+        #[arg(long)]
+        into: String,
+        /// Why, 1 to 200 characters, kept in the log
+        #[arg(long)]
+        reason: String,
+    },
     /// Which repositories each agent's GitHub tokens reach (run on the
     /// ground station host; agents can never set this). REQ-GHTOKEN-002.
     Repos {
