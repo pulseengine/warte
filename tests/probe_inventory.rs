@@ -189,6 +189,61 @@ fn drift_findings_name_unpinned_tools_failed_jobs_and_old_plugins() {
     assert!(!all.contains("/Users/secret"), "{all}");
 }
 
+// rivet: verifies REQ-PROBE-022
+#[test]
+fn a_kept_alive_job_running_again_raises_no_drift_finding() {
+    use warte::probe::{findings, Seen};
+    let now = 1_800_000_000;
+    let job = |name: &str, schedule: &str, via: &str, running: bool| Job {
+        name: name.into(),
+        via: via.into(),
+        schedule: schedule.into(),
+        last_exit: Some(255),
+        failed: true,
+        running,
+    };
+    let mut i = inv();
+    i.plugins.clear();
+    i.shadowing = None;
+    i.scheduled = vec![
+        // launchd restarted it after the exit; it runs now
+        job("eu.example.tunnel", "kept alive", "launchd", true),
+        // kept alive but not running: restarts keep failing
+        job("eu.example.down", "kept alive", "launchd", false),
+        // runs now, but launchd does not restart it: the last exit stands
+        job("eu.example.hourly", "every 3600 s", "launchd", true),
+        // a conditional KeepAlive dict restarts it after a failed exit, so it
+        // reads the same as KeepAlive true
+        job(
+            "eu.example.retry",
+            &launchd_schedule(&serde_json::json!({"KeepAlive": {"SuccessfulExit": false}})),
+            "launchd",
+            true,
+        ),
+    ];
+    let seen = vec![Seen {
+        report: report("mac", i),
+        received_at: now,
+        via: "probe".into(),
+        cert_until: None,
+    }];
+    let all: Vec<String> = findings(&seen, now)
+        .into_iter()
+        .map(|f| format!("{}: {}", f.host, f.text))
+        .collect();
+    let all = all.join("\n");
+    assert!(!all.contains("eu.example.tunnel"), "{all}");
+    assert!(!all.contains("eu.example.retry"), "{all}");
+    assert!(
+        all.contains("mac: scheduled job eu.example.down last run exited 255"),
+        "{all}"
+    );
+    assert!(
+        all.contains("mac: scheduled job eu.example.hourly last run exited 255"),
+        "{all}"
+    );
+}
+
 // rivet: verifies REQ-PROBE-020
 #[test]
 fn varve_drift_expects_shims_first_in_pinned_sessions_and_none_in_unpinned_ones() {

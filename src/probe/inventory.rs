@@ -94,6 +94,22 @@ pub struct Job {
     pub running: bool,
 }
 
+impl Job {
+    /// launchd restarts a kept-alive job whenever it exits, so while it runs
+    /// its last exit is the previous run's, not a fault (REQ-PROBE-022).
+    /// Read from what probes have reported since v1.6.0, so it holds for
+    /// older probes too.
+    pub fn restarted_and_running(&self) -> bool {
+        self.via == "launchd" && self.running && self.schedule.contains("kept alive")
+    }
+
+    /// The job needs a look: its last run failed and it is not a kept-alive
+    /// job running again.
+    pub fn at_fault(&self) -> bool {
+        self.failed && !self.restarted_and_running()
+    }
+}
+
 /// `~` for the home directory, so paths do not carry the user name around.
 pub fn tilde(p: &Path) -> String {
     let s = p.display().to_string();

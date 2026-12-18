@@ -611,7 +611,7 @@ fn ci_line(hub: &crate::hub::Hub) -> Option<(String, String)> {
 
 /// Plugins, scheduled jobs and varve shadowing, folded (REQ-PROBE-010).
 fn inventory(i: &crate::probe::inventory::Inventory) -> String {
-    let failed = i.scheduled.iter().filter(|j| j.failed).count();
+    let failed = i.scheduled.iter().filter(|j| j.at_fault()).count();
     let varve = match &i.shadowing {
         None => "varve: no agent session seen".to_string(),
         Some(s) if s.pinned == Some(false) && s.shims_on_path => {
@@ -652,11 +652,17 @@ fn inventory(i: &crate::probe::inventory::Inventory) -> String {
         .scheduled
         .iter()
         .map(|j| {
-            let state = if j.failed {
+            let state = if j.at_fault() {
                 match j.last_exit {
                     Some(x) if x < 0 => format!(" · killed ({x})"),
                     Some(x) => format!(" · exited {x}"),
                     None => " · failed".into(),
+                }
+            } else if j.failed {
+                match j.last_exit {
+                    Some(x) if x < 0 => format!(" · running · last restart after signal {}", -x),
+                    Some(x) => format!(" · running · last restart after exit {x}"),
+                    None => " · running".into(),
                 }
             } else if j.running {
                 " · running".into()
@@ -665,7 +671,7 @@ fn inventory(i: &crate::probe::inventory::Inventory) -> String {
             };
             format!(
                 r#"<li class="{}">{} <span class="dim">{}{}</span></li>"#,
-                if j.failed { "bad" } else { "" },
+                if j.at_fault() { "bad" } else { "" },
                 esc(&j.name),
                 esc(if j.schedule.is_empty() {
                     &j.via
@@ -991,6 +997,46 @@ mod bench_tests {
         assert_eq!(
             f,
             vec![("amber", "bench device esp-jtag missing".to_string())]
+        );
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use crate::probe::inventory::{Inventory, Job};
+
+    fn job(name: &str, schedule: &str, running: bool, exit: i64) -> Job {
+        Job {
+            name: name.into(),
+            via: "launchd".into(),
+            schedule: schedule.into(),
+            last_exit: Some(exit),
+            failed: exit != 0,
+            running,
+        }
+    }
+
+    // rivet: verifies REQ-PROBE-022
+    #[test]
+    fn a_running_kept_alive_job_is_not_shown_as_failed() {
+        let i = Inventory {
+            shadowing: None,
+            plugins: vec![],
+            scheduled: vec![
+                job("eu.example.tunnel", "kept alive", true, 255),
+                job("eu.example.down", "kept alive", false, 255),
+            ],
+            errors: vec![],
+        };
+        let html = super::inventory(&i);
+        assert!(html.contains("2 scheduled (1 failed)"), "{html}");
+        assert!(
+            html.contains(r#"<li class="">eu.example.tunnel <span class="dim">kept alive · running · last restart after exit 255</span></li>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<li class="bad">eu.example.down <span class="dim">kept alive · exited 255</span></li>"#),
+            "{html}"
         );
     }
 }
