@@ -219,7 +219,7 @@ impl Scratch {
     }
 
     fn analysis(self, base_sha: &str, head: String) -> Result<Analysis, String> {
-        let names = self.git(&["diff", "--name-only", "-z", base_sha, &head])?;
+        let names = self.git(&["diff", "--no-renames", "--name-only", "-z", base_sha, &head])?;
         let mut files = Vec::new();
         for path in names.split('\0').filter(|s| !s.is_empty()) {
             files.push((
@@ -230,6 +230,7 @@ impl Scratch {
         }
         let num = self.git(&[
             "diff",
+            "--no-renames",
             "--numstat",
             base_sha,
             &head,
@@ -247,6 +248,7 @@ impl Scratch {
             .sum();
         let mut diff = self.git(&[
             "diff",
+            "--no-renames",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",

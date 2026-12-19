@@ -655,6 +655,56 @@ mod bundles {
             .iter()
             .any(|f| f.what.contains("grants all write")));
 
+        // A moved file is listed under its old and its new path.
+        git(&src, &["checkout", "-q", "-B", "wf", &base]);
+        std::fs::create_dir_all(src.join("docs")).unwrap();
+        git(&src, &["mv", ".github/workflows/ci.yml", "docs/ci.yml"]);
+        std::fs::write(src.join(".github/workflows/pr\u{fc}fung.yml"), CI).unwrap();
+        git(&src, &["add", "-A"]);
+        let sk = format!("user.signingkey={key}");
+        git(
+            &src,
+            &[
+                "-c",
+                "gpg.format=ssh",
+                "-c",
+                &sk,
+                "commit",
+                "-q",
+                "-S",
+                "-m",
+                "move",
+            ],
+        );
+        let b = t.path().join("move.bundle");
+        let range = format!("{base}..wf");
+        git(
+            &src,
+            &["bundle", "create", "-q", b.to_str().unwrap(), &range],
+        );
+        let a = scratch("m")
+            .analyse(
+                Base::LocalForTests(&src),
+                &base,
+                &std::fs::read(&b).unwrap(),
+                &signers,
+            )
+            .unwrap();
+        let listed: Vec<(&str, bool, bool)> = a
+            .files
+            .iter()
+            .map(|(p, old, new)| (p.as_str(), old.is_some(), new.is_some()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (".github/workflows/ci.yml", true, false),
+                (".github/workflows/pr\u{fc}fung.yml", false, true),
+                ("docs/ci.yml", false, true)
+            ]
+        );
+        assert_eq!(a.workflow_lines, 2 * CI.lines().count());
+
         // Unsigned, or signed by a key not in the list.
         let unsigned = commit("unsigned", None, &widened);
         let e = scratch("u")
@@ -1501,4 +1551,18 @@ fn the_push_helper_reads_the_pulseengine_warte_names() {
     assert!(err.contains("could not be reached"), "{err}");
     assert!(!err.contains("--token-file"), "{err}");
     assert_eq!(out.status.code(), Some(2), "{err}");
+}
+
+// rivet: verifies REQ-WFPUSH-001
+#[test]
+fn a_workflow_whose_name_cannot_be_read_is_flagged_red() {
+    use warte::wfchange::delta::{delta, Change, Level};
+    let flags = delta(&[Change {
+        path: ".github/workflows/\u{fffd}.yml",
+        old: None,
+        new: None,
+    }]);
+    assert!(flags
+        .iter()
+        .any(|f| f.level == Level::Red && f.what.contains("cannot be read")));
 }
