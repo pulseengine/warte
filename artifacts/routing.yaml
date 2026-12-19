@@ -204,3 +204,130 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T23:00:00Z
+
+  - id: REQ-ROUTE-008
+    type: requirement
+    title: "A failed push whose record has no branch is placed by asking GitHub, never skipped"
+    status: implemented
+    release: v1.6.85
+    description: "A push or manual run whose record has no branch was skipped (REQ-BRIEF-007), so a red main could stay unseen. For every workflow with a failed run, warte SHALL read the branch of the newest push or manual run that lacks one, and go on to the next older only until a run on the default branch, or a later green scheduled one, decides the verdict. A later green run SHALL be placed the same way, so a red ends. Answers SHALL be kept and asked once; a run GitHub no longer has counts as on no branch. At most 80 reads a pass, the newest run first across all repositories, and a pass SHALL stop reading after 3 without an answer; those wait behind the runs not asked yet. GET only (REQ-ROUTE-004). warte ci-agent SHALL send the branch. Memory: one branch name per run looked up, dropped when the run leaves the 14-day window."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-ROUTE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z
+
+  - id: TEST-ROUTE-008
+    type: verification
+    title: "A red main without a branch is found, one read per needed run; a feature branch neither reddens nor clears it"
+    status: implemented
+    release: v1.6.85
+    description: "src/routing/place.rs: failed pushes without a branch are invisible to the rule before and red after one read; a later green push is read and clears it; a feature branch's runs do neither; cancelled runs, pull requests and workflows without a failure are not asked; a deleted run is asked once. src/ciagent/ledger.rs: the agent's record carries the branch and serializes it. tests/red_main_path.rs: through the real pass with a local GitHub, two red mains are found, the feature branch's failure is not, and each needed run is read once."
+    links:
+      - type: verifies
+        target: REQ-ROUTE-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z
+
+
+  - id: REQ-ROUTE-009
+    type: requirement
+    title: "The coordinator is told when the branches of failed runs cannot be read"
+    status: implemented
+    release: v1.6.85
+    description: "The verdicts that stay unknown SHALL NOT be silent. When 10% or more of the workflows with a failed run have waited an hour for a branch, the coordinator's inbox SHALL carry one item, ci-red-unplaced, with both counts and the waiting workflows by name (at most 10, newest first), until the share falls below; the attention strip SHALL say that warte may miss a red main. A single workflow below that share SHALL NOT raise it; the briefing SHALL name every such workflow (at most 10) in one line, and SHALL use the branches already looked up. A public repository with a failed push or manual run whose default branch is unknown SHALL be named at once, in the inbox as ci-red-no-default and in the briefing."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-ROUTE-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z
+
+  - id: TEST-ROUTE-009
+    type: verification
+    title: "A wide gap is one item after an hour; a new or narrow one is none"
+    status: implemented
+    release: v1.6.85
+    description: "src/routing/place.rs a_wide_gap_is_reported_once_and_a_narrow_or_new_one_is_not: 1 of 20 never, 2 of 20 after an hour and once, closed when placed. tests/red_main_path.rs when_the_branches_cannot_be_read_the_coordinator_is_told_instead_of_silence: with GitHub refusing every run nothing is called red, and after an hour the coordinator's inbox has ci-red-unplaced while the agents' have nothing. src/routing/place.rs a_repository_without_a_known_default_branch_is_named_not_dropped: the rule alone is silent, the inbox and the briefing line name the repository, and the item closes when the default branch is known."
+    links:
+      - type: verifies
+        target: REQ-ROUTE-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z
+
+
+  - id: REQ-ROUTE-010
+    type: requirement
+    title: "A red main reaches the coordinator an hour after its agent, one notice per cause, and in the inbox"
+    status: implemented
+    release: v1.6.85
+    description: "Agreed with the coordinator 2026-12-18. A red main without an answer SHALL escalate escalate_main_after_h (1 to 168, default 1) after the notice to its agent; a scheduled run keeps escalate_after_h. Red mains of several repositories that went red within 15 minutes of each other with the same first error line, numbers aside, SHALL be one notice naming the others. The coordinator's warte agent inbox SHALL list the open escalations, one item per cause; before, escalations were stored but no inbox showed them."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-ROUTE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z
+
+  - id: TEST-ROUTE-010
+    type: verification
+    title: "An hour for main and a day for a schedule; two repositories with one cause are one item"
+    status: implemented
+    release: v1.6.85
+    description: "src/routing/mod.rs a_red_main_escalates_an_hour_after_its_agent_was_told_a_schedule_after_a_day: a red seen three hours late still gives its agent the hour. src/routing/place.rs one_cause_within_minutes_is_one_item_and_another_cause_is_its_own: numbers in the error do not matter; 15 minutes and 1 second apart, another error, or no error line stay separate; an answered run and the coordinator's own repository are not listed. tests/red_main_path.rs: the agents have their items first and the coordinator none; an hour later the coordinator has one item naming the second repository, from one stored notice."
+    links:
+      - type: verifies
+        target: REQ-ROUTE-010
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z
+
+
+  - id: REQ-ROUTE-011
+    type: requirement
+    title: "Once a day a planted red main must arrive, or its absence is reported"
+    status: implemented
+    release: v1.6.85
+    description: "Asked by the coordinator 2026-12-18, so a missing input is found within a day. Daily, and hourly after a failure, warte SHALL take a real push record set exactly as the collector delivered it, with any looked-up branch taken off again, mark it failed under the repository name warte-self-test, and pass it through the lookup, the rule, the step, the stored notice and the inbox. The notice SHALL be stored on the coordinator's agent with test true, and SHALL appear in no view and no real state. When it does not arrive, or no test has passed for 26 hours because the pass itself does not run, the coordinator's inbox SHALL carry ci-red-self-test with the reason and the attention strip SHALL say so."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-ROUTE-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z
+
+  - id: TEST-ROUTE-011
+    type: verification
+    title: "The planted run arrives and shows nowhere; a broken lookup or a check that never ran is reported"
+    status: implemented
+    release: v1.6.85
+    description: "src/routing/place.rs the_planted_run_keeps_the_collectors_gaps_and_a_missing_check_is_reported: the planted copy has no branch even when the original's was looked up; a check that never ran is broken after 26 hours and a failed one at once. tests/red_main_path.rs: the test notice is stored once with test true and the strip does not name it; with GitHub refusing every run the coordinator's inbox has ci-red-self-test and the strip says warte may miss a red main."
+    links:
+      - type: verifies
+        target: REQ-ROUTE-011
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:10:00Z

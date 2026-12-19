@@ -33,6 +33,8 @@ pub struct AppState {
     pub realtime: Arc<crate::realtime::EventBroadcaster>,
     /// Agent sessions waiting for a decision answer (REQ-DECIDE-011).
     pub answer_waiters: Arc<crate::decisions::wait::Waiters>,
+    /// Done presses still within their 10 s (REQ-OWNERACT-027).
+    pub held_done: Arc<crate::owneractions::held::Book>,
     pub status: Arc<crate::status::StatusClient>,
     /// The ground station, when `[hub]` is configured.
     pub hub: Option<crate::hub::Hub>,
@@ -287,6 +289,11 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         ))
     });
 
+    let routing = config
+        .routing
+        .as_ref()
+        .map(|_| crate::routing::Shared::default());
+
     // the briefing keeps its files in its own data_dir, or the ground
     // station's, or the GitHub source's
     let briefing = match &config.briefing {
@@ -299,7 +306,13 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
                 .or_else(|| config.github.as_ref().map(|g| g.data_dir.clone()))
                 .ok_or_else(|| anyhow::anyhow!("[briefing] needs data_dir, [hub] or [github]"))?;
             let store = Arc::new(crate::briefing::Store::open(&dir).map_err(anyhow::Error::msg)?);
-            crate::briefing::spawn(store.clone(), b.clone(), hub.clone(), costs.clone());
+            crate::briefing::spawn(
+                store.clone(),
+                b.clone(),
+                hub.clone(),
+                costs.clone(),
+                routing.clone(),
+            );
             Some(store)
         }
         None => None,
@@ -510,10 +523,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             crate::reviews::spawn(r, config.github_app.clone(), shared.clone());
             shared
         }),
-        routing: config
-            .routing
-            .as_ref()
-            .map(|_| crate::routing::Shared::default()),
+        routing,
         outside: match (&config.outside, &config.reviews) {
             (Some(o), Some(r)) => {
                 let shared: crate::outside::Shared = Default::default();
@@ -549,6 +559,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         tokens: Arc::new(crate::auth::TokenManager::from_seed(&token_seed, 24)),
         realtime: Arc::new(crate::realtime::EventBroadcaster::new()),
         answer_waiters: Default::default(),
+        held_done: Default::default(),
         status: Arc::new(
             match config.github.as_ref().map(|g| g.status_url.as_str()) {
                 Some(url) => crate::status::StatusClient::new(url),

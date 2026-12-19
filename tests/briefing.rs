@@ -46,7 +46,7 @@ async fn github_mock(State(m): State<Mock>, req: Request) -> Response {
     let repo_url = |r: &str| format!("https://api.github.invalid/repos/acme/{r}");
     let body = match path.as_str() {
         "/orgs/acme/repos" => json!([
-            {"name": "alpha", "private": false, "archived": false, "pushed_at": iso(t)},
+            {"name": "alpha", "private": false, "archived": false, "pushed_at": iso(t), "default_branch": "main"},
             {"name": "beta", "private": false, "archived": false, "pushed_at": iso(t - 40 * 86400)},
             {"name": "secret", "private": true, "archived": false, "pushed_at": iso(t)},
             {"name": "attic", "private": false, "archived": true, "pushed_at": iso(t)}
@@ -135,9 +135,50 @@ async fn facts(base: &str) -> Facts {
         vec![],
     );
     let c = github::Client::new(base);
-    briefing::build(&c, &cfg(base), Some(&hub), None, &from, &until, now())
+    briefing::build(&c, &cfg(base), Some(&hub), None, None, &from, &until, now())
         .await
         .unwrap()
+}
+
+// rivet: verifies REQ-ROUTE-009
+#[tokio::test]
+async fn a_looked_up_branch_shows_the_red_main_and_one_not_known_is_named() {
+    let (_m, base) = mock().await;
+    let (from, until) = briefing::last_period(now());
+    let dir = tempfile::tempdir().unwrap();
+    let hub = warte::hub::Hub::open(dir.path().to_str().unwrap(), "acme").unwrap();
+    let mut r = rec(1, 100, "alpha", &from, "failure");
+    r.br = None;
+    hub.ingest_ledger(vec![r], vec![]);
+    let c = github::Client::new(&base);
+    let routing = warte::routing::Shared::default();
+    let build = || {
+        let (c, cfg, hub, routing) = (&c, cfg(&base), &hub, &routing);
+        let (from, until) = (from.clone(), until.clone());
+        async move {
+            briefing::build(
+                c,
+                &cfg,
+                Some(hub),
+                None,
+                Some(routing),
+                &from,
+                &until,
+                now(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let f = build().await;
+    assert!(f.red.is_empty());
+    let line = "unknown in 1 of 1 workflow(s), a red main among them is not shown: alpha: CI";
+    assert!(f.gaps.iter().any(|g| g.contains(line)), "{:?}", f.gaps);
+    let main = f.default_branches["alpha"].clone();
+    routing.lock().unwrap().branches.insert(100, main);
+    let f = build().await;
+    assert_eq!(f.red.len(), 1, "{:?}", f.red);
+    assert!(!f.gaps.iter().any(|g| g.contains("unknown in")));
 }
 
 // rivet: verifies REQ-BRIEF-001

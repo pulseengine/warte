@@ -737,8 +737,9 @@ details.internals > summary:focus-visible { outline: 2px solid var(--accent); ou
 .decision .decision-status.err { color: var(--err); }
 .decision .d-answered { margin: 0; color: var(--ok); font-weight: 600; font-size: .86rem; }
 .decision .d-reconfirm { margin: .3rem 0; padding: .35rem .55rem; border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 10%, transparent); font-size: .86rem; }
-.decision details.d-more { font-size: .84rem; }
-.decision details.d-more > summary { cursor: pointer; color: var(--dim); font: .68rem var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+/* clear of the answer buttons: a tap on Details must not answer */
+.decision details.d-more { font-size: .84rem; margin-top: .9rem; border-top: 1px solid var(--border); }
+.decision details.d-more > summary { cursor: pointer; color: var(--text); font: 600 .9rem var(--sans); padding: .7rem 0 .4rem; }
 .decision details.d-more[open] > summary { margin-bottom: .4rem; }
 .decision details.d-more p { margin: .3rem 0; }
 .decision .context { white-space: pre-wrap; }
@@ -774,7 +775,9 @@ li.owner-action {
 li.owner-action p { margin: .25rem 0; line-height: 1.4; }
 li.owner-action.p1 { border-left-color: var(--err); }
 li.owner-action.p2 { border-left-color: var(--amber); }
-li.owner-action.done { border-left-color: var(--ok); opacity: .75; }
+li.owner-action.held, li.owner-action.done { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, var(--surface)); }
+li.owner-action.held.failed, li.owner-action.done.failed { border-color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--surface)); }
+li.owner-action.held .status { font-size: .95rem; font-weight: 700; }
 li.owner-action .prio { font: 700 .66rem var(--mono); letter-spacing: .08em; color: var(--dim); text-transform: uppercase; }
 li.owner-action .age { font: .68rem var(--mono); color: var(--text); background: var(--raise); border: 1px solid var(--border); border-radius: 4px; padding: .05rem .4rem; white-space: nowrap; }
 li.owner-action pre.command { margin: .4rem 0; padding: .45rem .6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; }

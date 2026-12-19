@@ -6,6 +6,7 @@
 //! posting agent. The rules here are pure functions over the stored rows.
 
 pub mod client;
+pub mod held;
 pub mod notice;
 pub mod pickup;
 pub mod priority;
@@ -788,7 +789,7 @@ pub fn ranked_view(
       var t = li.querySelector("pre.command code").textContent;
       if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () {{ s.textContent = "Copied."; }}, function () {{ s.textContent = "Copy failed; select the text."; }});
     }});
-    var done = li.querySelector("button[data-done]");
+    var done = li.querySelector("button[data-done]"), kept = "";
     if (done) done.addEventListener("click", function () {{
       if (li.querySelector(".oa-form")) return;
       var btns = li.querySelectorAll("button");
@@ -801,6 +802,7 @@ pub fn ranked_view(
       var note = document.createElement("textarea");
       note.maxLength = 4000; note.rows = 4; note.className = "oa-note-in";
       note.placeholder = "Optional: what happened, or the output";
+      note.value = kept; // after a restart of warte the note is not typed twice
       var row = document.createElement("p");
       function btn(label, cls) {{ var b = document.createElement("button"); b.type = "button"; b.className = "btn-small " + cls; b.textContent = label; row.appendChild(b); row.appendChild(document.createTextNode(" ")); return b; }}
       var ok = btn("Done", "oa-ok"), bad = btn("Didn't work", "oa-failed"), cancel = btn("Cancel", "oa-cancel");
@@ -812,48 +814,68 @@ pub fn ranked_view(
       bad.addEventListener("click", function () {{ start("failed"); }});
       function start(outcome) {{
       var text = note.value;
+      kept = text;
       form.remove();
-      var what = outcome === "failed" ? "Didn't work" : "Done";
-      // REQ-OWNERACT-016: nothing is sent for 10 s; Undo cancels
-      var left = 10, undo = document.createElement("button");
-      undo.type = "button"; undo.textContent = "Undo"; undo.className = "btn-small oa-undo";
-      s.className = "status"; s.textContent = what + " in " + left + " s ";
-      s.appendChild(undo);
-      var tick = setInterval(function () {{
-        left -= 1;
-        if (left > 0) {{ s.firstChild.textContent = what + " in " + left + " s "; return; }}
-        clearInterval(tick); send();
-      }}, 1000);
-      undo.addEventListener("click", function () {{
-        clearInterval(tick); s.textContent = "Not done."; btns.forEach(function (x) {{ x.disabled = false; }});
-      }});
-      function send() {{
-      // REQ-OWNERACT-022: pinned before the Undo button goes, so the card
-      // never shrinks from here on
-      var h = li.getBoundingClientRect().height;
-      li.style.boxSizing = "border-box";
-      li.style.minHeight = h + "px";
-      s.textContent = "sending…";
-      var body = {{id: li.dataset.id, outcome: outcome}};
+      // REQ-OWNERACT-027: sent at once; warte keeps it for 10 s
+      s.className = "status"; s.textContent = "sending…";
+      var body = {{id: li.dataset.id, outcome: outcome, hold: true}};
       if (text.trim()) body.note = text;
-      fetch("api/owner-actions/done", {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify(body)}})
-        .then(function (r) {{ return r.text().then(function (t) {{
-          if (!r.ok) {{ s.className = "status err"; s.textContent = t; btns.forEach(function (x) {{ x.disabled = false; }}); return; }}
-          // REQ-OWNERACT-022: the card keeps its place and height as a stub,
-          // never removed by a timer, so nothing below it moves
-          li.classList.add("done", "oa-stub");
-          if (outcome === "failed") li.classList.add("failed");
-          li.style.height = h + "px";
-          while (li.firstChild) li.removeChild(li.firstChild);
-          var p = document.createElement("p");
-          p.className = "oa-stub-text"; p.setAttribute("role", "status");
-          p.textContent = (outcome === "failed" ? "✗ Didn't work" : "✓ Done") + (text.trim() ? " · note sent to the agent" : "") + " · it leaves the list on the next reload";
-          li.appendChild(p);
-        }}); }})
-        .catch(function () {{ s.className = "status err"; s.textContent = "Could not reach warte."; btns.forEach(function (x) {{ x.disabled = false; }}); }});
-      }}
+      post("done", body, function (t) {{
+        var n = 10;
+        try {{ n = Number(JSON.parse(t).hold_s) || 10; }} catch (e) {{}}
+        countdown(outcome, n, !!text.trim());
+      }});
       }}
     }});
+    function enable(on) {{ li.querySelectorAll("button").forEach(function (x) {{ x.disabled = !on; }}); }}
+    function fail(t) {{ li.classList.remove("held", "failed"); s.className = "status err"; s.textContent = t; enable(true); }}
+    function post(path, body, ok, lost) {{
+      fetch("api/owner-actions/" + path, {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify(body)}})
+        .then(function (r) {{ return r.text().then(function (t) {{ if (r.ok) ok(t); else fail(t); }}); }})
+        .catch(function () {{ if (lost) lost(); else fail("Could not reach warte."); }});
+    }}
+    function countdown(outcome, left, noted) {{
+      var what = outcome === "failed" ? "Didn't work" : "Done";
+      li.classList.add("held");
+      li.classList.toggle("failed", outcome === "failed");
+      enable(false);
+      var end = Date.now() + left * 1000, undo = document.createElement("button");
+      undo.type = "button"; undo.textContent = "Undo"; undo.className = "btn-small oa-undo";
+      s.className = "status"; s.textContent = "";
+      var word = document.createTextNode("");
+      s.appendChild(word); s.appendChild(undo);
+      function show() {{ word.data = (outcome === "failed" ? "✗ " : "✓ ") + what + " · the agent is told in " + Math.max(0, Math.ceil((end - Date.now()) / 1000)) + " s "; }}
+      show();
+      var tick = setInterval(function () {{
+        if (Date.now() < end) {{ show(); return; }}
+        clearInterval(tick); undo.disabled = true;
+        // REQ-OWNERACT-022: pinned before the Undo button goes, so the card
+        // never shrinks from here on
+        var h = li.getBoundingClientRect().height;
+        li.style.boxSizing = "border-box"; li.style.minHeight = h + "px";
+        post("done", {{id: li.dataset.id, held: true}}, function () {{ stub(outcome, noted, h); }}, function () {{
+          // warte holds it and passes it on without this page
+          s.textContent = "Can't reach warte right now. It has your answer and passes it on by itself.";
+        }});
+      }}, 1000);
+      undo.addEventListener("click", function () {{
+        clearInterval(tick); undo.disabled = true;
+        post("undo", {{id: li.dataset.id}}, function () {{ li.classList.remove("held", "failed"); s.className = "status"; s.textContent = "Not done."; enable(true); }});
+      }});
+    }}
+    // REQ-OWNERACT-022: the card keeps its place and height as a stub, never
+    // removed by a timer, so nothing below it moves
+    function stub(outcome, noted, h) {{
+      li.classList.remove("held");
+      li.classList.add("done", "oa-stub");
+      li.style.height = h + "px";
+      while (li.firstChild) li.removeChild(li.firstChild);
+      var p = document.createElement("p");
+      p.className = "oa-stub-text"; p.setAttribute("role", "status");
+      p.textContent = (outcome === "failed" ? "✗ Didn't work" : "✓ Done") + (noted ? " · note sent to the agent" : "") + " · it leaves the list on the next reload";
+      li.appendChild(p);
+    }}
+    if (li.dataset.held) countdown(li.dataset.outcome, Number(li.dataset.held), false);
 {lane_js}  }});
   root.querySelectorAll("li.owner-action-closed button[data-reopen]").forEach(function (b) {{
     var li = b.closest("li"), s = li.querySelector(".status");

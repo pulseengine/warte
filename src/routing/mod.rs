@@ -17,6 +17,7 @@
 
 pub mod client;
 pub mod flaky;
+pub mod place;
 pub mod run;
 pub mod stuck;
 
@@ -45,6 +46,10 @@ pub struct RoutingConfig {
     /// Unanswered this long, a red run escalates (hours, 1 to 168).
     #[serde(default = "default_escalate_after_h")]
     pub escalate_after_h: u32,
+    /// The same for a red main, counted from the notice to its repository's
+    /// agent (hours, 1 to 168; REQ-ROUTE-010).
+    #[serde(default = "default_escalate_main_after_h")]
+    pub escalate_main_after_h: u32,
     /// The App installation (account) whose read token warte reads with.
     pub account: String,
     /// A job queued this long for a runner is reported (hours, 1 to 48;
@@ -55,6 +60,10 @@ pub struct RoutingConfig {
 
 fn default_escalate_after_h() -> u32 {
     24
+}
+
+fn default_escalate_main_after_h() -> u32 {
+    1
 }
 
 fn default_stuck_queue_h() -> u32 {
@@ -72,6 +81,9 @@ impl RoutingConfig {
         }
         if !(1..=168).contains(&self.escalate_after_h) {
             return Err("[routing] escalate_after_h: 1 to 168".into());
+        }
+        if !(1..=168).contains(&self.escalate_main_after_h) {
+            return Err("[routing] escalate_main_after_h: 1 to 168".into());
         }
         if !(1..=48).contains(&self.stuck_queue_h) {
             return Err("[routing] stuck_queue_h: 1 to 48".into());
@@ -109,6 +121,15 @@ pub struct Entry {
     /// When the fix-PR search last ran.
     #[serde(default)]
     pub searched_at: Option<i64>,
+    /// When the owner's notice was written.
+    #[serde(default)]
+    pub notified_at: Option<i64>,
+    /// The first error line without its numbers (REQ-ROUTE-010).
+    #[serde(default)]
+    pub cause: Option<String>,
+    /// Escalated together with the entry of this run.
+    #[serde(default)]
+    pub group: Option<u64>,
 }
 
 impl Entry {
@@ -134,6 +155,32 @@ pub struct State {
     /// Flake rate per repository (REQ-FLAKE-001).
     #[serde(default)]
     pub flake: flaky::FlakeState,
+    /// Branches of runs whose ledger record has none (REQ-ROUTE-008).
+    #[serde(default)]
+    pub branches: place::Branches,
+    /// Workflows whose verdict stays unknown (REQ-ROUTE-009).
+    #[serde(default)]
+    pub gap: place::Gap,
+    /// The daily planted red run (REQ-ROUTE-011).
+    #[serde(default)]
+    pub check: place::Check,
+}
+
+/// How long a red run waits for an answer before it escalates, in seconds.
+/// A red main counts from the notice to its agent, so the agent is first.
+#[derive(Debug, Clone, Copy)]
+pub struct After {
+    pub main: i64,
+    pub schedule: i64,
+}
+
+impl From<i64> for After {
+    fn from(s: i64) -> After {
+        After {
+            main: s,
+            schedule: s,
+        }
+    }
 }
 
 impl State {
@@ -206,9 +253,10 @@ pub fn step(
     red: &[crate::briefing::RedRun],
     owners: &BTreeMap<String, String>,
     acks: &[(String, Value, i64)],
-    escalate_after_s: i64,
+    after: impl Into<After>,
     now: i64,
 ) -> Vec<Out> {
+    let after = after.into();
     // fixed: no longer red
     let red_keys: BTreeSet<String> = red
         .iter()
@@ -260,12 +308,18 @@ pub fn step(
                 key: k.clone(),
             });
             e.notified = true;
+            e.notified_at = Some(now);
         }
+        let (from, wait) = if e.kind == "main" {
+            (e.notified_at.unwrap_or(e.since), after.main)
+        } else {
+            (e.since, after.schedule)
+        };
         let why = if owner.is_none() {
             Some("no agent owns the repository")
         } else if e.not_ours.is_some() {
             Some("the owner answered not-ours")
-        } else if e.answered.is_none() && now - e.since >= escalate_after_s {
+        } else if e.answered.is_none() && now - from >= wait {
             Some("unanswered")
         } else {
             None
@@ -751,10 +805,12 @@ mod tests {
             ack(json!({"action": "claimed"})),
             500,
         )];
-        assert_eq!(
-            step(&mut s, &r, &owners1(), &old, 24 * H, 1000 + 25 * H).len(),
-            2
-        );
+        // found late: the agent is told first and has its time (REQ-ROUTE-010)
+        let t0 = 1000 + 25 * H;
+        let out = step(&mut s, &r, &owners1(), &old, 24 * H, t0);
+        assert!(matches!(&out[..], [Out::Notify { .. }]), "{out:?}");
+        let out = step(&mut s, &r, &owners1(), &old, 24 * H, t0 + 24 * H);
+        assert!(matches!(&out[..], [Out::Escalate { .. }]), "{out:?}");
     }
 
     // rivet: verifies REQ-ROUTE-003
@@ -923,6 +979,7 @@ mod tests {
         let mut c = RoutingConfig {
             coordinator: "coord".into(),
             escalate_after_h: 24,
+            escalate_main_after_h: 1,
             account: "example-org".into(),
             stuck_queue_h: 3,
         };
@@ -1050,5 +1107,32 @@ mod tests {
             );
         }
         assert!(!trusted_author(&json!({"body": "run 42"})));
+    }
+
+    // rivet: verifies REQ-ROUTE-010
+    #[test]
+    fn a_red_main_escalates_an_hour_after_its_agent_was_told_a_schedule_after_a_day() {
+        let after = || After {
+            main: H,
+            schedule: 24 * H,
+        };
+        let r = [
+            red("jig", "CI", "main", 1, 0),
+            red("jig", "Nightly", "schedule", 2, 0),
+        ];
+        let mut s = State::default();
+        // seen three hours late: the agent still has its hour
+        let t0 = 3 * H;
+        let out = step(&mut s, &r, &owners1(), &[], after(), t0);
+        assert!(
+            out.iter().all(|o| matches!(o, Out::Notify { .. })),
+            "{out:?}"
+        );
+        assert!(step(&mut s, &r, &owners1(), &[], after(), t0 + H - 1).is_empty());
+        let out = step(&mut s, &r, &owners1(), &[], after(), t0 + H);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(matches!(&out[0], Out::Escalate { key, .. } if key.contains("CI")));
+        let out = step(&mut s, &r, &owners1(), &[], after(), 24 * H);
+        assert!(matches!(&out[..], [Out::Escalate { key, .. }] if key.contains("Nightly")));
     }
 }
