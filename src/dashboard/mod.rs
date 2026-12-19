@@ -1195,7 +1195,7 @@ pub async fn attention_partial(
         state_line = if set { "saved" } else { "not set yet: agents use their local file" },
         sub = fleet::esc(&who.sub),
         csrf = fleet::esc(&state.tokens.csrf_token(&session)),
-        json = fleet::esc(&pretty),
+        json = fleet::esc_exact(&pretty),
     ))
     .into_response()
 }

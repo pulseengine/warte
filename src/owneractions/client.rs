@@ -62,6 +62,10 @@ pub async fn run(cmd: OwnerActionCommands) -> i32 {
                 eprintln!("warte agent action post: {e}");
                 return 1;
             }
+            if let Err(e) = a.check_visible() {
+                eprintln!("warte agent action post: {e}");
+                return 1;
+            }
             post_one(conn, &a).await
         }
         OwnerActionCommands::List { format, conn } => list(conn, &format).await,

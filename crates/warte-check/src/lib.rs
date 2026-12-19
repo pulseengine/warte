@@ -7,3 +7,4 @@
 pub mod architecture;
 pub mod owner_action;
 pub mod temper_report;
+pub mod visible;

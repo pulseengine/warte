@@ -1,0 +1,28 @@
+artifacts:
+  - id: REQ-SEC-007
+    type: requirement
+    title: Text the owner acts on shows in full, or is refused
+    status: verified
+    release: v1.6.85
+    description: "Text the owner reads and acts on SHALL show in full. warte SHALL refuse with 422, naming the field and the character's code, an owner action that contains a character that draws nothing or turns the reading direction, on the action's own route and on the generic data route, also when the character is written as a JSON escape. In a command no control character and no space other than the plain one passes either. A recorded chat decision and a withdraw reason follow the same rule. A decision (notice.v1) SHALL be stored and shown with codes instead, because its client holds back everything after a refused one. Most text in any language passes, joiners included where the Persian and Indic spelling needs them, and so do emoji, whose joining parts pass one at a time and only in their place; docs/topics/owner-actions.md lists what does not. The pages that show owner actions and decisions SHALL show such a character as its code, for example [U+202E], so an item stored earlier stays in the list, shows it and can be answered, and a copied command carries the code. A command SHALL show its characters in the order they are copied. Memory: none kept."
+    fields:
+      category: constraint
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T03:30:00Z
+
+  - id: TEST-SEC-007
+    type: verification
+    title: A character that would not show is refused when posted and shown as its code when stored
+    status: verified
+    release: v1.6.85
+    description: "tests/auth.rs what_the_owner_would_not_see_is_refused_when_posted_and_shown_when_stored, through the real routes: five characters in a command and four in a reason, on both routes, and one as a JSON escape; ordinary text with an umlaut, Japanese and an emoji passes; a recorded decision and a withdraw reason are refused too; stored rows show the codes on My actions, the characters are gone from what the page shows, and a decision whose option id has one can still be answered. The posting half fails without the intake check, the display half without the page change. crates/warte-check visible::tests covers the rule itself."
+    links:
+      - type: verifies
+        target: REQ-SEC-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T03:30:00Z

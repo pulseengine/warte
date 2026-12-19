@@ -789,7 +789,7 @@ artifacts:
   - id: REQ-PROBE-022
     type: requirement
     title: "A kept-alive launchd job that runs again is not a failed job"
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "launchd restarts a job whose plist sets KeepAlive whenever it exits, so while such a job runs, its last exit status belongs to the run before. The drift findings and the Machines view SHALL NOT report a launchd job as failed when its schedule is kept alive and it is running; the Machines view SHALL show it as running with the exit of the last restart. A kept-alive job that is not running with a nonzero last exit, and any other job with a nonzero last exit, SHALL still be reported. The rule reads fields probes have sent since v1.6.0, so it holds for reports from older probes."
     fields:
@@ -805,7 +805,7 @@ artifacts:
   - id: TEST-PROBE-022
     type: verification
     title: kept-alive jobs running again raise no finding and show as running
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "tests/probe_inventory.rs a_kept_alive_job_running_again_raises_no_drift_finding: a kept-alive launchd job that runs with last exit 255 raises no finding; a running job whose KeepAlive is the dict {SuccessfulExit: false} (schedule from launchd_schedule) raises none either; one that is not running and an interval job that runs now both still raise 'last run exited 255'. src/dashboard/machines.rs a_running_kept_alive_job_is_not_shown_as_failed: the view counts 1 failed of 2, shows the running one as 'running · last restart after exit 255' without the bad class, and the stopped one as 'exited 255' with it."
     links:

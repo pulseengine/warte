@@ -74,6 +74,14 @@ refused. warte refuses, and stores nothing, when:
   control characters;
 - `url`, when given, is not https on github.com or the GHE host named by
   `[github] api_url`, nor a path on this warte;
+- a text contains a character that does not show on the page (since v1.6.85).
+  The answer names the field and the character, for example
+  `command: U+200B does not show to the owner; remove it`. Most
+  text in any language and emoji pass. Not accepted: the flags of England,
+  Scotland and Wales, Japanese name variants, the word-break sign used in
+  Khmer, Thai and Burmese, direction marks in Hebrew and Arabic, and a few
+  Bengali and older Malayalam spellings. In `command` the only space is the
+  plain one. A decision is stored either way, and the page shows the code;
 - `done_when` is not one of:
   - `pr-merged:<owner/name>#<number>`
   - `run-success:<owner/name>:<run-id>`

@@ -548,6 +548,36 @@ impl OwnerAction {
         Ok(done)
     }
 
+    /// At intake only: every text must show in full to the owner
+    /// (REQ-SEC-007). An item stored before this stays in the list and shows
+    /// such a character as its code.
+    pub fn check_visible(&self) -> Result<(), String> {
+        use crate::visible::{code, first_hidden, first_hidden_in_command};
+        let refuse = |field: &str, c: char| {
+            Err(format!(
+                "{field}: {} does not show to the owner; remove it",
+                code(c)
+            ))
+        };
+        if let Some(c) = first_hidden_in_command(&self.command) {
+            return refuse("command", c);
+        }
+        let one = [
+            ("why", Some(&self.why)),
+            ("url", self.url.as_ref()),
+            ("unblocks", self.unblocks.as_ref()),
+            ("posted_by", self.posted_by.as_ref()),
+            ("done_when", Some(&self.done_when)),
+        ];
+        let after = self.after.iter().map(|a| ("after", Some(a)));
+        for (field, s) in one.into_iter().chain(after) {
+            if let Some(c) = s.and_then(|s| first_hidden(s)) {
+                return refuse(field, c);
+            }
+        }
+        Ok(())
+    }
+
     /// The parsed `after` conditions (v3), or the first broken one.
     pub fn after_conds(&self) -> Result<Vec<DoneWhen>, String> {
         if self.after.len() > AFTER_MAX {
@@ -760,7 +790,14 @@ pub const WITHDRAW_REASON_MAX: usize = 200;
 
 /// A withdraw reason: one line, 1 to [`WITHDRAW_REASON_MAX`] characters.
 pub fn check_reason(r: &str) -> Result<(), String> {
-    one_line("reason", r, WITHDRAW_REASON_MAX)
+    one_line("reason", r, WITHDRAW_REASON_MAX)?;
+    match crate::visible::first_hidden(r) {
+        Some(c) => Err(format!(
+            "reason: {} does not show to the owner; remove it",
+            crate::visible::code(c)
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Red marks for a command: a pipe into a shell, eval, more than 2 chained

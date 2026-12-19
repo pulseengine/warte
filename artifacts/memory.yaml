@@ -33,7 +33,7 @@ artifacts:
   - id: REQ-MEM-002
     type: requirement
     title: A read of ledger days parses only the day files in its range, outside the ledger lock
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "Owner decision 2026-12-17 (card c2cafe, measure then fix) and the hub's daytime resident set (about 324 MiB on 1.6.83, steps of about +80 MiB at 06:00 and 09:00 local, against 274 MiB on 1.6.81). Hub::ledger_days(from, until) read every day file of the months of from and until and parsed every record before filtering, holding the ledger lock while reading; My actions (14 days, on every load and 30 s poll), the alerts tick and the fleet view (one day each) called it. It SHALL take the stored days in from..=until under the lock, release the lock, and read and parse only those day files. A range across three or more months SHALL include the months between. A reversed range SHALL read nothing. Measured on 120000 records in 30 days, one day: 117 ms and 35625 KB of parsed records (struct sizes only) for the month read, 3.1 ms and 1187 KB for the range read."
     fields:
@@ -50,7 +50,7 @@ artifacts:
   - id: TEST-MEM-002
     type: verification
     title: A day range names only its own days, across months, and a reversed range reads nothing
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "src/hub/belt.rs a_day_range_names_only_its_own_days_across_months: five days over three months; 2026-10-31..2026-12-01 names and reads exactly the three days inside (the November day included), a reversed range is empty, a single day names itself. measure_one_day_against_the_month (ignored, run by hand) records the month-against-range figures."
     links:

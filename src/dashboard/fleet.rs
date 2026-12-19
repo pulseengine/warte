@@ -18,6 +18,13 @@ const STALE_AFTER_S: i64 = 5 * 60;
 pub const HOSTED_WAIT_S: i64 = 15 * 60;
 
 pub fn esc(s: &str) -> String {
+    // a character that would not show is shown as its code (REQ-SEC-007)
+    esc_exact(&warte_check::visible::shown(s))
+}
+
+/// For a value the page sends back unchanged, such as an id: escaped for
+/// HTML, every character kept.
+pub fn esc_exact(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

@@ -728,7 +728,7 @@ artifacts:
   - id: REQ-OWNERACT-026
     type: requirement
     title: A refresh of My actions keeps one tab showing and never replaces another view
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "Owner report 2026-12-18: at times a tab click changed nothing, the closed items stood below the chores, and leaving My actions did not stick. After a refresh in place, exactly the selected tab's panel SHALL show and a click SHALL switch it; the mark that hides the other panels SHALL be one that htmx does not restore after a swap (it restores class, style, width and height). A check or refresh that finishes after another view was opened SHALL change nothing. A menu click that opens My actions SHALL still work while such a refresh is pending."
     fields:
@@ -745,7 +745,7 @@ artifacts:
   - id: TEST-OWNERACT-026
     type: verification
     title: The refresh runs against the htmx warte serves, with the view switched at each stage
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "tests/playwright/my-actions.spec.ts, My actions with the htmx warte serves: after a refresh only the chores panel is visible and the decisions tab switches; another view opened while the check, and while the refresh, is held back stays open after the response arrives, and My actions opens again from its button. The earlier tests replace htmx with a stub that only sets innerHTML, which cannot show either fault."
     links:
@@ -759,7 +759,7 @@ artifacts:
   - id: REQ-OWNERACT-027
     type: requirement
     title: warte holds a Done for 10 s, so a reload keeps it and Undo still works
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "Owner feedback 2026-12-18: after a reload during the countdown it was unclear what had happened (nothing was sent and the note was lost), and the card changed colour only at the end. A Done or Didn't work SHALL be sent at once and held by warte for 10 s before the agent can read it. The card SHALL change colour at once, red for Didn't work. A page loaded meanwhile SHALL show the running countdown with Undo. Undo SHALL take it back while it is held and SHALL say when it is too late. It SHALL be passed on exactly once: by the page when its countdown ends, or by warte 2 s later when no page is open. A restart of warte during the hold leaves the item open: the page's end of the countdown SHALL then be refused, never stored as a plain Done, and the card SHALL say it is still open and keep the note for the next press. Undo needs the owner role, this origin and the session's CSRF token. This replaces the browser-side wait of REQ-OWNERACT-016; Recently closed and Reopen are unchanged. Memory: one entry per held item, dropped an hour later."
     fields:
@@ -776,7 +776,7 @@ artifacts:
   - id: TEST-OWNERACT-027
     type: verification
     title: A held Done survives a reload, is undone or passed on once, with and without a page
-    status: implemented
+    status: verified
     release: v1.6.85
     description: "src/owneractions/held.rs: passed on once, an undone press's timer passes nothing on, a late press is refused, only the held card is marked. tests/auth.rs a_done_is_held_on_the_server_survives_a_reload_and_can_be_undone: 202 on the press, the reloaded page carries the mark, the agent's list does not have the note yet; Undo is refused without the CSRF token, works once, then answers 409; the held note is stored, not the second request's body; the end of a countdown with nothing held, as after a restart, is refused and the item stays open; with no page warte passes it on by itself. tests/playwright/my-actions.spec.ts, A Done that warte still holds: the countdown resumes at the seconds left, the card has another background, Undo after a reload sends only the undo, and after a restart the card is open again with its note."
     links:

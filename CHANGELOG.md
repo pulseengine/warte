@@ -2,8 +2,11 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
-## Unreleased
+## v1.6.85 — 2026-12-19
 
+No database migration. Memory: `warte serve` release build on a loopback test instance over plain HTTP, 3 runs each, after 4000 traced admissions and 400 reads: 28075 KB (v1.6.84) and 28597 KB (v1.6.85) mean resident set when loaded, 27771 and 28315 KB idle.
+
+- **Text you act on shows in full** (REQ-SEC-007). warte refuses an owner action that contains a character that would not show on the page, and names the field and the character. Where such a character is in a decision or in an item stored earlier, the page shows its code, for example `[U+200B]`; a copied command carries the code too. Most text in other languages and emoji are unaffected; `docs/topics/owner-actions.md` lists the exceptions.
 - **A Done survives a reload** (REQ-OWNERACT-027). Pressing Done or Didn't work sends it to warte at once, and warte holds it for 10 s before the agent can read it. The card changes colour immediately, a reload shows the countdown still running with Undo, and closing the page no longer loses the answer or the note. On decisions, Details now stands clear of the answer buttons.
 
 - **My actions keeps its tabs after a refresh, and a refresh no longer takes over another view** (REQ-OWNERACT-026). When the list refreshed itself, all four tabs' lists showed at once and clicking a tab changed nothing until the view was opened again. And when another view was opened while a refresh was loading, My actions came back in its place.

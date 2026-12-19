@@ -265,10 +265,10 @@ pub fn view(open: &[Open], silent: &[String], csrf: Option<&str>) -> String {
                 .map(|_| {
                     format!(
                         r#"<button type="button" class="btn-small" data-host="{}" data-source="{}" data-rule="{}" data-subject="{}">Accept</button>"#,
-                        esc(&o.host),
-                        esc(&f.source),
-                        esc(&f.rule),
-                        esc(&f.subject)
+                        crate::dashboard::fleet::esc_exact(&o.host),
+                        crate::dashboard::fleet::esc_exact(&f.source),
+                        crate::dashboard::fleet::esc_exact(&f.rule),
+                        crate::dashboard::fleet::esc_exact(&f.subject)
                     )
                 })
                 .unwrap_or_default();

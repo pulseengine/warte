@@ -1716,6 +1716,32 @@ pub const RESERVED_KINDS: [&str; 3] = [
     crate::owneractions::pickup::KIND,
 ];
 
+/// The first text in a JSON document that has a character the owner would not
+/// see, by its field. A document that does not parse is read as one text.
+fn hidden_text(content: &str) -> Option<(String, char)> {
+    use serde_json::Value;
+    use warte_check::visible::{first_hidden, first_hidden_in_command};
+    fn walk(field: &str, v: &Value) -> Option<(String, char)> {
+        match v {
+            Value::String(s) if field == "command" => first_hidden_in_command(s),
+            Value::String(s) => first_hidden(s),
+            Value::Array(l) => return l.iter().find_map(|x| walk(field, x)),
+            Value::Object(m) => {
+                return m.iter().find_map(|(k, x)| match first_hidden(k) {
+                    Some(c) => Some(("a field name".into(), c)),
+                    None => walk(k, x),
+                })
+            }
+            _ => None,
+        }
+        .map(|c| (field.chars().take(40).collect(), c))
+    }
+    match serde_json::from_str::<Value>(content) {
+        Ok(v) => walk("content", &v),
+        Err(_) => first_hidden(content).map(|c| ("content".into(), c)),
+    }
+}
+
 async fn capture_data(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
@@ -1743,6 +1769,20 @@ async fn capture_data(
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "data_type: written only by its own route" })),
         );
+    }
+    // the same rule as on the owner action's own route (REQ-SEC-007). A
+    // notice.v1 is stored as it is and shown with codes: its client keeps a
+    // refused file and sends nothing after it.
+    if req.data_type == crate::owneractions::KIND {
+        if let Some((field, c)) = hidden_text(&req.content) {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({ "error": format!(
+                    "{field}: {} does not show to the owner; remove it",
+                    warte_check::visible::code(c)
+                )})),
+            );
+        }
     }
     let id = uuid::Uuid::now_v7().to_string();
     let now = Utc::now();
@@ -2639,8 +2679,9 @@ async fn api_agent_owner_action(
         Ok(d) => d,
         Err(e) => return plain(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
-    // at intake only, so nothing already queued disappears (REQ-OWNERACT-023)
-    if let Err(e) = oa::check_push_refspec(&a, &dw) {
+    // at intake only, so nothing already queued disappears (REQ-OWNERACT-023,
+    // REQ-SEC-007)
+    if let Err(e) = oa::check_push_refspec(&a, &dw).and_then(|()| a.check_visible()) {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
     }
     let (_, mine) = inbox_scope(&state, &name).await;
@@ -2781,7 +2822,7 @@ async fn api_agent_decision_recorded(
             "not a decision record (schema_version 1, no unknown fields)",
         );
     };
-    if let Err(e) = r.check(crate::hub::now()) {
+    if let Err(e) = r.check(crate::hub::now()).and_then(|()| r.check_visible()) {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
     }
     let (_, mine) = inbox_scope(&state, &name).await;
