@@ -789,7 +789,7 @@ pub fn ranked_view(
       var t = li.querySelector("pre.command code").textContent;
       if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () {{ s.textContent = "Copied."; }}, function () {{ s.textContent = "Copy failed; select the text."; }});
     }});
-    var done = li.querySelector("button[data-done]");
+    var done = li.querySelector("button[data-done]"), kept = "";
     if (done) done.addEventListener("click", function () {{
       if (li.querySelector(".oa-form")) return;
       var btns = li.querySelectorAll("button");
@@ -802,6 +802,7 @@ pub fn ranked_view(
       var note = document.createElement("textarea");
       note.maxLength = 4000; note.rows = 4; note.className = "oa-note-in";
       note.placeholder = "Optional: what happened, or the output";
+      note.value = kept; // after a restart of warte the note is not typed twice
       var row = document.createElement("p");
       function btn(label, cls) {{ var b = document.createElement("button"); b.type = "button"; b.className = "btn-small " + cls; b.textContent = label; row.appendChild(b); row.appendChild(document.createTextNode(" ")); return b; }}
       var ok = btn("Done", "oa-ok"), bad = btn("Didn't work", "oa-failed"), cancel = btn("Cancel", "oa-cancel");
@@ -813,6 +814,7 @@ pub fn ranked_view(
       bad.addEventListener("click", function () {{ start("failed"); }});
       function start(outcome) {{
       var text = note.value;
+      kept = text;
       form.remove();
       // REQ-OWNERACT-027: sent at once; warte keeps it for 10 s
       s.className = "status"; s.textContent = "sending…";
@@ -851,7 +853,7 @@ pub fn ranked_view(
         // never shrinks from here on
         var h = li.getBoundingClientRect().height;
         li.style.boxSizing = "border-box"; li.style.minHeight = h + "px";
-        post("done", {{id: li.dataset.id}}, function () {{ stub(outcome, noted, h); }}, function () {{
+        post("done", {{id: li.dataset.id, held: true}}, function () {{ stub(outcome, noted, h); }}, function () {{
           // warte holds it and passes it on without this page
           s.textContent = "Can't reach warte right now. It has your answer and passes it on by itself.";
         }});

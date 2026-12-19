@@ -3084,8 +3084,17 @@ async fn a_done_is_held_on_the_server_survives_a_reload_and_can_be_undone() {
     assert_eq!(r.status().as_u16(), 409, "nothing left to undo");
     let page = owner_actions_page(&s, &owner).await;
     assert_eq!(page.matches(r#"data-outcome="failed""#).count(), 1);
+    // the page's countdown ends but nothing is held, as after a restart of
+    // warte: refused and still open, never stored as a plain Done
+    let r = send("done", json!({"id": ids[0], "held": true}), csrf.clone())
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    assert!(r.text().await.unwrap().contains("still open"));
+    let now = list_owner_actions(&s, "a1", &s.reader).await;
+    assert_eq!(status(&now, &ids[0]), status(&before, &ids[0]));
     // the countdown ends: the held note is stored, not this body
-    let r = send("done", json!({"id": ids[1]}), csrf.clone())
+    let r = send("done", json!({"id": ids[1], "held": true}), csrf.clone())
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 201);

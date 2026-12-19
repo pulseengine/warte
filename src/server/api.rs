@@ -3157,6 +3157,9 @@ struct OwnerActionDoneRequest {
     /// Keep it for 10 s, so it can be undone (REQ-OWNERACT-027); Done only.
     #[serde(default)]
     hold: bool,
+    /// The countdown ended: pass on what is held, never this body.
+    #[serde(default)]
+    held: bool,
 }
 
 /// The owner marks an action done (REQ-OWNERACT-002): the owner role only,
@@ -3192,6 +3195,14 @@ async fn api_owner_action_done(
         match pass_on_held(&state, &req.id, None).await {
             Some(Ok(content)) => return (StatusCode::CREATED, Json(content)).into_response(),
             Some(Err((code, e))) => return plain(code, e),
+            // warte restarted meanwhile: storing a plain Done here would turn
+            // a Didn't work with a note into a Done without one
+            None if req.held => {
+                return plain(
+                    StatusCode::CONFLICT,
+                    "warte restarted before it passed your answer on. This is still open: press Done again.",
+                )
+            }
             None => {}
         }
     }

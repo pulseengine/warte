@@ -205,7 +205,7 @@ test.describe("A finished chore keeps its place", () => {
     await page.clock.runFor(11_000);
     await expect(first.locator(".oa-stub-text")).toContainText("Didn't work");
     // held at once, then passed on when the countdown ends (REQ-OWNERACT-027)
-    expect(sent).toEqual([{ id, outcome: "failed", note: "error: stale info\nrejected", hold: true }, { id }]);
+    expect(sent).toEqual([{ id, outcome: "failed", note: "error: stale info\nrejected", hold: true }, { id, held: true }]);
     // the poll lands with a changed list: only the bar, the stub stays
     await page.clock.runFor(51_000);
     await expect(page.locator(".oa-new")).toBeVisible();
@@ -349,7 +349,28 @@ test.describe("A Done that warte still holds", () => {
     expect(sent).toEqual([]);
     await page.clock.runFor(5_000);
     await expect(card.locator(".oa-stub-text")).toContainText("✓ Done");
-    expect(sent).toEqual([["/api/owner-actions/done", { id }]]);
+    expect(sent).toEqual([["/api/owner-actions/done", { id, held: true }]]);
+  });
+
+  test("when warte restarted meanwhile the card is open again and keeps the note", async ({ page }) => {
+    await page.clock.install();
+    await open(page, PAGE);
+    await page.route(`${ORIGIN}/api/owner-actions/done`, (route) =>
+      JSON.parse(route.request().postData() || "{}").held
+        ? route.fulfill({ status: 409, body: "warte restarted: this is still open" })
+        : route.fulfill({ status: 202, contentType: "application/json", body: '{"hold_s": 10}' }),
+    );
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const card = page.locator("li.owner-action").first();
+    await card.locator("button[data-done]").click();
+    await card.locator(".oa-form textarea").fill("stale info");
+    await card.locator(".oa-form .oa-failed").click();
+    await expect(card).toHaveClass(/\bfailed\b/);
+    await page.clock.runFor(11_000);
+    await expect(card.locator(".status")).toContainText("still open");
+    await expect(card).not.toHaveClass(/\b(held|failed|done)\b/);
+    await card.locator("button[data-done]").click();
+    await expect(card.locator(".oa-form textarea")).toHaveValue("stale info");
   });
 
   test("Undo after a reload takes it back", async ({ page }) => {
