@@ -345,12 +345,35 @@ pub(crate) async fn red_runs_within(
     now: i64,
     days: i64,
 ) -> Vec<crate::briefing::RedRun> {
-    let (Some(hub), Some(b)) = (
-        state.hub.clone(),
-        state.briefing.as_ref().and_then(|s| s.latest()),
-    ) else {
+    let Some(mut w) = red_inputs(state, now, days).await else {
         return vec![];
     };
+    // the branches routing looked up (REQ-ROUTE-008)
+    let known = state
+        .routing
+        .as_ref()
+        .and_then(|r| r.lock().ok().map(|s| s.branches.clone()))
+        .unwrap_or_default();
+    crate::routing::place::fill(&mut w.recs, &known);
+    crate::briefing::red_runs(&w.recs, &w.public, &w.defaults).0
+}
+
+/// What the red-run rule reads: the ledger's records, the public
+/// repositories and their default branches.
+pub(crate) struct RedInputs {
+    pub recs: Vec<crate::hub::model::JobRecord>,
+    pub public: std::collections::BTreeSet<String>,
+    pub defaults: std::collections::BTreeMap<String, String>,
+}
+
+/// `None` without a ground station or a briefing: nothing to say.
+pub(crate) async fn red_inputs(
+    state: &crate::server::AppState,
+    now: i64,
+    days: i64,
+) -> Option<RedInputs> {
+    let hub = state.hub.clone()?;
+    let b = state.briefing.as_ref().and_then(|s| s.latest())?;
     let day = |t: i64| {
         chrono::DateTime::from_timestamp(t, 0)
             .map(|d| d.format("%Y-%m-%d").to_string())
@@ -360,8 +383,11 @@ pub(crate) async fn red_runs_within(
     let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
         .await
         .unwrap_or_default();
-    let public: std::collections::BTreeSet<String> = b.facts.known_repos.iter().cloned().collect();
-    crate::briefing::red_runs(&recs, &public, &b.facts.default_branches).0
+    Some(RedInputs {
+        recs,
+        public: b.facts.known_repos.iter().cloned().collect(),
+        defaults: b.facts.default_branches.clone(),
+    })
 }
 
 /// REQ-DASH-019: what the grouped menu needs: the views to hide while empty
@@ -404,7 +430,19 @@ pub async fn nav_state(State(state): State<crate::server::AppState>) -> Response
         .as_ref()
         .and_then(|r| r.lock().ok().map(|s| s.entries.values().cloned().collect()))
         .unwrap_or_default();
-    let attention = attention(&findings, &red_runs_now(&state, now).await, &escalated, now);
+    let mut attention = attention(&findings, &red_runs_now(&state, now).await, &escalated, now);
+    // REQ-ROUTE-011: a red main might go unnoticed; why is for the coordinator
+    let blind = state.routing.as_ref().is_some_and(|r| {
+        r.lock()
+            .is_ok_and(|s| s.check.broken(now).is_some() || s.gap.open.is_some())
+    });
+    if blind {
+        attention.push(serde_json::json!({
+            "kind": "red-main-check",
+            "text": "warte may miss a red main: its daily check or its data is incomplete",
+            "view": "ci-history",
+        }));
+    }
     axum::Json(serde_json::json!({
         "attention": attention,
         "hidden": hidden,

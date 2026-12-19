@@ -30,13 +30,15 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
 /// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 17] = [
+pub const LOGIN_WRITES: [(&str, &str); 18] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
     ("POST", "/api/security/accept"),
     ("POST", "/api/requeue/clear"),
     ("POST", "/api/alerts/owner-verdict"),
     ("POST", "/api/owner-actions/done"),
+    // take back a Done within its 10 s (REQ-OWNERACT-027)
+    ("POST", "/api/owner-actions/undo"),
     // reopen an item the owner closed by mistake (REQ-OWNERACT-016)
     ("POST", "/api/owner-actions/reopen"),
     // the owner's approval of a workflow change (REQ-WFPUSH-003); approve

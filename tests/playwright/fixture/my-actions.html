@@ -739,8 +739,9 @@ details.internals > summary:focus-visible { outline: 2px solid var(--accent); ou
 .decision .decision-status.err { color: var(--err); }
 .decision .d-answered { margin: 0; color: var(--ok); font-weight: 600; font-size: .86rem; }
 .decision .d-reconfirm { margin: .3rem 0; padding: .35rem .55rem; border-left: 3px solid var(--amber); background: color-mix(in srgb, var(--amber) 10%, transparent); font-size: .86rem; }
-.decision details.d-more { font-size: .84rem; }
-.decision details.d-more > summary { cursor: pointer; color: var(--dim); font: .68rem var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+/* clear of the answer buttons: a tap on Details must not answer */
+.decision details.d-more { font-size: .84rem; margin-top: .9rem; border-top: 1px solid var(--border); }
+.decision details.d-more > summary { cursor: pointer; color: var(--text); font: 600 .9rem var(--sans); padding: .7rem 0 .4rem; }
 .decision details.d-more[open] > summary { margin-bottom: .4rem; }
 .decision details.d-more p { margin: .3rem 0; }
 .decision .context { white-space: pre-wrap; }
@@ -776,7 +777,9 @@ li.owner-action {
 li.owner-action p { margin: .25rem 0; line-height: 1.4; }
 li.owner-action.p1 { border-left-color: var(--err); }
 li.owner-action.p2 { border-left-color: var(--amber); }
-li.owner-action.done { border-left-color: var(--ok); opacity: .75; }
+li.owner-action.held, li.owner-action.done { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, var(--surface)); }
+li.owner-action.held.failed, li.owner-action.done.failed { border-color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--surface)); }
+li.owner-action.held .status { font-size: .95rem; font-weight: 700; }
 li.owner-action .prio { font: 700 .66rem var(--mono); letter-spacing: .08em; color: var(--dim); text-transform: uppercase; }
 li.owner-action .age { font: .68rem var(--mono); color: var(--text); background: var(--raise); border: 1px solid var(--border); border-radius: 4px; padding: .05rem .4rem; white-space: nowrap; }
 li.owner-action pre.command { margin: .4rem 0; padding: .45rem .6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; }
@@ -975,7 +978,7 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
     });
   });
 })();
-</script></section></section><section class="oa-panel" data-tab="chores" role="tabpanel"><h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p><p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p><p class="dim">Chores: P4 2.</p><h4>build-host</h4><ul class="owner-actions"><li class="owner-action p4 computer" data-id="open-1"><p class="prio">P4: mechanical (push), 3 h old</p><p><b>push example-org/tool</b> — a workflow file changed</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 3 h ago (<time datetime="2026-12-18T16:17:30Z" data-f="dt">2026-12-18 16:17 UTC</time>)</span> · done when manual</p><pre class="command"><code>git push origin feat/x</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li><li class="owner-action p4 computer" data-id="open-2"><p class="prio">P4: mechanical (rerun), 2 h old</p><p><b>rerun example-org/tool</b> — a flaky job</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 2 h ago (<time datetime="2026-12-18T17:17:30Z" data-f="dt">2026-12-18 17:17 UTC</time>)</span> · done when manual</p><pre class="command"><code>gh run rerun 77</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li></ul></section><section class="oa-panel" data-tab="blocked" role="tabpanel"><p class="empty">Nothing is blocked.</p></section><section class="oa-panel" data-tab="closed" role="tabpanel"><p class="dim">Closed in the last 7 days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed"><li class="owner-action-closed" data-id="closed-1"><b>merge example-org/tool</b> — every check passed · from a1 · you marked it done, 60 min ago (<time datetime="2026-12-18T18:17:30Z" data-f="dt">2026-12-18 18:17 UTC</time>) <button type="button" class="btn-small" data-reopen>Reopen</button><span class="status" role="status"></span></li></ul></section><script>
+</script></section></section><section class="oa-panel" data-tab="chores" role="tabpanel"><h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p><p><label><input type="checkbox" data-phone-only> Only what I can do on GitHub from the phone</label></p><p class="dim">Chores: P4 2.</p><h4>build-host</h4><ul class="owner-actions"><li class="owner-action p4 computer" data-id="open-1"><p class="prio">P4: mechanical (push), 3 h old</p><p><b>push example-org/tool</b> — a workflow file changed</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 3 h ago (<time datetime="2026-12-18T21:19:38Z" data-f="dt">2026-12-18 21:19 UTC</time>)</span> · done when manual</p><pre class="command"><code>git push origin feat/x</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li><li class="owner-action p4 computer" data-id="open-2"><p class="prio">P4: mechanical (rerun), 2 h old</p><p><b>rerun example-org/tool</b> — a flaky job</p><p class="dim">unblocks: <span class="mark">not said</span> · can be undone: yes</p><p class="dim">from a1 · <span class="age">posted 2 h ago (<time datetime="2026-12-18T22:19:38Z" data-f="dt">2026-12-18 22:19 UTC</time>)</span> · done when manual</p><pre class="command"><code>gh run rerun 77</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span> <span class="mark computer">computer needed</span></p><p><button type="button" class="btn-small" data-done>Done</button></p><p class="status" role="status"></p></li></ul></section><section class="oa-panel" data-tab="blocked" role="tabpanel"><p class="empty">Nothing is blocked.</p></section><section class="oa-panel" data-tab="closed" role="tabpanel"><p class="dim">Closed in the last 7 days, newest first. Reopen puts your own Done back on the list as a new item; one its condition closed would close again.</p><ul class="owner-actions-closed"><li class="owner-action-closed" data-id="closed-1"><b>merge example-org/tool</b> — every check passed · from a1 · you marked it done, 60 min ago (<time datetime="2026-12-18T23:19:38Z" data-f="dt">2026-12-18 23:19 UTC</time>) <button type="button" class="btn-small" data-reopen>Reopen</button><span class="status" role="status"></span></li></ul></section><script>
 (function () {
   var root = document.getElementById("owner-actions");
   if (!root) return;
@@ -1102,7 +1105,7 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
       var t = li.querySelector("pre.command code").textContent;
       if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { s.textContent = "Copied."; }, function () { s.textContent = "Copy failed; select the text."; });
     });
-    var done = li.querySelector("button[data-done]");
+    var done = li.querySelector("button[data-done]"), kept = "";
     if (done) done.addEventListener("click", function () {
       if (li.querySelector(".oa-form")) return;
       var btns = li.querySelectorAll("button");
@@ -1115,6 +1118,7 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
       var note = document.createElement("textarea");
       note.maxLength = 4000; note.rows = 4; note.className = "oa-note-in";
       note.placeholder = "Optional: what happened, or the output";
+      note.value = kept; // after a restart of warte the note is not typed twice
       var row = document.createElement("p");
       function btn(label, cls) { var b = document.createElement("button"); b.type = "button"; b.className = "btn-small " + cls; b.textContent = label; row.appendChild(b); row.appendChild(document.createTextNode(" ")); return b; }
       var ok = btn("Done", "oa-ok"), bad = btn("Didn't work", "oa-failed"), cancel = btn("Cancel", "oa-cancel");
@@ -1126,48 +1130,68 @@ li.owner-action-closed pre.oa-note { margin: .3rem 0; padding: .35rem .5rem; whi
       bad.addEventListener("click", function () { start("failed"); });
       function start(outcome) {
       var text = note.value;
+      kept = text;
       form.remove();
-      var what = outcome === "failed" ? "Didn't work" : "Done";
-      // REQ-OWNERACT-016: nothing is sent for 10 s; Undo cancels
-      var left = 10, undo = document.createElement("button");
-      undo.type = "button"; undo.textContent = "Undo"; undo.className = "btn-small oa-undo";
-      s.className = "status"; s.textContent = what + " in " + left + " s ";
-      s.appendChild(undo);
-      var tick = setInterval(function () {
-        left -= 1;
-        if (left > 0) { s.firstChild.textContent = what + " in " + left + " s "; return; }
-        clearInterval(tick); send();
-      }, 1000);
-      undo.addEventListener("click", function () {
-        clearInterval(tick); s.textContent = "Not done."; btns.forEach(function (x) { x.disabled = false; });
-      });
-      function send() {
-      // REQ-OWNERACT-022: pinned before the Undo button goes, so the card
-      // never shrinks from here on
-      var h = li.getBoundingClientRect().height;
-      li.style.boxSizing = "border-box";
-      li.style.minHeight = h + "px";
-      s.textContent = "sending…";
-      var body = {id: li.dataset.id, outcome: outcome};
+      // REQ-OWNERACT-027: sent at once; warte keeps it for 10 s
+      s.className = "status"; s.textContent = "sending…";
+      var body = {id: li.dataset.id, outcome: outcome, hold: true};
       if (text.trim()) body.note = text;
-      fetch("api/owner-actions/done", {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(body)})
-        .then(function (r) { return r.text().then(function (t) {
-          if (!r.ok) { s.className = "status err"; s.textContent = t; btns.forEach(function (x) { x.disabled = false; }); return; }
-          // REQ-OWNERACT-022: the card keeps its place and height as a stub,
-          // never removed by a timer, so nothing below it moves
-          li.classList.add("done", "oa-stub");
-          if (outcome === "failed") li.classList.add("failed");
-          li.style.height = h + "px";
-          while (li.firstChild) li.removeChild(li.firstChild);
-          var p = document.createElement("p");
-          p.className = "oa-stub-text"; p.setAttribute("role", "status");
-          p.textContent = (outcome === "failed" ? "✗ Didn't work" : "✓ Done") + (text.trim() ? " · note sent to the agent" : "") + " · it leaves the list on the next reload";
-          li.appendChild(p);
-        }); })
-        .catch(function () { s.className = "status err"; s.textContent = "Could not reach warte."; btns.forEach(function (x) { x.disabled = false; }); });
-      }
+      post("done", body, function (t) {
+        var n = 10;
+        try { n = Number(JSON.parse(t).hold_s) || 10; } catch (e) {}
+        countdown(outcome, n, !!text.trim());
+      });
       }
     });
+    function enable(on) { li.querySelectorAll("button").forEach(function (x) { x.disabled = !on; }); }
+    function fail(t) { li.classList.remove("held", "failed"); s.className = "status err"; s.textContent = t; enable(true); }
+    function post(path, body, ok, lost) {
+      fetch("api/owner-actions/" + path, {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify(body)})
+        .then(function (r) { return r.text().then(function (t) { if (r.ok) ok(t); else fail(t); }); })
+        .catch(function () { if (lost) lost(); else fail("Could not reach warte."); });
+    }
+    function countdown(outcome, left, noted) {
+      var what = outcome === "failed" ? "Didn't work" : "Done";
+      li.classList.add("held");
+      li.classList.toggle("failed", outcome === "failed");
+      enable(false);
+      var end = Date.now() + left * 1000, undo = document.createElement("button");
+      undo.type = "button"; undo.textContent = "Undo"; undo.className = "btn-small oa-undo";
+      s.className = "status"; s.textContent = "";
+      var word = document.createTextNode("");
+      s.appendChild(word); s.appendChild(undo);
+      function show() { word.data = (outcome === "failed" ? "✗ " : "✓ ") + what + " · the agent is told in " + Math.max(0, Math.ceil((end - Date.now()) / 1000)) + " s "; }
+      show();
+      var tick = setInterval(function () {
+        if (Date.now() < end) { show(); return; }
+        clearInterval(tick); undo.disabled = true;
+        // REQ-OWNERACT-022: pinned before the Undo button goes, so the card
+        // never shrinks from here on
+        var h = li.getBoundingClientRect().height;
+        li.style.boxSizing = "border-box"; li.style.minHeight = h + "px";
+        post("done", {id: li.dataset.id, held: true}, function () { stub(outcome, noted, h); }, function () {
+          // warte holds it and passes it on without this page
+          s.textContent = "Can't reach warte right now. It has your answer and passes it on by itself.";
+        });
+      }, 1000);
+      undo.addEventListener("click", function () {
+        clearInterval(tick); undo.disabled = true;
+        post("undo", {id: li.dataset.id}, function () { li.classList.remove("held", "failed"); s.className = "status"; s.textContent = "Not done."; enable(true); });
+      });
+    }
+    // REQ-OWNERACT-022: the card keeps its place and height as a stub, never
+    // removed by a timer, so nothing below it moves
+    function stub(outcome, noted, h) {
+      li.classList.remove("held");
+      li.classList.add("done", "oa-stub");
+      li.style.height = h + "px";
+      while (li.firstChild) li.removeChild(li.firstChild);
+      var p = document.createElement("p");
+      p.className = "oa-stub-text"; p.setAttribute("role", "status");
+      p.textContent = (outcome === "failed" ? "✗ Didn't work" : "✓ Done") + (noted ? " · note sent to the agent" : "") + " · it leaves the list on the next reload";
+      li.appendChild(p);
+    }
+    if (li.dataset.held) countdown(li.dataset.outcome, Number(li.dataset.held), false);
     li.querySelectorAll("button[data-lane-action]").forEach(function (b) {
       b.addEventListener("click", function () {
         fetch("api/lanes/findings/" + b.dataset.laneAction, {method: "POST", headers: {"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}, body: JSON.stringify({id: Number(b.dataset.finding)})})

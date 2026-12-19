@@ -110,10 +110,14 @@ pub fn local(dir: &std::path::Path) -> Result<(Trace, String), String> {
     let base = git(dir, &["merge-base", "HEAD", &default])?;
     let base = base.trim();
     let range = format!("{base}..HEAD");
-    let files: Vec<String> = git(dir, &["diff", "--name-only", base, "HEAD"])?
-        .lines()
-        .map(str::to_string)
-        .collect();
+    let files: Vec<String> = git(
+        dir,
+        &["diff", "--no-renames", "--name-only", "-z", base, "HEAD"],
+    )?
+    .split('\0')
+    .filter(|s| !s.is_empty())
+    .map(str::to_string)
+    .collect();
     let mut text = git(dir, &["log", "--format=%B", &range])?;
     text.push_str(&git(dir, &["diff", base, "HEAD"])?);
     let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])?

@@ -220,9 +220,10 @@ text = "effort medium for sessions and subagents"
 - **Red now** (since v1.6.34, REQ-BRIEF-007): above the bullets, only when
   something is red. A workflow whose latest finished run in the period
   failed, on the repository's default branch (push runs) or triggered by
-  `schedule`, with a link to the run. A later green run clears it. Job records
-  from agents older than v1.6.34 carry no branch: they are counted under
-  "Not everything could be read", never shown red.
+  `schedule`, with a link to the run. A later green run clears it. When a
+  job record has no branch, the one red-run routing looked up is used. A
+  workflow whose failed run stays without one is named under "Not everything
+  could be read", never shown red.
 - **Done in this period** (since v1.6.34): in the IT section, every merged
   pull request and closed issue with its title, struck through and linked;
   open pull requests are not struck through.

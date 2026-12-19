@@ -206,6 +206,10 @@ pub fn build_routes() -> Router<AppState> {
             axum::routing::post(api_owner_action_done),
         )
         .route(
+            "/owner-actions/undo",
+            axum::routing::post(api_owner_action_undo),
+        )
+        .route(
             "/owner-actions/reopen",
             axum::routing::post(api_owner_action_reopen),
         )
@@ -3055,6 +3059,7 @@ pub async fn owner_actions_partial(
     let html = oa::ranked_view(
         &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
     );
+    let html = oa::held::mark(&html, &state.held_done.held(crate::hub::now()));
     axum::response::Html(oa::with_rev(&html, &rev)).into_response()
 }
 
@@ -3149,6 +3154,12 @@ struct OwnerActionDoneRequest {
     /// The owner's note for the agent (REQ-OWNERACT-021); Done only.
     #[serde(default)]
     note: Option<String>,
+    /// Keep it for 10 s, so it can be undone (REQ-OWNERACT-027); Done only.
+    #[serde(default)]
+    hold: bool,
+    /// The countdown ended: pass on what is held, never this body.
+    #[serde(default)]
+    held: bool,
 }
 
 /// The owner marks an action done (REQ-OWNERACT-002): the owner role only,
@@ -3179,6 +3190,29 @@ async fn api_owner_action_done(
     let Ok(req) = serde_json::from_slice::<OwnerActionDoneRequest>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a done request");
     };
+    // the countdown on the page ended: pass on what is held, not this body
+    if !req.hold {
+        // in its own task: a page that leaves meanwhile must not stop it
+        // between taking the Done and storing it
+        let (s, id) = (state.clone(), req.id.clone());
+        let passed = tokio::spawn(async move { pass_on_held(&s, &id, None).await });
+        match passed.await.unwrap_or(Some(Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storing it stopped",
+        )))) {
+            Some(Ok(content)) => return (StatusCode::CREATED, Json(content)).into_response(),
+            Some(Err((code, e))) => return plain(code, e),
+            // warte restarted meanwhile: storing a plain Done here would turn
+            // a Didn't work with a note into a Done without one
+            None if req.held => {
+                return plain(
+                    StatusCode::CONFLICT,
+                    "warte restarted before it passed your answer on. This is still open: press Done again.",
+                )
+            }
+            None => {}
+        }
+    }
     let f = oa::resolve::folded(&state).await;
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let (agent_row, done) = match oa::mark_done(&f.open, &req.id, &now) {
@@ -3189,6 +3223,23 @@ async fn api_owner_action_done(
         Ok(d) => d,
         Err(e) => return plain(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
+    if req.hold {
+        let Some(seq) = state.held_done.hold(agent_row, done, crate::hub::now()) else {
+            return plain(StatusCode::CONFLICT, "already passed on to the agent");
+        };
+        let (s, id) = (state.clone(), req.id.clone());
+        tokio::spawn(async move {
+            let wait = (oa::held::HOLD_S + oa::held::GRACE_S) as u64;
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            pass_on_held(&s, &id, Some(seq)).await;
+        });
+        tracing::info!(user = %who.name, id = %req.id, "owner action done, held");
+        return (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({"id": req.id, "hold_s": oa::held::HOLD_S})),
+        )
+            .into_response();
+    }
     let content = serde_json::to_value(&done).unwrap_or(serde_json::Value::Null);
     if !oa::resolve::put(&state, &agent_row, oa::DONE_KIND, &content).await {
         return plain(StatusCode::INTERNAL_SERVER_ERROR, "database error");
@@ -3197,6 +3248,70 @@ async fn api_owner_action_done(
     oa::resolve::refresh(&state).await;
     tracing::info!(user = %who.name, id = %req.id, "owner action done");
     (StatusCode::CREATED, Json(content)).into_response()
+}
+
+/// Store a held Done (REQ-OWNERACT-027), once: None when nothing is held.
+async fn pass_on_held(
+    state: &AppState,
+    id: &str,
+    seq: Option<u64>,
+) -> Option<Result<serde_json::Value, (StatusCode, &'static str)>> {
+    use crate::owneractions as oa;
+    let json = |d: &oa::Done| serde_json::to_value(d).unwrap_or(serde_json::Value::Null);
+    let _storing = state.held_done.storing.lock().await;
+    let (agent_row, done) = match state.held_done.take(id, seq) {
+        oa::held::Take::Store(a, d) => (a, d),
+        oa::held::Take::Sent(d) => return Some(Ok(json(&d))),
+        oa::held::Take::None => return None,
+    };
+    // the agent may have withdrawn it, or its condition closed it, meanwhile
+    let open = oa::resolve::folded(state).await.open;
+    if !open.iter().any(|i| i.id == id) {
+        state.held_done.forget(id);
+        return Some(Err((StatusCode::CONFLICT, "it closed by itself meanwhile")));
+    }
+    let content = json(&done);
+    if !oa::resolve::put(state, &agent_row, oa::DONE_KIND, &content).await {
+        state.held_done.forget(id);
+        return Some(Err((StatusCode::INTERNAL_SERVER_ERROR, "database error")));
+    }
+    // an item waiting on this one is ready now (REQ-OWNERACT-007)
+    oa::resolve::refresh(state).await;
+    tracing::info!(id = %id, "owner action done, passed on");
+    Some(Ok(content))
+}
+
+/// The owner takes back a Done within its 10 s (REQ-OWNERACT-027): owner
+/// role, this origin, the session's CSRF token.
+async fn api_owner_action_undo(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let Some(login) = state.login.as_ref() else {
+        return plain(StatusCode::UNAUTHORIZED, "undo needs [auth]");
+    };
+    let Some((session, who)) = login.identity_of(&headers, crate::hub::now()) else {
+        return plain(StatusCode::UNAUTHORIZED, "sign in first");
+    };
+    let csrf = headers.get("x-warte-csrf").and_then(|v| v.to_str().ok());
+    if !same_origin(&headers) || csrf != Some(state.tokens.csrf_token(&session).as_str()) {
+        return plain(StatusCode::FORBIDDEN, "not from this page");
+    }
+    if who.role != crate::login::Role::Owner {
+        return plain(StatusCode::FORBIDDEN, "only the owner takes back a Done");
+    }
+    let Ok(req) = serde_json::from_slice::<OwnerActionDoneRequest>(&body) else {
+        return plain(StatusCode::UNPROCESSABLE_ENTITY, "not an undo request");
+    };
+    if !state.held_done.undo(&req.id) {
+        return plain(
+            StatusCode::CONFLICT,
+            "Too late: the agent has it. Reopen it under Recently closed.",
+        );
+    }
+    tracing::info!(user = %who.name, id = %req.id, "owner action undone");
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// The owner reopens an item they marked done by mistake (REQ-OWNERACT-016):
@@ -3942,6 +4057,18 @@ async fn api_agent_inbox(
     let mut items = vec![];
     if kinds.iter().any(|k| k == "ci-red.v1") {
         items.extend(crate::routing::inbox(&st, &owners, &mine, &rows, now));
+        // REQ-ROUTE-010: what escalated, for the coordinator
+        if state
+            .config
+            .routing
+            .as_ref()
+            .is_some_and(|c| c.coordinator == name)
+        {
+            let org = crate::routing::run::org_of(&state);
+            items.extend(crate::routing::place::coordinator_inbox(
+                &st, &owners, &mine, &org, &rows, now,
+            ));
+        }
     }
     if kinds.iter().any(|k| k == "flake-report.v1") {
         items.extend(crate::routing::flaky::inbox(&st.flake, &owners, &mine, now));
