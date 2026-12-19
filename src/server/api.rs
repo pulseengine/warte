@@ -3192,7 +3192,14 @@ async fn api_owner_action_done(
     };
     // the countdown on the page ended: pass on what is held, not this body
     if !req.hold {
-        match pass_on_held(&state, &req.id, None).await {
+        // in its own task: a page that leaves meanwhile must not stop it
+        // between taking the Done and storing it
+        let (s, id) = (state.clone(), req.id.clone());
+        let passed = tokio::spawn(async move { pass_on_held(&s, &id, None).await });
+        match passed.await.unwrap_or(Some(Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storing it stopped",
+        )))) {
             Some(Ok(content)) => return (StatusCode::CREATED, Json(content)).into_response(),
             Some(Err((code, e))) => return plain(code, e),
             // warte restarted meanwhile: storing a plain Done here would turn
@@ -3251,6 +3258,7 @@ async fn pass_on_held(
 ) -> Option<Result<serde_json::Value, (StatusCode, &'static str)>> {
     use crate::owneractions as oa;
     let json = |d: &oa::Done| serde_json::to_value(d).unwrap_or(serde_json::Value::Null);
+    let _storing = state.held_done.storing.lock().await;
     let (agent_row, done) = match state.held_done.take(id, seq) {
         oa::held::Take::Store(a, d) => (a, d),
         oa::held::Take::Sent(d) => return Some(Ok(json(&d))),

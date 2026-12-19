@@ -3137,3 +3137,131 @@ async fn a_done_is_held_on_the_server_survives_a_reload_and_can_be_undone() {
     }
     panic!("a held Done was not passed on without the page");
 }
+
+/// One held Done with the note "kept note", and a second connection that can
+/// keep the database busy so that storing has to wait.
+struct HeldDone {
+    s: Server,
+    owner: String,
+    csrf: String,
+    id: String,
+    db: sqlx::SqliteConnection,
+}
+
+impl HeldDone {
+    async fn new() -> Self {
+        use sqlx::Connection;
+        let (i, iss) = idp().await;
+        let s = serve(Some(cfg(&iss))).await;
+        register(&s, "a1", &s.reader).await;
+        let action = json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+            "machine": "build-host", "command": "gh pr merge 12 --squash",
+            "url": "https://github.com/example-org/tool/pull/12", "why": "every check passed",
+            "done_when": "pr-merged:example-org/tool#12", "posted_by": "a1"});
+        let (code, v) = post_owner_action(&s, "a1", &s.reader, &action).await;
+        assert_eq!(code, 201, "{v}");
+        let owner = sign_in(&s, &i, "u1", "d1").await;
+        let csrf = page_csrf(&owner_actions_page(&s, &owner).await);
+        let url = format!("sqlite://{}", s._dir.path().join("state.db").display());
+        let db = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        let id = v["id"].as_str().unwrap().to_string();
+        let h = HeldDone {
+            s,
+            owner,
+            csrf,
+            id,
+            db,
+        };
+        let hold = json!({"id": h.id, "note": "kept note", "hold": true});
+        assert_eq!(h.send(hold, 5000).await, Some(202));
+        h
+    }
+
+    /// The status, or None when the page left after `ms`.
+    async fn send(&self, body: Value, ms: u64) -> Option<u16> {
+        client()
+            .post(format!("{}/api/owner-actions/done", self.s.base))
+            .header("Cookie", &self.owner)
+            .header("X-Warte-CSRF", &self.csrf)
+            .header("Origin", &self.s.base)
+            .timeout(std::time::Duration::from_millis(ms))
+            .json(&body)
+            .send()
+            .await
+            .ok()
+            .map(|r| r.status().as_u16())
+    }
+
+    /// The page's countdown ended: pass on what is held.
+    async fn pass_on(&self, ms: u64) -> Option<u16> {
+        self.send(json!({"id": self.id, "held": true}), ms).await
+    }
+
+    async fn sql(&mut self, q: &'static str) {
+        sqlx::query(q).execute(&mut self.db).await.unwrap();
+    }
+
+    async fn stored(&mut self) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent_data WHERE content LIKE '%kept note%'")
+            .fetch_one(&mut self.db)
+            .await
+            .unwrap()
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-027
+#[tokio::test]
+async fn a_page_that_leaves_while_its_done_is_stored_loses_nothing() {
+    let mut h = HeldDone::new().await;
+    // reads wait too, so the page leaves before the write has started
+    h.sql("BEGIN EXCLUSIVE").await;
+    assert_eq!(h.pass_on(1000).await, None, "storing waits");
+    h.sql("ROLLBACK").await;
+    for _ in 0..100 {
+        if h.stored().await == 1 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the Done was lost");
+}
+
+// rivet: verifies REQ-OWNERACT-027
+#[tokio::test]
+async fn nobody_is_told_a_done_is_stored_before_it_is() {
+    let mut h = HeldDone::new().await;
+    h.sql("BEGIN IMMEDIATE").await;
+    let (first, second) = tokio::join!(h.pass_on(1500), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        h.pass_on(1000).await
+    });
+    assert_eq!((first, second), (None, None));
+    assert_eq!(h.stored().await, 0);
+    h.sql("ROLLBACK").await;
+    assert_eq!(h.pass_on(8000).await, Some(201));
+    assert_eq!(h.stored().await, 1, "stored once");
+}
+
+// rivet: verifies REQ-OWNERACT-027
+#[tokio::test]
+async fn a_done_that_could_not_be_stored_never_counts_as_stored() {
+    let mut h = HeldDone::new().await;
+    // storing fails, and the page has left before it does
+    h.sql("CREATE TRIGGER refuse BEFORE INSERT ON agent_data BEGIN SELECT RAISE(ABORT, 'x'); END")
+        .await;
+    h.sql("BEGIN IMMEDIATE").await;
+    assert_eq!(h.pass_on(1000).await, None);
+    h.sql("ROLLBACK").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let code = h.pass_on(8000).await;
+    assert!(matches!(code, Some(409 | 500)), "{code:?}");
+    assert_eq!(h.stored().await, 0);
+    let page = owner_actions_page(&h.s, &h.owner).await;
+    assert!(page.contains(&h.id) && !page.contains("data-held"), "open");
+    // it can be pressed again
+    h.sql("DROP TRIGGER refuse").await;
+    let again = json!({"id": h.id, "note": "kept note", "hold": true});
+    assert_eq!(h.send(again, 5000).await, Some(202));
+    assert_eq!(h.pass_on(8000).await, Some(201));
+    assert_eq!(h.stored().await, 1);
+}

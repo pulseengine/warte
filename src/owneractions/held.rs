@@ -42,6 +42,9 @@ pub enum Take {
 #[derive(Default)]
 pub struct Book {
     inner: Mutex<(u64, BTreeMap<String, Entry>)>,
+    /// Taken while one is taken and stored, so a second caller hears "passed
+    /// on" only once it is stored.
+    pub storing: tokio::sync::Mutex<()>,
 }
 
 impl Book {

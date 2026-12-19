@@ -12,7 +12,8 @@ use std::process::Command;
 #[derive(Debug, Clone)]
 pub struct Analysis {
     pub head_sha: String,
-    /// (path, content before, content after), each side None when absent.
+    /// (path, content before, content after), each side None when absent;
+    /// both None when the file cannot be read.
     pub files: Vec<(String, Option<String>, Option<String>)>,
     pub diff: String,
     /// Lines added plus removed under .github/workflows.
@@ -219,14 +220,22 @@ impl Scratch {
     }
 
     fn analysis(self, base_sha: &str, head: String) -> Result<Analysis, String> {
-        let names = self.git(&["diff", "--no-renames", "--name-only", "-z", base_sha, &head])?;
+        let names =
+            self.git_raw(&["diff", "--no-renames", "--name-only", "-z", base_sha, &head])?;
+        if !names.status.success() {
+            return Err("git diff failed".into());
+        }
         let mut files = Vec::new();
-        for path in names.split('\0').filter(|s| !s.is_empty()) {
-            files.push((
-                path.to_string(),
-                self.show(base_sha, path),
-                self.show(&head, path),
-            ));
+        for raw in names.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+            // a name that is not UTF-8 cannot be read
+            files.push(match std::str::from_utf8(raw) {
+                Ok(path) => (
+                    path.to_string(),
+                    self.show(base_sha, path),
+                    self.show(&head, path),
+                ),
+                Err(_) => (String::from_utf8_lossy(raw).into_owned(), None, None),
+            });
         }
         let num = self.git(&[
             "diff",

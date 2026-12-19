@@ -55,7 +55,13 @@ pub fn is_workflow(path: &str) -> bool {
 pub fn delta(changes: &[Change<'_>]) -> Vec<Flag> {
     let mut out = Vec::new();
     for c in changes {
-        if is_workflow(c.path) {
+        if c.old.is_none() && c.new.is_none() {
+            out.push(flag(
+                Level::Red,
+                c.path,
+                "cannot be read, so warte checked nothing in it",
+            ));
+        } else if is_workflow(c.path) {
             workflow(c, &mut out);
         } else if c.path.starts_with(".github/") {
             out.push(flag(
@@ -104,7 +110,6 @@ fn workflow(c: &Change<'_>, out: &mut Vec<Flag>) {
         (Err(_), Ok(n)) => (None, n),
     };
     match (&old, &new) {
-        (None, None) => out.push(flag(Level::Red, f, "cannot be read; its name is not UTF-8")),
         (None, Some(_)) => out.push(flag(Level::Amber, f, "adds a workflow")),
         (Some(_), None) => {
             out.push(flag(

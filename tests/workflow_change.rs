@@ -705,6 +705,66 @@ mod bundles {
         );
         assert_eq!(a.workflow_lines, 2 * CI.lines().count());
 
+        // A file that cannot be read is flagged red.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            git(&src, &["checkout", "-q", "-B", "wf", &base]);
+            let blob = |body: &str| {
+                std::fs::write(t.path().join("blob"), body).unwrap();
+                let f = t.path().join("blob");
+                git(&src, &["hash-object", "-w", f.to_str().unwrap()])
+            };
+            for (body, name) in [
+                (widened.as_str(), &b".github/workflows/x\xff.yml"[..]),
+                (CI, ".github/workflows/x\u{fffd}.yml".as_bytes()),
+            ] {
+                let mut entry = format!("100644,{},", blob(body)).into_bytes();
+                entry.extend_from_slice(name);
+                let o = Command::new("git")
+                    .current_dir(&src)
+                    .args(["update-index", "--add", "--cacheinfo"])
+                    .arg(std::ffi::OsStr::from_bytes(&entry))
+                    .output()
+                    .unwrap();
+                assert!(o.status.success(), "{o:?}");
+            }
+            git(
+                &src,
+                &[
+                    "-c",
+                    "gpg.format=ssh",
+                    "-c",
+                    &sk,
+                    "commit",
+                    "-q",
+                    "-S",
+                    "-m",
+                    "name",
+                ],
+            );
+            let b = t.path().join("name.bundle");
+            git(
+                &src,
+                &["bundle", "create", "-q", b.to_str().unwrap(), &range],
+            );
+            let a = scratch("n")
+                .analyse(
+                    Base::LocalForTests(&src),
+                    &base,
+                    &std::fs::read(&b).unwrap(),
+                    &signers,
+                )
+                .unwrap();
+            assert_eq!(a.files.len(), 2);
+            let red = delta_of(&a)
+                .into_iter()
+                .filter(|f| f.what.contains("cannot be read"))
+                .count();
+            assert_eq!(red, 1, "{:?}", delta_of(&a));
+            git(&src, &["reset", "-q", "--hard", &base]);
+        }
+
         // Unsigned, or signed by a key not in the list.
         let unsigned = commit("unsigned", None, &widened);
         let e = scratch("u")
