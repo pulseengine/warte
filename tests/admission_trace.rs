@@ -178,4 +178,41 @@ fn local_reads_the_branch_against_the_default_branch() {
     std::fs::write(d.join("src/lib.rs"), "fn f() { }\n").unwrap();
     git(&["commit", "-q", "-am", "cite it (REQ-PARSE-002)"]);
     assert!(!trace::local(d).unwrap().0.missing());
+    // a moved file is listed under its old and its new path
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["checkout", "-q", "-b", "chore/move"]);
+    std::fs::create_dir(d.join("docs")).unwrap();
+    git(&["mv", "src/lib.rs", "docs/example.txt"]);
+    git(&["commit", "-q", "-m", "move it"]);
+    let (t, _) = trace::local(d).unwrap();
+    assert_eq!(t.code, vec!["src/lib.rs".to_string()]);
+    assert!(t.missing());
+}
+
+// rivet: verifies REQ-QUEUE-006
+#[test]
+fn local_reads_a_file_name_with_an_umlaut() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["checkout", "-q", "-b", "feat/umlaut"]);
+    std::fs::create_dir(d.join("src")).unwrap();
+    std::fs::write(d.join("src/pr\u{fc}fung.rs"), "fn f() {}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "add it"]);
+    let (t, _) = trace::local(d).unwrap();
+    assert_eq!(t.code, vec!["src/pr\u{fc}fung.rs".to_string()]);
 }

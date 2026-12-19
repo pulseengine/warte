@@ -104,6 +104,7 @@ fn workflow(c: &Change<'_>, out: &mut Vec<Flag>) {
         (Err(_), Ok(n)) => (None, n),
     };
     match (&old, &new) {
+        (None, None) => out.push(flag(Level::Red, f, "cannot be read; its name is not UTF-8")),
         (None, Some(_)) => out.push(flag(Level::Amber, f, "adds a workflow")),
         (Some(_), None) => {
             out.push(flag(
