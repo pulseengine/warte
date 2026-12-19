@@ -430,6 +430,28 @@ artifacts:
       - type: satisfies
         target: SC-001
 
+  - id: REQ-API-008
+    type: requirement
+    title: Concurrent registrations of one name make one agent, and a duplicate merges without losing data
+    status: implemented
+    release: v1.6.85
+    description: "On 2026-12-17 a hub held three agent rows of one name, created within one minute: registration read the newest row by name and inserted when none was found, as two statements, so concurrent calls each inserted. The token wrote under one row and heartbeats under another, and routing found the repository contested. POST /api/agents/register SHALL create a row only by a single statement that checks for the name, so any number of concurrent registrations of one name leave one row and return its id to every caller. `warte agents merge <from> --into <into> --reason r`, run on the host and never over HTTP, SHALL move every agent_data row of <from> to <into> and remove the agent row <from> in one transaction, deleting no data row; it SHALL refuse equal ids, unknown ids, rows of different names and a <from> holding access policies, and log id, name, merged_into, rows moved and reason to agents-removed.jsonl. The routing warning for a contested repository SHALL name the agent row ids and be logged once per change of that set. Memory: one map of contested repositories to row ids."
+    links:
+      - type: refines
+        target: REQ-API-006
+      - type: satisfies
+        target: SC-001
+
+  - id: TEST-API-008
+    type: verification
+    title: Eight concurrent registrations leave one row; merge moves data and refuses planted bad inputs
+    status: implemented
+    release: v1.6.85
+    description: "tests/agent_merge.rs. concurrent_registrations_of_one_name_make_one_row: 5 rounds of 8 concurrent registrations on a file database; each round leaves exactly one row and every caller gets its id. Fails on the previous registration code (checked: FAILED at the row count). merge_moves_the_data_and_removes_only_the_duplicate_row: 3 data rows move to the kept row (4 in all), only the duplicate's agent row goes, the log line carries merged_into and data_rows_moved; planted refusals (access policy, different name, same id, unknown from, unknown into, empty and multi-line reason) each exit 1 and change nothing."
+    links:
+      - type: verifies
+        target: REQ-API-008
+
   # --- CLI ---
   - id: REQ-CLI-001
     type: requirement
