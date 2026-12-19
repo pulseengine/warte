@@ -912,6 +912,7 @@ pub fn spawn(
     cfg: BriefingConfig,
     hub: Option<crate::hub::Hub>,
     costs: Option<std::sync::Arc<crate::costs::Costs>>,
+    routing: Option<crate::routing::Shared>,
 ) {
     tokio::spawn(async move {
         let client = github::Client::new(&cfg.api_url);
@@ -925,6 +926,7 @@ pub fn spawn(
                     &cfg,
                     hub.as_ref(),
                     costs.as_deref(),
+                    routing.as_ref(),
                     &start,
                     &until,
                     now,
@@ -946,12 +948,15 @@ pub fn spawn(
     });
 }
 
-/// The facts of one period.
+/// The facts of one period. `routing` holds the branches looked up for runs
+/// whose records came without one (REQ-ROUTE-008).
+#[allow(clippy::too_many_arguments)]
 pub async fn build(
     c: &github::Client,
     cfg: &BriefingConfig,
     hub: Option<&crate::hub::Hub>,
     costs: Option<&crate::costs::Costs>,
+    routing: Option<&crate::routing::Shared>,
     from: &str,
     until: &str,
     now: i64,
@@ -961,7 +966,7 @@ pub async fn build(
     if let Some(h) = hub {
         let h = h.clone();
         let (a, b) = (from.to_string(), until.to_string());
-        let recs = tokio::task::spawn_blocking(move || h.ledger_days(&a, &b))
+        let mut recs = tokio::task::spawn_blocking(move || h.ledger_days(&a, &b))
             .await
             .unwrap_or_default();
         for (repo, (runs, failed)) in ci_facts(&recs, &public) {
@@ -978,13 +983,17 @@ pub async fn build(
             r.ci_runs = runs;
             r.ci_failed_jobs = failed;
         }
-        let (red, unplaced) = red_runs(&recs, &public, &f.default_branches);
-        f.red = red;
-        if unplaced > 0 {
-            f.gaps.push(format!(
-                "{unplaced} push job(s) carry no branch (an older agent): a red main among them is not shown"
-            ));
-        }
+        let known = routing
+            .and_then(|r| r.lock().ok().map(|s| s.branches.clone()))
+            .unwrap_or_default();
+        crate::routing::place::fill(&mut recs, &known);
+        f.red = red_runs(&recs, &public, &f.default_branches).0;
+        // REQ-ROUTE-009: also below the share that tells the coordinator
+        let (asks, of) = crate::routing::place::undecided(&recs, &public, &f.default_branches);
+        f.gaps.extend(crate::routing::place::gap_line(&asks, of));
+        let repos = crate::routing::place::no_default(&recs, &public, &f.default_branches);
+        f.gaps
+            .extend(crate::routing::place::no_default_line(&repos));
     }
     f.tokens = costs
         .and_then(|c| c.latest())

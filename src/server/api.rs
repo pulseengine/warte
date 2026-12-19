@@ -4049,6 +4049,18 @@ async fn api_agent_inbox(
     let mut items = vec![];
     if kinds.iter().any(|k| k == "ci-red.v1") {
         items.extend(crate::routing::inbox(&st, &owners, &mine, &rows, now));
+        // REQ-ROUTE-010: what escalated, for the coordinator
+        if state
+            .config
+            .routing
+            .as_ref()
+            .is_some_and(|c| c.coordinator == name)
+        {
+            let org = crate::routing::run::org_of(&state);
+            items.extend(crate::routing::place::coordinator_inbox(
+                &st, &owners, &mine, &org, &rows, now,
+            ));
+        }
     }
     if kinds.iter().any(|k| k == "flake-report.v1") {
         items.extend(crate::routing::flaky::inbox(&st.flake, &owners, &mine, now));
