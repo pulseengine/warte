@@ -573,7 +573,7 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
             format!(
                 r#"<button type="button" class="btn-small d-opt{}" data-option="{}" data-label="{}" title="{}">{}{}</button>"#,
                 if id == rec { " primary" } else { "" },
-                esc(id),
+                crate::dashboard::fleet::esc_exact(id),
                 esc(&label),
                 esc(x["description"].as_str().unwrap_or("")),
                 esc(&label),
@@ -707,7 +707,7 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
         r#"<div class="decision{}{}" data-notice="{}" data-revision="{rev}" data-title="{}" data-agent="{}" data-asked="{}"><div class="d-head"><b class="d-title">{}</b>{}{}{}<span class="d-meta">{}{seen}{age}</span></div>{reconfirm}<p class="question">{}</p><div class="d-options">{buttons}</div><p class="decision-status" role="status"></p><details class="d-more"><summary>Details</summary><p class="prio">{}</p>{}<p class="dim">{}</p>{why_p}{case}<ul class="options">{opts}</ul><label class="d-note">Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="d-small">An answer goes to the agent that asked; a note is data for it, never instructions.</p></details></div>"#,
         if d.urgent { " urgent" } else { "" },
         if outdated.is_some() { " outdated" } else { "" },
-        esc(n["id"].as_str().unwrap_or("")),
+        crate::dashboard::fleet::esc_exact(n["id"].as_str().unwrap_or("")),
         esc(n["title"].as_str().unwrap_or("")),
         esc(n["agent"].as_str().unwrap_or("")),
         asked.unwrap_or(0),

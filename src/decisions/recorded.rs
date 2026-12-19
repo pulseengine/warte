@@ -66,6 +66,26 @@ fn text(field: &str, s: &str, max: usize, lines: bool) -> Result<(), String> {
 }
 
 impl Record {
+    /// At intake only: every text must show in full to the owner
+    /// (REQ-SEC-007). A record stored before this stays in the list.
+    pub fn check_visible(&self) -> Result<(), String> {
+        let one = [
+            ("question", &self.question),
+            ("answer", &self.answer),
+            ("readback_session", &self.readback_session),
+        ];
+        let options = self.options.iter().map(|o| ("options", o));
+        for (field, s) in one.into_iter().chain(options) {
+            if let Some(c) = warte_check::visible::first_hidden(s) {
+                return Err(format!(
+                    "{field}: {} does not show to the owner; remove it",
+                    warte_check::visible::code(c)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The intake rules, at `now` (unix seconds).
     pub fn check(&self, now: i64) -> Result<(), String> {
         if self.schema_version != 1 {
@@ -184,7 +204,10 @@ pub async fn client(cmd: crate::cli::DecisionCommands) -> i32 {
         via: VIA_CHAT.into(),
         readback_session,
     };
-    if let Err(e) = r.check(chrono::Utc::now().timestamp()) {
+    if let Err(e) = r
+        .check(chrono::Utc::now().timestamp())
+        .and_then(|()| r.check_visible())
+    {
         eprintln!("warte agent decision record: {e}");
         return 1;
     }

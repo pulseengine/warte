@@ -4,6 +4,8 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 
 ## Unreleased
 
+- **Text you act on shows in full** (REQ-SEC-007). warte refuses an owner action that contains a character that would not show on the page, and names the field and the character. Where such a character is in a decision or in an item stored earlier, the page shows its code, for example `[U+200B]`; a copied command carries the code too. Most text in other languages and emoji are unaffected; `docs/topics/owner-actions.md` lists the exceptions.
+
 - **My actions keeps its tabs after a refresh, and a refresh no longer takes over another view** (REQ-OWNERACT-026). When the list refreshed itself, all four tabs' lists showed at once and clicking a tab changed nothing until the view was opened again. And when another view was opened while a refresh was loading, My actions came back in its place.
 
 - **A kept-alive job that runs again is no longer a failed job** (REQ-PROBE-022). launchd restarts a job with KeepAlive whenever it exits, so the exit it reports while the job runs is the previous run's. The drift findings flagged such jobs (an ssh tunnel restarted after exit 255) as failed. They now raise no finding, and the Machines view shows them as running with the last restart's exit. A kept-alive job that is not running still raises one, and so does any other job whose last run failed. A conditional KeepAlive (restart only after a failed exit) counts as kept alive. The probe samples every 60 s, so a job that crashes within seconds of each start can be seen running and pass; a restart-rate rule would need the probe to read launchd's run count. Reports from older probes carry the fields this needs, so the change takes effect when the hub updates.

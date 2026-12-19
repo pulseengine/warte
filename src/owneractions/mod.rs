@@ -697,7 +697,7 @@ pub fn ranked_view(
                         .map(|cmd| {
                             format!(
                                 r#"<pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{computer}{marks}</p>"#,
-                                esc(cmd)
+                                esc(&warte_check::visible::shown_command(cmd))
                             )
                         })
                         .unwrap_or_default();

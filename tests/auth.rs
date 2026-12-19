@@ -3023,3 +3023,156 @@ async fn only_the_posting_agents_own_read_marks_a_pickup() {
     assert_eq!(not_yet(&page), 0, "{page}");
     assert_eq!(page.matches(r#"class="pickup ok""#).count(), 2, "{page}");
 }
+
+// rivet: verifies REQ-SEC-007
+#[tokio::test]
+async fn what_the_owner_would_not_see_is_refused_when_posted_and_shown_when_stored() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let a1 = register(&s, "a1", &s.reader).await;
+    let action = |command: &str, why: &str| {
+        json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+            "machine": "build-host", "command": command,
+            "url": "https://github.com/example-org/tool/pull/12", "why": why,
+            "done_when": "pr-merged:example-org/tool#12", "posted_by": "a1"})
+    };
+    let notice = |title: &str, label: &str| {
+        json!({"schema_version": 2, "id": "n1", "revision": 1, "agent": "a1",
+            "kind": "needs-decision", "title": title, "question": "Which one?",
+            "options": [{"id": "a", "label": label}, {"id": "b", "label": "B"}],
+            "status": "open", "created_at": chrono::Utc::now().to_rfc3339()})
+    };
+    let data = |kind: &'static str, content: String| {
+        let r = client()
+            .post(format!("{}/api/agents/{a1}/data", s.base))
+            .bearer_auth(&s.reader)
+            .json(&json!({"data_type": kind, "content": content}))
+            .send();
+        async move {
+            let r = r.await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    const CMD: &str = "gh pr merge 12 --squash";
+    for c in ['\u{202e}', '\u{200b}', '\u{2066}', '\u{e0041}', '\u{a0}'] {
+        let code = format!("U+{:04X}", c as u32);
+        let bad = action(&format!("{CMD}{c}"), "every check passed");
+        let (got, v) = post_owner_action(&s, "a1", &s.reader, &bad).await;
+        assert_eq!(got, 422, "{code} in a command: {v}");
+        let v = v.to_string();
+        assert!(v.contains("command") && v.contains(&code), "{v}");
+        // the generic route applies the same rule
+        let stored = json!({"id": "oa-x", "received_at": "2026-12-19T00:00:00Z"});
+        let mut row = bad.clone();
+        row.as_object_mut()
+            .unwrap()
+            .extend(stored.as_object().unwrap().clone());
+        assert_eq!(
+            data("owner-action.v1", row.to_string()).await.0,
+            422,
+            "{code}"
+        );
+        if c == '\u{a0}' {
+            continue; // a space that shows is fine outside a command
+        }
+        let (got, _) =
+            post_owner_action(&s, "a1", &s.reader, &action(CMD, &format!("why{c}"))).await;
+        assert_eq!(got, 422, "{code} in why");
+    }
+    // written as a JSON escape it is the same character
+    let escaped = action(CMD, "why")
+        .to_string()
+        .replace("--squash", "--squash\\u202e");
+    assert!(escaped.is_ascii());
+    let (got, t) = data("owner-action.v1", escaped).await;
+    assert!(got == 422 && t.contains("command: U+202E"), "{got} {t}");
+    // ordinary text passes, other languages and an emoji included
+    let why = "Grüße ⚠\u{fe0f} 日本語";
+    let (got, v) = post_owner_action(&s, "a1", &s.reader, &action(CMD, why)).await;
+    assert_eq!(got, 201, "{v}");
+    let (got, t) = data(
+        "notice.v1",
+        notice("Pick the transport ⚠\u{fe0f}", "A").to_string(),
+    )
+    .await;
+    assert_eq!(got, 201, "{t}");
+
+    // stored before the rule: on the page the characters show as their codes
+    use sqlx::Connection;
+    let url = format!("sqlite://{}", s._dir.path().join("state.db").display());
+    let mut db = sqlx::SqliteConnection::connect(&url).await.unwrap();
+    for (from, to) in [
+        ("--squash", "--squash\u{a0}\u{202e}\u{e0041}"),
+        ("Pick the transport", "Pick\u{200b} the transport"),
+    ] {
+        let r = sqlx::query("UPDATE agent_data SET content = replace(content, ?, ?)")
+            .bind(from)
+            .bind(to)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        assert!(r.rows_affected() > 0);
+    }
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(
+        page.contains("gh pr merge 12 --squash[U+00A0][U+202E][U+E0041]</code>"),
+        "{page}"
+    );
+    assert!(page.contains("Pick[U+200B] the transport"), "{page}");
+    assert!(page.contains(why), "{page}");
+    for c in ['\u{202e}', '\u{e0041}', '\u{200b}'] {
+        assert!(!page.contains(c), "{c:?} is still in the page");
+    }
+
+    // a decision recorded from chat and a withdraw reason: the same rule
+    let record = json!({"schema_version": 1, "id": "chat-1", "question": "Ship\u{202e} it?",
+        "options": [], "answer": "yes", "decided_at": chrono::Utc::now().to_rfc3339(),
+        "via": "chat (coordinator)", "readback_session": "readback-1"});
+    let reason = json!({"id": "x", "reason": "no longer\u{200b} needed"});
+    let (code, t) = post_record(&s, "coord", &s.recorder, &record).await;
+    assert!(code == 422 && t.contains("question: U+202E"), "{code} {t}");
+    let (code, v) = post_withdraw(&s, "a1", &s.reader, &reason).await;
+    let v = v.to_string();
+    assert!(code == 422 && v.contains("reason: U+200B"), "{code} {v}");
+
+    // a stored option id with such a character can still be answered
+    sqlx::query("UPDATE agent_data SET content = replace(content, ?, ?)")
+        .bind(r#""id":"a""#)
+        .bind("\"id\":\"a\u{200b}\"")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let page = decisions_page(&s, &owner).await;
+    let option = page.split(r#"data-option=""#).nth(1).unwrap();
+    let option = option.split('"').next().unwrap();
+    assert_eq!(option, "a\u{200b}");
+    // and the owner's note reaches the agent as it was written
+    let note = "go\u{200b} ahead";
+    let body = json!({"notice_id": "n1", "revision": 1, "option_id": option, "note": note});
+    let csrf = page_csrf(&page);
+    let (code, t) = post_answer(&s, &owner, Some(&csrf), Some("http://SELF"), &body).await;
+    assert!((200..300).contains(&code), "{code} {t}");
+    let v: Value = client()
+        .get(format!(
+            "{}/api/agents/{a1}/data?data_type=answer.v1",
+            s.base
+        ))
+        .bearer_auth(&s.reader)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let got: Value = serde_json::from_str(v["data"][0]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (got["note"].as_str(), got["option_id"].as_str()),
+        (Some(note), Some(option))
+    );
+    // the agent's client sends the answered card back with that note in it
+    let mut card = notice("Pick the transport", "A");
+    card["status"] = json!("answered");
+    card["answer"] = got;
+    assert_eq!(data("notice.v1", card.to_string()).await.0, 201);
+}
