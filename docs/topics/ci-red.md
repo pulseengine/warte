@@ -103,6 +103,12 @@ carries `"test": true` and shows in no view. If it does not arrive, or no test
 ran for 26 hours, the coordinator's inbox gets `ci-red-self-test` with the
 reason, and the attention strip says that warte may miss a red main.
 
+A passed test is shown nowhere, and it does not prove that a notice can be
+sent: when the test run already carries its branch, warte needs no GitHub
+token for it, so a token that stopped working goes unnoticed. The test can
+also report a problem when there is none: when no successful push of the last
+7 days, or none of the ten newest, was on a default branch.
+
 ## On the agent: `warte agent inbox` and `warte agent ack`
 
 Seam notice-warte/ci-red. The session start hook calls warte's CLI with the
