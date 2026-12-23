@@ -3728,10 +3728,12 @@ async fn a_done_is_held_on_the_server_survives_a_reload_and_can_be_undone() {
             .find(|x| x["id"] == id)
             .map(|x| x["state"].as_str().expect("a state").to_string())
     };
+    let mut seqs = vec![];
     for id in &ids {
         let body = json!({"id": id, "outcome": "failed", "note": "stale info", "hold": true});
         let r = send("done", body, csrf.clone()).await.unwrap();
         assert_eq!(r.status().as_u16(), 202);
+        seqs.push(r.json::<Value>().await.unwrap()["seq"].clone());
     }
     // a reload shows both, and the agent has not been told
     let page = owner_actions_page(&s, &owner).await;
@@ -3741,33 +3743,56 @@ async fn a_done_is_held_on_the_server_survives_a_reload_and_can_be_undone() {
         .unwrap()
         .contains("stale info"));
     // Undo: not without the page's token; then the mark goes, and it is open
-    let r = send("undo", json!({"id": ids[0]}), "x".into())
+    let r = send("undo", json!({"id": ids[0], "seq": seqs[0]}), "x".into())
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 403);
+    // a tab opened before presses had numbers names none: its Undo works too
     let r = send("undo", json!({"id": ids[0]}), csrf.clone())
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 204);
-    let r = send("undo", json!({"id": ids[0]}), csrf.clone())
+    let r = send("undo", json!({"id": ids[0], "seq": seqs[0]}), csrf.clone())
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 409, "nothing left to undo");
+    let said = r.text().await.unwrap();
+    assert!(said.contains("undone already"), "{said}");
     let page = owner_actions_page(&s, &owner).await;
     assert_eq!(page.matches(r#"data-outcome="failed""#).count(), 1);
     // the page's countdown ends but nothing is held, as after a restart of
     // warte: refused and still open, never stored as a plain Done
-    let r = send("done", json!({"id": ids[0], "held": true}), csrf.clone())
-        .await
-        .unwrap();
+    let r = send(
+        "done",
+        json!({"id": ids[0], "held": true, "seq": seqs[0]}),
+        csrf.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(r.status().as_u16(), 409);
     assert!(r.text().await.unwrap().contains("still open"));
     let now = list_owner_actions(&s, "a1", &s.reader).await;
     assert_eq!(status(&now, &ids[0]), status(&before, &ids[0]));
-    // the countdown ends: the held note is stored, not this body
-    let r = send("done", json!({"id": ids[1], "held": true}), csrf.clone())
-        .await
-        .unwrap();
+    // undone and pressed again: the countdown of the first press passes
+    // nothing on
+    let r = send("undo", json!({"id": ids[1], "seq": seqs[1]}), csrf.clone()).await;
+    assert_eq!(r.unwrap().status().as_u16(), 204);
+    let body = json!({"id": ids[1], "outcome": "failed", "note": "stale info", "hold": true});
+    let r = send("done", body, csrf.clone()).await.unwrap();
+    let again = r.json::<Value>().await.unwrap()["seq"].clone();
+    let page = owner_actions_page(&s, &owner).await;
+    let first = json!({"id": ids[1], "held": true, "seq": seqs[1]});
+    let r = send("done", first.clone(), csrf.clone()).await.unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    // and its Undo does not take back the later press
+    let r = send("undo", first, csrf.clone()).await.unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    assert_ne!(seqs[1], again);
+    assert!(page.contains(&format!(r#"data-seq="{again}""#)), "{page}");
+    // the countdown of a tab opened before presses had numbers ends: the held
+    // note is stored, not this body
+    let body = json!({"id": ids[1], "held": true});
+    let r = send("done", body, csrf.clone()).await.unwrap();
     assert_eq!(r.status().as_u16(), 201);
     let v: Value = r.json().await.unwrap();
     assert_eq!(
@@ -3779,7 +3804,7 @@ async fn a_done_is_held_on_the_server_survives_a_reload_and_can_be_undone() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 201);
-    let r = send("undo", json!({"id": ids[1]}), csrf.clone())
+    let r = send("undo", json!({"id": ids[1], "seq": again}), csrf.clone())
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 409);
@@ -3816,6 +3841,8 @@ struct HeldDone {
     owner: String,
     csrf: String,
     id: String,
+    /// The press, as the page names it.
+    seq: u64,
     db: sqlx::SqliteConnection,
 }
 
@@ -3836,15 +3863,19 @@ impl HeldDone {
         let url = format!("sqlite://{}", s._dir.path().join("state.db").display());
         let db = sqlx::SqliteConnection::connect(&url).await.unwrap();
         let id = v["id"].as_str().unwrap().to_string();
-        let h = HeldDone {
+        let mut h = HeldDone {
             s,
             owner,
             csrf,
             id,
+            seq: 0,
             db,
         };
         let hold = json!({"id": h.id, "note": "kept note", "hold": true});
         assert_eq!(h.send(hold, 5000).await, Some(202));
+        let page = owner_actions_page(&h.s, &h.owner).await;
+        let seq = page.split(r#"data-seq=""#).nth(1).expect("a press");
+        h.seq = seq.split('"').next().unwrap().parse().unwrap();
         h
     }
 
@@ -3865,7 +3896,8 @@ impl HeldDone {
 
     /// The page's countdown ended: pass on what is held.
     async fn pass_on(&self, ms: u64) -> Option<u16> {
-        self.send(json!({"id": self.id, "held": true}), ms).await
+        self.send(json!({"id": self.id, "held": true, "seq": self.seq}), ms)
+            .await
     }
 
     async fn sql(&mut self, q: &'static str) {
@@ -3933,6 +3965,10 @@ async fn a_done_that_could_not_be_stored_never_counts_as_stored() {
     h.sql("DROP TRIGGER refuse").await;
     let again = json!({"id": h.id, "note": "kept note", "hold": true});
     assert_eq!(h.send(again, 5000).await, Some(202));
+    assert_eq!(h.pass_on(5000).await, Some(409), "the first press");
+    let page = owner_actions_page(&h.s, &h.owner).await;
+    let new = page.split(r#"data-seq=""#).nth(1).unwrap();
+    h.seq = serde_json::from_str(new.split('"').next().unwrap()).unwrap();
     assert_eq!(h.pass_on(8000).await, Some(201));
     assert_eq!(h.stored().await, 1);
 }

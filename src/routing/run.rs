@@ -220,23 +220,30 @@ async fn place_runs(
 /// The daily planted red run (REQ-ROUTE-011): a real push as the collector
 /// delivered it, failed and renamed to the test repository, goes through the
 /// lookup, the rule, the step, the stored notice and the inbox. Nothing of it
-/// enters the real state. Err says where it got lost.
+/// enters the real state, except the branches GitHub named, so the next try
+/// asks about other runs. It always reads one run from GitHub, so a pass also
+/// proves that warte's token works. Err says where it got lost; Ok(false) is
+/// no run to test with, so nothing was checked.
 async fn self_test(
     state: &crate::server::AppState,
     r: &mut Reader<'_>,
     org: &str,
     w: &crate::dashboard::RedInputs,
-    known: &place::Branches,
+    known: &mut place::Branches,
     coordinator: Option<&str>,
     now: i64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let to = coordinator.ok_or("no coordinator agent is registered")?;
-    let found = place::templates(&w.recs, &w.public, known, now - 7 * super::DAY_S);
-    if found.is_empty() {
-        return Err("the ledger has no finished push of the last 7 days".into());
-    }
+    let found = place::templates(
+        &w.recs,
+        &w.public,
+        &w.defaults,
+        known,
+        now - 7 * super::DAY_S,
+    );
     let test = place::TEST_REPO.to_string();
     let owners = [(test.clone(), to.to_string())].into();
+    let (mut refused, mut gone, mut named) = (0, 0, 0);
     for (repo, run, recs) in found {
         let Some(default) = w.defaults.get(&repo) else {
             continue;
@@ -244,12 +251,22 @@ async fn self_test(
         let public = [test.clone()].into();
         let defaults = [(test.clone(), default.clone())].into();
         let mut recs = place::plant(&recs);
-        // a record that came without its branch makes this a real read
+        // one refused read is no fault yet: the next run may answer
+        let Some(b) = r.branch(org, &repo, run).await else {
+            refused += 1;
+            if refused == 3 {
+                break;
+            }
+            continue;
+        };
+        if b.is_empty() {
+            gone += 1; // GitHub no longer has it, which proves nothing
+            continue;
+        }
+        named += 1;
+        known.insert(run, b.clone());
+        // only a record that came without its branch needs the answer
         if !place::undecided(&recs, &public, &defaults).0.is_empty() {
-            let b = r
-                .branch(org, &repo, run)
-                .await
-                .ok_or("GitHub did not answer for a run's branch")?;
             for x in recs.iter_mut() {
                 x.br = Some(b.clone());
             }
@@ -284,12 +301,18 @@ async fn self_test(
             .collect();
         let seen = super::inbox(&st, &owners, &[to.to_string()].into(), &back, now);
         return if back.len() == 1 && seen.len() == 1 {
-            Ok(())
+            Ok(true)
         } else {
             Err("the notice is not in the inbox".into())
         };
     }
-    Err("no recent push to a default branch to test with".into())
+    if refused > 0 {
+        return Err("GitHub did not answer for a run's branch".into());
+    }
+    if gone > 0 && named == 0 {
+        return Err("GitHub knows none of the runs it was asked about".into());
+    }
+    Ok(false)
 }
 
 /// A GET to GitHub's API; the only verb this module sends to it.
@@ -465,21 +488,24 @@ async fn pass(
             &mut reader,
             &org,
             &w,
-            &branches,
+            &mut branches,
             coordinator.as_deref(),
             now,
         )
         .await;
         st.check.tried_at = Some(now);
-        if r.is_ok() {
+        if r == Ok(true) {
             st.check.ok_at = Some(now);
         }
+        st.check.idle = r == Ok(false);
         st.check.why = r.err();
         if let Some(why) = &st.check.why {
             tracing::error!(why = %why, "routing: the planted red main did not arrive");
         }
+        st.branches = branches.clone();
         // kept even when the pass ends early below
         if let Ok(mut s) = shared.lock() {
+            s.branches = branches.clone();
             s.check = st.check.clone();
         }
     }

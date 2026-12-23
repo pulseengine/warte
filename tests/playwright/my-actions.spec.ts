@@ -48,7 +48,7 @@ async function open(page: Page, html: string) {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: html });
     if (path.startsWith("/api/")) {
-      return route.fulfill({ status: 201, contentType: "application/json", body: "{}" });
+      return route.fulfill({ status: 201, contentType: "application/json", body: '{"seq": 7}' });
     }
     return route.fulfill({ status: 404, body: "" });
   });
@@ -205,7 +205,7 @@ test.describe("A finished chore keeps its place", () => {
     await page.clock.runFor(11_000);
     await expect(first.locator(".oa-stub-text")).toContainText("Didn't work");
     // held at once, then passed on when the countdown ends (REQ-OWNERACT-027)
-    expect(sent).toEqual([{ id, outcome: "failed", note: "error: stale info\nrejected", hold: true }, { id, held: true }]);
+    expect(sent).toEqual([{ id, outcome: "failed", note: "error: stale info\nrejected", hold: true }, { id, held: true, seq: 7 }]);
     // the poll lands with a changed list: only the bar, the stub stays
     await page.clock.runFor(51_000);
     await expect(page.locator(".oa-new")).toBeVisible();
@@ -323,7 +323,7 @@ test.describe("My actions with the htmx warte serves", () => {
 test.describe("A Done that warte still holds", () => {
   const id = BODY.match(/<li class="owner-action[^"]*" data-id="([^"]+)"/)![1];
   const held = (left: number, outcome: string) =>
-    PAGE.replace(` data-id="${id}"`, ` data-id="${id}" data-held="${left}" data-outcome="${outcome}"`).replace(
+    PAGE.replace(` data-id="${id}"`, ` data-id="${id}" data-held="${left}" data-seq="7" data-outcome="${outcome}"`).replace(
       "</head>",
       `<style>${CSS}</style></head>`,
     );
@@ -349,7 +349,7 @@ test.describe("A Done that warte still holds", () => {
     expect(sent).toEqual([]);
     await page.clock.runFor(5_000);
     await expect(card.locator(".oa-stub-text")).toContainText("✓ Done");
-    expect(sent).toEqual([["/api/owner-actions/done", { id, held: true }]]);
+    expect(sent).toEqual([["/api/owner-actions/done", { id, held: true, seq: 7 }]]);
   });
 
   test("when warte restarted meanwhile the card is open again and keeps the note", async ({ page }) => {
@@ -373,6 +373,18 @@ test.describe("A Done that warte still holds", () => {
     await expect(card.locator(".oa-form textarea")).toHaveValue("stale info");
   });
 
+  test("a countdown whose card left the page sends nothing", async ({ page }) => {
+    const sent = posts(page);
+    await page.clock.install();
+    await open(page, held(4, "done"));
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const card = page.locator(`li.owner-action[data-id="${id}"]`);
+    await expect(card).toHaveClass(/\bheld\b/);
+    await card.evaluate((li) => li.remove());
+    await page.clock.runFor(12_000);
+    expect(sent).toEqual([]);
+  });
+
   test("Undo after a reload takes it back", async ({ page }) => {
     const sent = posts(page);
     await page.clock.install();
@@ -384,6 +396,6 @@ test.describe("A Done that warte still holds", () => {
     await expect(card.locator(".status")).toHaveText("Not done.");
     await expect(card).not.toHaveClass(/\bheld\b/);
     await page.clock.runFor(12_000);
-    expect(sent).toEqual([["/api/owner-actions/undo", { id }]]);
+    expect(sent).toEqual([["/api/owner-actions/undo", { id, seq: 7 }]]);
   });
 });

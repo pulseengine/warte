@@ -318,7 +318,7 @@ artifacts:
     title: "Once a day a planted red main must arrive, or its absence is reported"
     status: verified
     release: v1.6.85
-    description: "Asked by the coordinator 2026-12-18, so a missing input is found within a day. Daily, and hourly after a failure, warte SHALL take a real push record set exactly as the collector delivered it, with any looked-up branch taken off again, mark it failed under the repository name warte-self-test, and pass it through the lookup, the rule, the step, the stored notice and the inbox. The notice SHALL be stored on the coordinator's agent with test true, and SHALL appear in no view and no real state. When it does not arrive, or no test has passed for 26 hours because the pass itself does not run, the coordinator's inbox SHALL carry ci-red-self-test with the reason and the attention strip SHALL say so."
+    description: "Asked by the coordinator 2026-12-18, so a missing input is found within a day. Daily, and hourly after a failure or when it had nothing to test with, warte SHALL take a real push record set exactly as the collector delivered it, with any looked-up branch taken off again, mark it failed under the repository name warte-self-test, and pass it through the lookup, the rule, the step, the stored notice and the inbox. It SHALL read that run from GitHub every time, so a pass also shows that the token works. A run known to be on another branch SHALL NOT be used, and a branch GitHub named SHALL be remembered. When GitHub refuses the reads or knows none of the runs, the test SHALL fail. The notice SHALL be stored on the coordinator's agent with test true, and SHALL appear in no view and no real state. When it does not arrive, or no test has passed for 26 hours because the pass itself does not run or there was no run to test with, the coordinator's inbox SHALL carry ci-red-self-test with the reason and the attention strip SHALL say so."
     fields:
       category: functional
       priority: must
@@ -339,7 +339,7 @@ artifacts:
     title: "The planted run arrives and shows nowhere; a broken lookup or a check that never ran is reported"
     status: verified
     release: v1.6.85
-    description: "src/routing/place.rs the_planted_run_keeps_the_collectors_gaps_and_a_missing_check_is_reported: the planted copy has no branch even when the original's was looked up; a check that never ran is broken after 26 hours and a failed one at once. tests/red_main_path.rs: the test notice is stored once with test true and the strip does not name it; with GitHub refusing every run the coordinator's inbox has ci-red-self-test and the strip says warte may miss a red main."
+    description: "src/routing/place.rs the_planted_run_keeps_the_collectors_gaps_and_a_missing_check_is_reported: the planted copy has no branch even when the original's was looked up; a check that never ran is broken after 26 hours and a failed one at once. tests/red_main_path.rs: the test notice is stored once with test true and the strip does not name it; with GitHub refusing every run the coordinator's inbox has ci-red-self-test and the strip says warte may miss a red main, also when every record came with its branch; twelve newer runs on another branch do not hide one on the default branch, and with none there the test counts neither as passed nor as failed."
     links:
       - type: verifies
         target: REQ-ROUTE-011

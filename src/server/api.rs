@@ -3276,6 +3276,11 @@ struct OwnerActionDoneRequest {
     /// The countdown ended: pass on what is held, never this body.
     #[serde(default)]
     held: bool,
+    /// The press whose countdown ended or that is undone, as the 202 or the
+    /// page named it. A tab opened before v1.6.88 names none and means the
+    /// press that counts.
+    #[serde(default)]
+    seq: Option<u64>,
 }
 
 /// The owner marks an action done (REQ-OWNERACT-002): the owner role only,
@@ -3310,8 +3315,8 @@ async fn api_owner_action_done(
     if !req.hold {
         // in its own task: a page that leaves meanwhile must not stop it
         // between taking the Done and storing it
-        let (s, id) = (state.clone(), req.id.clone());
-        let passed = tokio::spawn(async move { pass_on_held(&s, &id, None).await });
+        let (s, id, seq) = (state.clone(), req.id.clone(), req.seq);
+        let passed = tokio::spawn(async move { pass_on_held(&s, &id, seq).await });
         match passed.await.unwrap_or(Some(Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             "storing it stopped",
@@ -3323,7 +3328,7 @@ async fn api_owner_action_done(
             None if req.held => {
                 return plain(
                     StatusCode::CONFLICT,
-                    "warte restarted before it passed your answer on. This is still open: press Done again.",
+                    "warte no longer holds this answer: it was undone, or warte restarted. This is still open: press Done again.",
                 )
             }
             None => {}
@@ -3352,7 +3357,7 @@ async fn api_owner_action_done(
         tracing::info!(user = %who.name, id = %req.id, "owner action done, held");
         return (
             StatusCode::ACCEPTED,
-            Json(serde_json::json!({"id": req.id, "hold_s": oa::held::HOLD_S})),
+            Json(serde_json::json!({"id": req.id, "hold_s": oa::held::HOLD_S, "seq": seq})),
         )
             .into_response();
     }
@@ -3378,6 +3383,12 @@ async fn pass_on_held(
     let (agent_row, done) = match state.held_done.take(id, seq) {
         oa::held::Take::Store(a, d) => (a, d),
         oa::held::Take::Sent(d) => return Some(Ok(json(&d))),
+        oa::held::Take::Other => {
+            return Some(Err((
+                StatusCode::CONFLICT,
+                "A later press of yours counts. Reload to see it.",
+            )))
+        }
         oa::held::Take::None => return None,
     };
     // the agent may have withdrawn it, or its condition closed it, meanwhile
@@ -3420,11 +3431,20 @@ async fn api_owner_action_undo(
     let Ok(req) = serde_json::from_slice::<OwnerActionDoneRequest>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not an undo request");
     };
-    if !state.held_done.undo(&req.id) {
-        return plain(
-            StatusCode::CONFLICT,
-            "Too late: the agent has it. Reopen it under Recently closed.",
-        );
+    match state.held_done.undo(&req.id, req.seq) {
+        Some(true) => {}
+        Some(false) => {
+            return plain(
+                StatusCode::CONFLICT,
+                "Nothing to take back: the agent has your answer, or it was undone already. Reload to see which.",
+            )
+        }
+        None => {
+            return plain(
+                StatusCode::CONFLICT,
+                "A later press of yours counts. Reload to see it.",
+            )
+        }
     }
     tracing::info!(user = %who.name, id = %req.id, "owner action undone");
     StatusCode::NO_CONTENT.into_response()

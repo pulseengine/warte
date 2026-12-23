@@ -5,6 +5,8 @@ Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red 
 ## Unreleased
 
 - **Registering one name at the same time no longer makes several agents** (REQ-API-008). Registration looked for the name and then inserted a row as two statements, so registrations that arrived together (session-start hooks firing at once) each inserted one. The row is now created by one statement that checks for the name, and every concurrent caller gets the same row. Rows duplicated by older releases stay until the operator merges them: `warte agents merge <from-id> --into <into-id> --reason ...`, run on the ground station host, moves every data row of the duplicate to the other row and then removes the duplicate's agent row. No data row is deleted. It refuses rows of different names, and a duplicate that holds access policies, and logs to agents-removed.jsonl. The routing warning for a contested repository now names the agent row ids and is logged when the set changes, not on every routing pass and inbox read.
+- **A countdown and Undo act only on their own press** (REQ-OWNERACT-027). With two tabs open, an Undo in the older one no longer takes back the later answer, and a countdown whose card has left the page sends nothing. For an earlier press warte answers 409.
+- **The daily red-main test tries further runs and reports when it had none to test with** (REQ-ROUTE-011).
 
 ## v1.6.87 — 2026-12-23
 

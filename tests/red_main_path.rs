@@ -24,6 +24,10 @@ struct Gh {
     asked: Vec<u64>,
     /// GitHub answers 500 for every run.
     down: bool,
+    /// GitHub answers 500 for these runs only.
+    refused: Vec<u64>,
+    /// GitHub answers 404 for every run.
+    gone: bool,
 }
 type Mock = Arc<Mutex<Gh>>;
 
@@ -45,10 +49,14 @@ async fn a_run(
 ) -> Response {
     let mut g = m.lock().unwrap();
     g.asked.push(run);
-    if g.down {
+    if g.down || g.refused.contains(&run) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let branch = if run == 301 { "feat/x" } else { "main" };
+    if g.gone {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let feature = run == 301 || (400..500).contains(&run);
+    let branch = if feature { "feat/x" } else { "main" };
     Json(json!({"id": run, "head_branch": branch})).into_response()
 }
 
@@ -123,6 +131,20 @@ struct T {
 }
 
 async fn world(down: bool) -> T {
+    let now = warte::hub::now();
+    world_of(
+        down,
+        vec![
+            rec("jig", "CI", 101, now - 3 * H, "success"),
+            rec("jig", "CI", 102, now - 2 * H, "failure"),
+            rec("kiln", "CI", 201, now - 2 * H + 300, "failure"),
+            rec("jig", "Docs", 301, now - 2 * H, "failure"),
+        ],
+    )
+    .await
+}
+
+async fn world_of(down: bool, recs: Vec<JobRecord>) -> T {
     let gh: Mock = Arc::new(Mutex::new(Gh {
         down,
         ..Default::default()
@@ -191,15 +213,7 @@ async fn world(down: bool) -> T {
 
     let now = warte::hub::now();
     let hub = warte::hub::Hub::open(&data, "example-org").unwrap();
-    hub.ingest_ledger(
-        vec![
-            rec("jig", "CI", 101, now - 3 * H, "success"),
-            rec("jig", "CI", 102, now - 2 * H, "failure"),
-            rec("kiln", "CI", 201, now - 2 * H + 300, "failure"),
-            rec("jig", "Docs", 301, now - 2 * H, "failure"),
-        ],
-        vec![],
-    );
+    hub.ingest_ledger(recs, vec![]);
     state.hub = Some(hub);
     let store = warte::briefing::Store::open(&data).unwrap();
     let today = warte::hub::report::day_of(now);
@@ -371,4 +385,98 @@ async fn when_the_branches_cannot_be_read_the_coordinator_is_told_instead_of_sil
     let what = v[0]["workflow"].as_str().unwrap();
     assert!(what.contains("jig: CI"), "{what}");
     assert!(inbox(&t, &base, "jig").await.is_empty());
+}
+
+/// A passing push whose record came with its branch.
+fn green(run: u64, at: i64, br: &str) -> JobRecord {
+    JobRecord {
+        br: Some(br.into()),
+        ..rec("jig", "CI", run, at, "success")
+    }
+}
+
+// rivet: verifies REQ-ROUTE-011
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daily_test_passes_only_when_github_answered() {
+    let now = warte::hub::now();
+    // every branch is known, so nothing but the test asks GitHub
+    let mut t = world_of(true, vec![green(101, now - 3 * H, "main")]).await;
+    let (shared, base) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert_eq!(check.ok_at, None, "GitHub answers nothing");
+    assert_eq!(inbox(&t, &base, "tower").await[0]["id"], "ci-red-self-test");
+    // the same with GitHub answering passes
+    let mut t = world_of(false, vec![green(101, now - 3 * H, "main")]).await;
+    let (shared, base) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert!(check.ok_at.is_some(), "{:?}", check.why);
+    assert!(inbox(&t, &base, "tower").await.is_empty());
+}
+
+// rivet: verifies REQ-ROUTE-011
+#[tokio::test(flavor = "multi_thread")]
+async fn newer_pushes_to_other_branches_neither_hide_the_test_run_nor_count_as_a_fault() {
+    let now = warte::hub::now();
+    let other = |n: u64| green(400 + n, now - 2 * H, "feat/x");
+    let mut recs: Vec<JobRecord> = (0..12).map(other).collect();
+    recs.push(green(101, now - 3 * H, "main"));
+    let mut t = world_of(false, recs).await;
+    let (shared, _) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert!(check.ok_at.is_some(), "{:?}", check.why);
+    // none on the default branch: nothing was checked, and no fault reported
+    let mut t = world_of(false, (0..12).map(other).collect()).await;
+    let (shared, base) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert_eq!((check.ok_at, check.why), (None, None));
+    assert!(inbox(&t, &base, "tower").await.is_empty());
+}
+
+// rivet: verifies REQ-ROUTE-011
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_refused_read_the_next_run_is_tested_and_a_github_that_knows_no_run_is_a_fault() {
+    let now = warte::hub::now();
+    let recs = || {
+        vec![
+            green(101, now - 3 * H, "main"),
+            green(102, now - 2 * H, "main"),
+        ]
+    };
+    // the newest run's read fails once: the next run is tested
+    let mut t = world_of(false, recs()).await;
+    t.gh.lock().unwrap().refused = vec![102];
+    let (shared, base) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert!(check.ok_at.is_some(), "{:?}", check.why);
+    assert!(inbox(&t, &base, "tower").await.is_empty());
+    // GitHub knows none of the runs: said at once
+    let mut t = world_of(false, recs()).await;
+    t.gh.lock().unwrap().gone = true;
+    let (shared, base) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert_eq!(check.ok_at, None);
+    assert!(check.why.is_some(), "idle: {}", check.idle);
+    assert_eq!(inbox(&t, &base, "tower").await[0]["id"], "ci-red-self-test");
+}
+
+// rivet: verifies REQ-ROUTE-011
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_already_looked_up_no_longer_hide_the_test_run() {
+    let now = warte::hub::now();
+    // no record carries its branch, and the twelve newest are not main's
+    let mut recs: Vec<JobRecord> = (0..12)
+        .map(|n| rec("jig", "CI", 400 + n, now - 2 * H, "success"))
+        .collect();
+    recs.push(rec("jig", "CI", 101, now - 3 * H, "success"));
+    let mut t = world_of(false, recs).await;
+    let (shared, _) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert_eq!((check.ok_at, check.why), (None, None));
+    let path = t.dir.path().join("routing.json");
+    let mut f: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    f["check"]["tried_at"] = json!(now - H - 1);
+    std::fs::write(&path, f.to_string()).unwrap();
+    let (shared, _) = pass(&mut t).await;
+    let check = shared.lock().unwrap().check.clone();
+    assert!(check.ok_at.is_some(), "{:?}", check.why);
 }
