@@ -397,7 +397,7 @@ async fn the_api_overview_and_alerts_show_a_shared_incident() {
         .unwrap()
         .refresh(state.hub.as_ref().unwrap(), now)
         .await;
-    let found = warte::dashboard::fleet::host_detected(&state, now);
+    let found = warte::dashboard::fleet::host_detected(&state, &warte::names::Names::All, now);
     assert!(
         found
             .iter()

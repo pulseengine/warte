@@ -1,0 +1,67 @@
+# Undelivered cards and sessions nobody hears, on the Agents page.
+artifacts:
+  - id: REQ-AGENT-WATCH-001
+    type: requirement
+    title: The owner sees on the Agents page when a session's cards do not arrive, or when an active project's session is not heard
+    status: verified
+    release: v1.6.87
+    description: "A heartbeat MAY carry unsent (how many cards the session could not deliver) and unsent_since (Unix seconds, when the oldest was written). warte SHALL keep each agent's last word in memory, clear it on unsent 0, and ignore a single field or a value that cannot be, while the heartbeat still counts. The Agents page SHALL show the owner role, and nobody else, every agent whose cards have waited 30 minutes or longer, with the number, the time and when the session said so. It SHALL also name each project with a push or pull request run created in the last 6 hours, not by dependabot, whose agent sent no heartbeat from 2 hours before that run on, or never; list active projects without a registered agent; and say so when no run of the last 6 hours is known, instead of showing nothing. A run counts from the first job of its first attempt; a re-run is no new run. A pull request merged by somebody else counts as work on the project too."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: constraint-satisfies
+        target: CC-009
+      - type: constraint-satisfies
+        target: SC-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T21:00:00Z
+
+  - id: REQ-AGENT-WATCH-002
+    type: requirement
+    title: An agent's state follows its last heartbeat and never stays healthy by itself
+    status: verified
+    release: v1.6.87
+    description: "warte SHALL work out an agent's state whenever it is read, from the last heartbeat alone: healthy up to 15 minutes after it, unhealthy later, unknown before the first. No job has to run for the state to go stale. The pages SHALL say heard from, not heard from and never heard from, in green and grey; an idle session is normal, so silence is never red and never an outage. The stored health_status column is no longer read. GET /api/agents, GET /api/dashboard/overview and warte agents --health keep their words."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: constraint-satisfies
+        target: CC-008
+      - type: constraint-satisfies
+        target: SC-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:20:00Z
+
+  - id: TEST-AGENT-WATCH-002
+    type: verification
+    title: Fifteen minutes and a second after its last heartbeat an agent is not heard from
+    status: verified
+    release: v1.6.87
+    description: "src/agent/watch.rs a_silent_agent_is_not_shown_as_healthy: never, at 15 minutes, one second later, and the badge. tests/agent_list.rs agents_lists_from_the_database_and_filters_health: an agent whose last heartbeat is an hour old is listed by --health unhealthy although nothing marked it. tests/auth.rs a_silent_agent_reads_not_heard_from_on_the_pages: the Agents, Resources and Outages views over HTTP."
+    links:
+      - type: verifies
+        target: REQ-AGENT-WATCH-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:20:00Z
+
+  - id: TEST-AGENT-WATCH-001
+    type: verification
+    title: Waiting cards show after half an hour, odd numbers change nothing, a silent session is named, and only the owner reads it
+    status: verified
+    release: v1.6.87
+    description: "src/agent/watch.rs: undelivered_cards_show_after_half_an_hour_and_bad_numbers_change_nothing (six kinds of bad numbers, cleared by 0, the edge of 30 minutes) an_active_project_with_a_silent_session_is_named (silent, never heard, heard, ended after its last push, two rows of one agent, scheduled and dependabot runs, no agent, no current records) and a_rerun_or_a_late_job_is_no_new_run. tests/auth.rs the_owner_sees_a_project_at_work_whose_session_is_not_heard: over HTTP from a stored CI record, and what the page says without a ground station. tests/auth.rs a_heartbeat_says_what_was_not_delivered_and_only_the_owner_reads_it: over HTTP, for the owner and a member."
+    links:
+      - type: verifies
+        target: REQ-AGENT-WATCH-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T21:00:00Z

@@ -75,6 +75,22 @@ owner's GitHub review and every required check passed on that commit
    Anything else sends the change back to the agent with the reason, and the
    agent resubmits.
 
+## Taking over an existing pull request
+
+A pull request that already changes workflow files, for example one another
+tool opened, goes the same way:
+
+1. Rebase its change onto the default branch's current head, as one commit
+   signed with your own key. Check the content first: you submit it as yours.
+2. Submit it with `warte agent workflow-change submit`.
+3. After the owner's approval and green checks, warte merges the pull request
+   of the new `agent-wf/<id>` branch.
+4. Close the original pull request with a link to the merged one.
+
+The helper never updates the original branch. It only creates `agent-wf/<id>`
+branches and never forces a push, because its App may bypass rules on
+`agent-wf/*` alone.
+
 ## Alarms
 
 These are critical security findings, which reach the owner at any hour:

@@ -251,6 +251,7 @@ pub fn spawn(state: crate::server::AppState) {
             // red machine findings and late feeds notify too (REQ-TEMPER-003)
             found.extend(crate::dashboard::fleet::host_detected(
                 &state,
+                &crate::names::Names::All,
                 crate::hub::now(),
             ));
             // re-queue offers, exhausted retries, stopped repos (REQ-QUEUE-004)

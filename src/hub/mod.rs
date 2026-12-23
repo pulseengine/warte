@@ -279,9 +279,43 @@ pub struct Hub {
     runners: Arc<std::sync::OnceLock<(pools::RunnersConfig, Vec<String>)>>,
     /// Re-queue offers after merge-group ejections (REQ-QUEUE-004).
     pub requeue: Arc<crate::requeue::Board>,
+    /// Whose names this handle shows (REQ-NAMES-001): all of them, unless it
+    /// came from [`Hub::for_reader`].
+    names: crate::names::Names,
 }
 
 impl Hub {
+    /// The same hub for a reader who may see `names` only: whatever it
+    /// answers about repositories is reduced to them.
+    pub fn for_reader(&self, names: crate::names::Names) -> Hub {
+        Hub {
+            names,
+            ..self.clone()
+        }
+    }
+
+    /// The names this handle's reader may see.
+    pub fn names(&self) -> &crate::names::Names {
+        &self.names
+    }
+
+    /// The re-queue plan for this handle's reader.
+    pub fn plan(&self) -> crate::requeue::Plan {
+        self.names.plan(self.requeue.plan())
+    }
+
+    /// The live state and when it arrived, for a question about `repo`.
+    pub fn snapshot_about(&self, repo: &str) -> Option<(Snapshot, i64)> {
+        // hide and answer outside the lock: telemetry waits on it
+        let (s, at) = self.latest()?;
+        Some((self.names.snapshot_about(s, repo), at))
+    }
+
+    fn latest(&self) -> Option<(Snapshot, i64)> {
+        let g = lk(&self.shared);
+        Some((g.p.latest.clone()?, g.p.received_at))
+    }
+
     /// What the hub holds in memory (REQ-MEM-001): history points, the
     /// ledger's job ids and the history store's series names.
     pub fn held(&self) -> Vec<(&'static str, u64)> {
@@ -306,6 +340,7 @@ impl Hub {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         Ok(Hub {
+            names: crate::names::Names::All,
             shared: Arc::new(Mutex::new(Shared {
                 p: restored,
                 ..Default::default()
@@ -503,8 +538,8 @@ impl Hub {
     /// Latest snapshot and when it was received (unix seconds), for the
     /// dashboard. `None` until the first complete frame arrives.
     pub fn snapshot(&self) -> Option<(Snapshot, i64)> {
-        let g = lk(&self.shared);
-        g.p.latest.clone().map(|s| (s, g.p.received_at))
+        let (s, at) = self.latest()?;
+        Some((self.names.snapshot(s), at))
     }
 
     /// The telemetry link per stream, as `/api/state` reports it.
@@ -539,21 +574,20 @@ impl Hub {
 
     /// The same answer `/api/eta` gives; `None` before the first snapshot.
     pub fn eta(&self, repo: &str, pr: Option<u32>, branch: Option<&str>) -> Option<eta::Answer> {
-        let g = lk(&self.shared);
-        g.p.latest
-            .as_ref()
-            .map(|s| eta::answer(s, &self.org, repo, pr, branch, now()))
+        self.snapshot_about(repo)
+            .map(|(s, _)| eta::answer(&s, &self.org, repo, pr, branch, now()))
     }
 
     /// The `/api/eta` answer for a raw query string, as an HTTP response:
     /// served by `warte hub` and at warte's own `/api/eta` (REQ-SMITHY-005).
     pub fn eta_response(&self, query: &str) -> Response {
-        let g = lk(&self.shared);
-        match (&g.p.latest, eta_query(query)) {
-            (None, _) => text(503, "no snapshot received yet"),
-            (_, Err(e)) => text(400, e),
-            (Some(s), Ok((repo, pr, branch))) => json(&eta::answer(
-                s,
+        let Some((s, _)) = self.latest() else {
+            return text(503, "no snapshot received yet");
+        };
+        match eta_query(query) {
+            Err(e) => text(400, e),
+            Ok((repo, pr, branch)) => json(&eta::answer(
+                &self.names.snapshot_about(s, &repo),
                 &self.org,
                 &repo,
                 pr,
@@ -695,7 +729,7 @@ impl Hub {
         json(&StateView {
             hub_now: now(),
             received_at: g.p.received_at,
-            snapshot: &g.p.latest,
+            snapshot: &g.p.latest.clone().map(|s| self.names.snapshot(s)),
             link,
             rejected: g.asm.rejected,
             foreign: g.foreign,
@@ -717,25 +751,22 @@ impl Hub {
 
     /// Fleet status as Markdown, or one PR's answer with `repo=` and `pr=`/`branch=`.
     pub fn status_md_response(&self, query: &str) -> Response {
-        let g = lk(&self.shared);
-        match (&g.p.latest, query.contains("repo=")) {
-            (None, _) => text(503, "no snapshot received yet"),
-            (Some(s), true) => match eta_query(query) {
-                Ok((repo, pr, branch)) => markdown(report::eta_markdown(&eta::answer(
-                    s,
-                    &self.org,
-                    &repo,
-                    pr,
-                    branch.as_deref(),
-                    now(),
-                ))),
-                Err(e) => text(400, e),
-            },
-            (Some(s), false) => markdown(report::markdown(
-                s,
+        let Some((s, _)) = self.latest() else {
+            return text(503, "no snapshot received yet");
+        };
+        let lost = lk(&self.shared).asm.link.values().map(|l| l.lost).sum();
+        let asked = query.contains("repo=").then(|| eta_query(query));
+        match asked {
+            Some(Err(e)) => text(400, e),
+            Some(Ok((repo, pr, branch))) => markdown(report::eta_markdown(&eta::answer(
+                &self.names.snapshot_about(s, &repo),
+                &self.org,
+                &repo,
+                pr,
+                branch.as_deref(),
                 now(),
-                Some(g.asm.link.values().map(|l| l.lost).sum()),
-            )),
+            ))),
+            None => markdown(report::markdown(&self.names.snapshot(s), now(), Some(lost))),
         }
     }
 
@@ -755,10 +786,12 @@ impl Hub {
     /// async workers for long ranges.
     pub fn ledger_days(&self, from: &str, until: &str) -> Vec<JobRecord> {
         let (dir, days) = lk(&self.ledger).days_between(from, until);
-        days.iter()
+        let recs = days
+            .iter()
             .flat_map(|d| belt::read_day(&dir, d))
             .filter(|r| r.d.as_str() >= from && r.d.as_str() <= until)
-            .collect()
+            .collect();
+        self.names.records(recs)
     }
 
     /// The month's report as data, for the dashboard.
@@ -800,6 +833,7 @@ fn month_report(h: &Hub, query: &str) -> Result<belt::BeltReport, &'static str> 
         let l = lk(&h.ledger);
         (l.month(&month), l.stored.clone())
     };
+    let recs = h.names.records(recs);
     let r = belt::report(&month, &recs, &stored, &manifests, &labels);
     Ok(match h.runners.get() {
         Some((cfg, sh)) => r.priced(cfg, sh),

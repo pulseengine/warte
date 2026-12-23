@@ -1,0 +1,29 @@
+# warte#198: the published API document lists every read route.
+artifacts:
+  - id: REQ-API-DOC-001
+    type: requirement
+    title: The published API document lists every read route and says which need a login
+    status: verified
+    release: v1.6.87
+    description: "GET /api/openapi.json SHALL list every GET route under /api that the server serves, except the HTML partials under /api/dashboard, and no route that is not served. An operation SHALL carry a security entry exactly when the route is not readable without a login, naming the token right where one opens it. A read route without a data class (public, signed in, or signed in or right) or without an entry in the document SHALL fail the tests."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:15:00Z
+
+  - id: TEST-API-DOC-001
+    type: verification
+    title: The routes scraped from the router, their data class and the document agree
+    status: verified
+    release: v1.6.87
+    description: "tests/auth.rs every_read_route_has_a_class: every GET route in build_routes has a class and, HTML partials aside, is in src/admission/openapi.json; every documented GET is served; security is present exactly for the routes outside PUBLIC, with a 401 and the token right the login gate asks for. tests/admission.rs requests the open documented paths without a parameter."
+    links:
+      - type: verifies
+        target: REQ-API-DOC-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:15:00Z

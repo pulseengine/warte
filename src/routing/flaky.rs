@@ -423,7 +423,12 @@ pub fn ack_for(
 /// the window, flaky first, with flips over runs, the rate, the latest flip,
 /// links to its 3 newest flipped runs and the report's state when routing
 /// reported it; then the infra re-runs per repository. Strings are escaped.
-pub fn table(counts: &Counts, reported: &BTreeMap<String, Reported>, org: &str) -> String {
+pub fn table(
+    counts: &Counts,
+    reported: &BTreeMap<String, Reported>,
+    org: &str,
+    left: usize,
+) -> String {
     let esc = crate::dashboard::fleet::esc;
     let when = |t: i64| crate::timefmt::html(t, crate::timefmt::Fmt::DateTime);
     let head = format!(
@@ -479,7 +484,10 @@ pub fn table(counts: &Counts, reported: &BTreeMap<String, Reported>, org: &str) 
             )
         })
         .collect();
-    let body = if jobs.is_empty() {
+    let body = if jobs.is_empty() && left > 0 {
+        r#"<p class="empty">No job of a public repository flipped in the last 14 days.</p>"#
+            .to_string()
+    } else if jobs.is_empty() {
         r#"<p class="empty">No job flipped in the last 14 days.</p>"#.to_string()
     } else {
         format!(
@@ -496,7 +504,10 @@ pub fn table(counts: &Counts, reported: &BTreeMap<String, Reported>, org: &str) 
             .collect();
         format!(r#"<p class="dim">Infra re-runs: {}.</p>"#, parts.join(", "))
     };
-    format!(r#"<section class="panel" id="flaky-jobs">{head}{body}{infra}</section>"#)
+    format!(
+        r#"<section class="panel" id="flaky-jobs">{head}{body}{infra}{}</section>"#,
+        crate::names::left_out(left)
+    )
 }
 
 #[cfg(test)]
@@ -749,7 +760,7 @@ mod tests {
             },
         )]
         .into();
-        let html = table(&counts, &reported, "example-org");
+        let html = table(&counts, &reported, "example-org", 0);
         let kiln = html.find("<td>kiln</td>").unwrap();
         let loom = html.find("<td>loom</td>").unwrap();
         assert!(kiln < loom, "flaky before watch: {html}");
@@ -767,7 +778,7 @@ mod tests {
         assert!(html.contains("Infra re-runs: kiln 1."), "{html}");
         assert!(!html.contains("<script>"), "escaped: {html}");
         assert!(html.contains("&lt;script&gt;"));
-        let empty = table(&Counts::default(), &BTreeMap::new(), "example-org");
+        let empty = table(&Counts::default(), &BTreeMap::new(), "example-org", 0);
         assert!(empty.contains("No job flipped"), "{empty}");
         assert!(!empty.contains("<table"));
     }

@@ -24,7 +24,10 @@ Registering a name again returns the same agent id with a fresh certificate
 ## Heartbeat
 
 Agents send `POST /api/agents/{id}/heartbeat` every 60 seconds.
-If no heartbeat for 5 minutes, the agent is marked `unhealthy`.
+warte works out the state whenever it is read: `healthy` up to 15 minutes
+after a heartbeat, then `unhealthy`; `unknown` before the first one. The pages
+say "heard from", "not heard from" and "never heard from": an idle session is
+normal, so silence is grey, not red (REQ-AGENT-WATCH-002).
 
 ## CLI
 

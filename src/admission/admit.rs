@@ -74,6 +74,10 @@ pub async fn run(
         return EXIT_ERROR;
     }
     println!("{}", body.trim());
+    let v = serde_json::from_str(&body).unwrap_or_default();
+    if let Some(why) = crate::auth::not_accepted(bearer.is_some(), &v) {
+        eprintln!("warte admit: {why}");
+    }
     exit_code(&body)
 }
 

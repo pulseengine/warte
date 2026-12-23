@@ -1,5 +1,7 @@
 //! Agent registry — manages agent registrations, identity, and heartbeats.
 
+pub mod watch;
+
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -44,6 +46,33 @@ impl std::fmt::Display for HealthStatus {
             HealthStatus::Degraded => write!(f, "degraded"),
             HealthStatus::Unhealthy => write!(f, "unhealthy"),
             HealthStatus::Unknown => write!(f, "unknown"),
+        }
+    }
+}
+
+/// An agent counts as heard from this long after a heartbeat: its session
+/// sends one at most every 10 minutes while it works.
+pub const HEARD_MIN: i64 = 15;
+
+/// The state an agent's last heartbeat stands for, worked out whenever it is
+/// read (REQ-AGENT-WATCH-002): nothing has to run for it to go stale.
+pub fn health(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> HealthStatus {
+    match last {
+        None => HealthStatus::Unknown,
+        Some(t) if now - t <= Duration::minutes(HEARD_MIN) => HealthStatus::Healthy,
+        Some(_) => HealthStatus::Unhealthy,
+    }
+}
+
+impl HealthStatus {
+    /// The badge's colour and text. An idle session is normal, so silence is
+    /// grey, never red.
+    pub fn badge(&self) -> (&'static str, &'static str) {
+        match self {
+            HealthStatus::Healthy => ("green", "heard from"),
+            HealthStatus::Degraded => ("yellow", "degraded"),
+            HealthStatus::Unhealthy => ("gray", "not heard from"),
+            HealthStatus::Unknown => ("gray", "never heard from"),
         }
     }
 }
@@ -290,22 +319,6 @@ impl AgentRegistry {
 
         Ok(row.map(Agent::from))
     }
-
-    /// Mark agents as unhealthy if their heartbeat is stale (> 5 minutes).
-    pub async fn mark_stale_agents(&self) -> anyhow::Result<usize> {
-        let cutoff = (Utc::now() - Duration::minutes(5)).to_rfc3339();
-        let result = sqlx::query(
-            r#"
-            UPDATE agents
-            SET health_status = 'unhealthy'
-            WHERE last_heartbeat < ? AND health_status != 'unhealthy'
-            "#,
-        )
-        .bind(&cutoff)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() as usize)
-    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -317,7 +330,6 @@ struct AgentRow {
     cert_expires_at: Option<String>,
     access_rights: String,
     last_heartbeat: Option<String>,
-    health_status: String,
     instance_id: String,
     created_at: String,
     updated_at: String,
@@ -325,6 +337,11 @@ struct AgentRow {
 
 impl From<AgentRow> for Agent {
     fn from(row: AgentRow) -> Self {
+        let heard = row.last_heartbeat.and_then(|s| {
+            DateTime::parse_from_rfc3339(&s)
+                .ok()
+                .map(|d| d.with_timezone(&Utc))
+        });
         Self {
             id: row.id,
             name: row.name,
@@ -336,17 +353,8 @@ impl From<AgentRow> for Agent {
                     .map(|d| d.with_timezone(&Utc))
             }),
             access_rights: serde_json::from_str(&row.access_rights).unwrap_or_default(),
-            last_heartbeat: row.last_heartbeat.and_then(|s| {
-                DateTime::parse_from_rfc3339(&s)
-                    .ok()
-                    .map(|d| d.with_timezone(&Utc))
-            }),
-            health_status: match row.health_status.as_str() {
-                "healthy" => HealthStatus::Healthy,
-                "degraded" => HealthStatus::Degraded,
-                "unhealthy" => HealthStatus::Unhealthy,
-                _ => HealthStatus::Unknown,
-            },
+            last_heartbeat: heard,
+            health_status: health(heard, Utc::now()),
             instance_id: row.instance_id,
             created_at: DateTime::parse_from_rfc3339(&row.created_at)
                 .map(|d| d.with_timezone(&Utc))

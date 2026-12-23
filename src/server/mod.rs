@@ -35,6 +35,8 @@ pub struct AppState {
     pub answer_waiters: Arc<crate::decisions::wait::Waiters>,
     /// Done presses still within their 10 s (REQ-OWNERACT-027).
     pub held_done: Arc<crate::owneractions::held::Book>,
+    /// Cards the sessions could not deliver (REQ-AGENT-WATCH-001).
+    pub unsent_cards: Arc<crate::agent::watch::Cards>,
     pub status: Arc<crate::status::StatusClient>,
     /// The ground station, when `[hub]` is configured.
     pub hub: Option<crate::hub::Hub>,
@@ -55,10 +57,15 @@ pub struct AppState {
     /// The header's nav links, rendered once at startup; empty without
     /// `[nav]` (REQ-NAV-001).
     pub nav: Arc<String>,
+    /// Wall displays the owner signed in (REQ-DISPLAY-001).
+    pub displays: Arc<crate::display::Displays>,
     /// Login through the provider, with `[auth]` (DD-AUTH-001).
     pub login: Option<Arc<crate::login::Login>>,
     /// Every briefing with its facts (REQ-BRIEF-001).
     pub briefing: Option<Arc<crate::briefing::Store>>,
+    /// The public repositories, for readers without the owner role
+    /// (REQ-NAMES-001); `None` shows them no name.
+    pub names: Option<Arc<crate::names::Public>>,
     /// Issues people opened, waiting for a first reply (REQ-TRIAGE-001).
     pub triage: Option<Arc<crate::triage::Triage>>,
     pub news: Option<Arc<crate::news::News>>,
@@ -99,6 +106,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me", axum::routing::get(crate::login::me_route))
         // the night glance, one phone-sized page (REQ-GLANCE-001)
         .route("/glance", axum::routing::get(api::glance_page))
+        // the wall display's page (REQ-DISPLAY-001)
+        .route("/display", axum::routing::get(crate::display::routes::page))
         // workflow changes approved in warte (REQ-WFPUSH-001)
         .route(
             "/workflow-changes",
@@ -114,6 +123,11 @@ pub fn build_router(state: AppState) -> Router {
         // a real text 404: an empty body with no content type is saved as
         // "document.txt" by browsers instead of being shown
         .fallback(|| async { (axum::http::StatusCode::NOT_FOUND, "not found") })
+        // inside the gate, which says who is signed in
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::say_caller,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::auth_middleware,
@@ -127,7 +141,10 @@ pub fn build_router(state: AppState) -> Router {
 
 /// Start the server.
 pub async fn serve(config: Config, db: Database) -> anyhow::Result<()> {
+    // before the first request: what was withdrawn stays withdrawn (REQ-TOKREVOKE-001)
+    crate::auth::withdraw::check(&config, &db, chrono::Utc::now().timestamp()).await?;
     let state = build_state(config.clone(), db)?;
+    crate::auth::withdraw::spawn(state.db.clone());
     let instance_id = state.config.instance_id();
     crate::alerts::spawn(state.clone()); // REQ-ALERT-001
     if let Some(r) = state.routing.clone() {
@@ -318,6 +335,36 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         None => None,
     };
 
+    // the list names the ground station's organisation or nothing: a public
+    // repository elsewhere may share a private one's name (REQ-NAMES-001)
+    let org_ok = |o: &str| {
+        let hub = config.hub.as_ref();
+        hub.is_none_or(|h| h.org.eq_ignore_ascii_case(o))
+    };
+    if config.names.as_ref().is_some_and(|n| !org_ok(&n.org)) {
+        anyhow::bail!("[names] org and [hub] org differ: the public list must be the hub's");
+    }
+    let names = config
+        .names
+        .clone()
+        .or_else(|| {
+            let b = config.briefing.as_ref()?;
+            if !org_ok(&b.org) {
+                tracing::warn!("names: [briefing] org is not [hub] org: no repository is named");
+                return None;
+            }
+            Some(crate::names::NamesConfig {
+                org: b.org.clone(),
+                api_url: b.api_url.clone(),
+            })
+        })
+        .map(|c| {
+            let file = config.db_path.with_file_name("public-repos.json");
+            let p = Arc::new(crate::names::Public::new(c, Some(file)));
+            crate::names::spawn(p.clone());
+            p
+        });
+
     let north_star = match &config.north_star {
         Some(n) => {
             n.check().map_err(anyhow::Error::msg)?;
@@ -497,6 +544,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
     };
 
     let token_seed = crate::auth::load_or_create_seed(&config.token_seed_file())?;
+    crate::auth::withdraw::create(&config)?;
     let state = AppState {
         trace: Arc::new(crate::admission::trace::TraceBook::open(Some(
             config
@@ -514,10 +562,12 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             None => None,
         },
         briefing,
+        names,
         triage,
         news,
         north_star,
         attention: crate::attention::Store::new(db.pool().clone()),
+        displays: Arc::new(crate::display::Displays::new(db.pool().clone())),
         reviews: config.reviews.clone().map(|r| {
             let shared: crate::reviews::Shared = Default::default();
             crate::reviews::spawn(r, config.github_app.clone(), shared.clone());
@@ -556,10 +606,14 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
             ca,
         )),
         access: Arc::new(AccessControl::new(pool.clone(), instance_id.clone())),
-        tokens: Arc::new(crate::auth::TokenManager::from_seed(&token_seed, 24)),
+        tokens: Arc::new(
+            crate::auth::TokenManager::from_seed(&token_seed, 24)
+                .with_withdrawals(crate::auth::withdraw::file(&config)),
+        ),
         realtime: Arc::new(crate::realtime::EventBroadcaster::new()),
         answer_waiters: Default::default(),
         held_done: Default::default(),
+        unsent_cards: Default::default(),
         status: Arc::new(
             match config.github.as_ref().map(|g| g.status_url.as_str()) {
                 Some(url) => crate::status::StatusClient::new(url),

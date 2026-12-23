@@ -1,0 +1,338 @@
+# Failures found in operation, December 2026 (owner, 2026-12-22: every failure
+# mode goes into the STPA, every security finding into the STPA-Sec).
+artifacts:
+  - id: H-008
+    type: hazard
+    title: "A question or alarm meant for the owner does not reach them"
+    status: draft
+    description: "System state: a session has written a decision, an owner step or an alarm, warte does not hold it, and nobody knows. The session waits or carries on without the answer."
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-005
+      - type: leads-to-loss
+        target: L-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: H-009
+    type: hazard
+    title: "An agent works on without knowing the owner's answer"
+    status: draft
+    description: "System state: the owner has answered, warte holds the answer, and the session that asked does not know it. It stays idle, or it acts on what was true before the answer."
+    fields:
+      severity: critical
+    links:
+      - type: leads-to-loss
+        target: L-005
+      - type: leads-to-loss
+        target: L-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: UCA-008
+    type: uca
+    title: "warte does not say that something it watches has gone silent"
+    status: draft
+    description: "The control tower shows a good state, or nothing, although its input is missing: a failed run without a branch, an agent without a heartbeat, a check that did not run."
+    fields:
+      uca-type: not-providing
+      control-action: report a missing or failed observation
+      context: "The input of a check is missing, late or incomplete, and no new input arrives that would trigger it."
+    links:
+      - type: issued-by
+        target: CTRL-001
+      - type: leads-to-hazard
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: UCA-009
+    type: uca
+    title: "warte does not say that a session has cards it could not deliver"
+    status: draft
+    description: "The session keeps an undelivered card on its own machine. The control tower shows no card and no hint that one is missing."
+    fields:
+      uca-type: not-providing
+      control-action: show undelivered cards and unheard sessions to the owner
+      context: "The session cannot reach warte, or its card is refused, while its project goes on."
+    links:
+      - type: issued-by
+        target: CTRL-001
+      - type: leads-to-hazard
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: UCA-010
+    type: uca
+    title: "warte hands over the owner's answer too late"
+    status: draft
+    description: "The answer is stored, but the session learns of it only when it next happens to ask."
+    fields:
+      uca-type: too-early-too-late
+      control-action: "deliver the owner's answer to the session that asked"
+      context: "The session is idle when the owner answers."
+    links:
+      - type: issued-by
+        target: CTRL-001
+      - type: leads-to-hazard
+        target: H-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: LS-001
+    type: loss-scenario
+    title: "A red main stays unseen because its record lacks a field"
+    status: draft
+    description: "How it happens by itself: the collector delivers a run without its branch; the rule for red mains skips it; no rule notices that runs are being skipped; the page looks as it does when all is well. Nobody has to do anything wrong."
+    fields:
+      scenario-type: inadequate-feedback
+    links:
+      - type: caused-by-uca
+        target: UCA-008
+      - type: leads-to-hazard
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: LS-002
+    type: loss-scenario
+    title: "An agent that stopped long ago still shows as healthy"
+    status: draft
+    description: "How it happens by itself: a heartbeat sets the state to healthy, and only a separate job would take it back. That job was never started, so one heartbeat counted for good. The owner sees a healthy fleet while a session has ended or cannot reach warte."
+    fields:
+      scenario-type: process-model-flaw
+      process-model-flaw: "The stored state stood for the last event, not for the time since it."
+    links:
+      - type: caused-by-uca
+        target: UCA-008
+      - type: leads-to-hazard
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: LS-003
+    type: loss-scenario
+    title: "A card stays on the machine that wrote it"
+    status: draft
+    description: "How it happens by itself: the session runs in a confinement that does not let it reach warte, or its first card is refused and the rest waits behind it. The card stays in the local outbox. The session has done its part, the owner sees no card, and the project waits."
+    fields:
+      scenario-type: control-path
+    links:
+      - type: caused-by-uca
+        target: UCA-009
+      - type: leads-to-hazard
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: LS-004
+    type: loss-scenario
+    title: "The owner's answer waits for a session that is asleep"
+    status: draft
+    description: "How it happens by itself: the owner answers while the session is idle. Nothing wakes it, so it learns of the answer at its next turn, hours later or not at all."
+    fields:
+      scenario-type: coordination-failure
+    links:
+      - type: caused-by-uca
+        target: UCA-010
+      - type: leads-to-hazard
+        target: H-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SC-008
+    type: system-constraint
+    title: "A missing observation is shown as missing, never as good"
+    status: draft
+    description: "warte SHALL work out a state from the time of its last input, SHALL report input that does not arrive or cannot be judged, and SHALL test the whole path of a red main once a day."
+    links:
+      - type: prevents
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SC-009
+    type: system-constraint
+    title: "Undelivered cards and unheard sessions are shown to the owner"
+    status: draft
+    description: "warte SHALL show the owner how many cards a session could not deliver and since when, and which projects with new CI runs have a session it does not hear from."
+    links:
+      - type: prevents
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SC-010
+    type: system-constraint
+    title: "The owner's answer reaches the session that asked without waiting for its next turn"
+    status: draft
+    description: "warte SHALL offer a session a way to wait for its own answers and SHALL end that wait as soon as one arrives. The session has to use it."
+    links:
+      - type: prevents
+        target: H-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: CC-008
+    type: controller-constraint
+    title: "The control tower must report missing input as missing"
+    status: draft
+    description: "Inverts UCA-008."
+    fields:
+      constraint: "The control tower must report missing input as missing."
+    links:
+      - type: constrains-controller
+        target: CTRL-001
+      - type: inverts-uca
+        target: UCA-008
+      - type: prevents
+        target: H-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: CC-009
+    type: controller-constraint
+    title: "The control tower must show undelivered cards and unheard sessions"
+    status: draft
+    description: "Inverts UCA-009."
+    fields:
+      constraint: "The control tower must show undelivered cards and unheard sessions."
+    links:
+      - type: constrains-controller
+        target: CTRL-001
+      - type: inverts-uca
+        target: UCA-009
+      - type: prevents
+        target: H-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: CC-010
+    type: controller-constraint
+    title: "The control tower must wake a waiting session when its answer arrives"
+    status: draft
+    description: "Inverts UCA-010."
+    fields:
+      constraint: "The control tower must wake a waiting session when its answer arrives."
+    links:
+      - type: constrains-controller
+        target: CTRL-001
+      - type: inverts-uca
+        target: UCA-010
+      - type: prevents
+        target: H-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SL-009
+    type: sec-loss
+    title: "The owner approves or runs something other than what they read"
+    status: draft
+    description: "A command, a public text or a decision takes effect with the owner's authority although its content differs from what the page showed."
+    fields:
+      cia-impact: [integrity]
+      stakeholders: [owner, maintainers of the affected repositories]
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SH-013
+    type: sec-hazard
+    title: "Text the owner acts on does not show in full"
+    status: draft
+    description: "System state: a card, an owner step or a decision holds characters that draw nothing or turn the reading direction, so the shown text and the stored text differ."
+    fields:
+      cia-impact: [integrity]
+      severity: critical
+    links:
+      - type: leads-to-sec-loss
+        target: SL-009
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SUCA-014
+    type: sec-uca
+    title: "warte accepts and shows text whose characters do not all show"
+    status: draft
+    description: "CTRL-001 stores a session's text and shows it to the owner as if it were complete."
+    fields:
+      uca-type: providing
+      adversarial-causation: "Inject: whoever steers one agent session, for example through text it read in an issue or on a web page, lets it post a command or a public text with invisible characters."
+      attacker-type: insider
+    links:
+      - type: issued-by
+        target: CTRL-001
+      - type: leads-to-sec-hazard
+        target: SH-013
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SS-012
+    type: sec-scenario
+    title: "A steered session has the owner run a command that looks harmless"
+    status: draft
+    description: "Who: somebody who gets text into a session's context. Access: that session's right to post cards; none of the owner's rights. Chain: the session posts an owner step whose command holds invisible or direction-changing characters; the page shows a harmless command; the owner copies and runs it. Gain: a command of the attacker's choice, run with the owner's rights."
+    fields:
+      attack-vector: network
+      attacker-type: insider
+      scenario-type: adversarial-control-algorithm
+    links:
+      - type: caused-by-sec-uca
+        target: SUCA-014
+      - type: leads-to-sec-hazard
+        target: SH-013
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z
+
+  - id: SC-SEC-015
+    type: sec-constraint
+    title: "Text the owner acts on shows in full, or is refused"
+    status: draft
+    description: "warte SHALL refuse an owner step or a recorded decision with a character that does not show, naming it, and SHALL show such a character in stored text as its code, in the copied command as well."
+    links:
+      - type: prevents-sec-hazard
+        target: SH-013
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:40:00Z

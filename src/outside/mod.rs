@@ -368,7 +368,7 @@ pub fn view(o: &Outside, account: Option<&str>) -> String {
                 esc(&c.account),
                 esc(&c.author),
                 if c.answered { "answered" } else { "<b>waiting</b>" },
-                esc(&c.updated_at),
+                crate::timefmt::html_ts(&c.updated_at, crate::timefmt::Fmt::DateTime),
             )
         })
         .collect();

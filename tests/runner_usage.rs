@@ -261,9 +261,8 @@ fn only_a_repository_name_and_a_real_window_of_at_most_31_days_pass() {
     }
 }
 
-/// warte over a ledger with a private repository planted, and a briefing
-/// whose public list (GitHub's `type=public` listing) is `public`; no
-/// briefing at all when `public` is `None`.
+/// warte over a ledger with a private repository planted, and `public` as the
+/// organisation's public list; no list at all when `public` is `None`.
 async fn serve(public: Option<&[&str]>) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     let hub_dir = dir.path().join("hub");
@@ -284,10 +283,20 @@ async fn serve(public: Option<&[&str]>) -> (tempfile::TempDir, String) {
             quic_names: vec![],
             require_quic: false,
         }),
+        bind: "0.0.0.0:0".into(),
+        names: public.map(|_| warte::names::NamesConfig {
+            org: "acme".into(),
+            api_url: "http://127.0.0.1:9".into(),
+        }),
         ..Default::default()
     };
+    // no login and not on loopback: names come from the public list only
+    if let Some(public) = public {
+        let list = serde_json::json!({"org": "acme", "repos": public, "at": warte::hub::now()});
+        std::fs::write(dir.path().join("public-repos.json"), list.to_string()).unwrap();
+    }
     let db = warte::db::Database::connect(&config.db_path).await.unwrap();
-    let mut state = warte::server::build_state(config, db).unwrap();
+    let state = warte::server::build_state(config, db).unwrap();
     let mut recs = ledger();
     // planted: a private repository with runner time in the window
     recs.push(rec(
@@ -304,26 +313,6 @@ async fn serve(public: Option<&[&str]>) -> (tempfile::TempDir, String) {
         30,
     ));
     state.hub.as_ref().unwrap().ingest_ledger(recs, vec![]);
-    if let Some(public) = public {
-        let store = warte::briefing::Store::open(dir.path().to_str().unwrap()).unwrap();
-        store
-            .put(&warte::briefing::Briefing {
-                facts: warte::briefing::Facts {
-                    from: "2026-11-21".into(),
-                    until: "2026-11-22".into(),
-                    known_repos: public.iter().map(|s| s.to_string()).collect(),
-                    ..Default::default()
-                },
-                text: Default::default(),
-                source: "model".into(),
-                model: None,
-                rejected: None,
-                written_at: T,
-                replaces: vec![],
-            })
-            .unwrap();
-        state.briefing = Some(std::sync::Arc::new(store));
-    }
     let app = warte::server::build_router(state);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());

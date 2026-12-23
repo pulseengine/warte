@@ -126,6 +126,10 @@ pub struct Config {
     /// The briefing, once per `period_days` (REQ-BRIEF-001, REQ-BRIEF-004).
     #[serde(default)]
     pub briefing: Option<crate::briefing::BriefingConfig>,
+    /// Whose public repositories a reader without the owner role sees by name
+    /// (REQ-NAMES-001); default: `[briefing]`'s organisation.
+    #[serde(default)]
+    pub names: Option<crate::names::NamesConfig>,
     /// News from public feeds, contract news v1 (REQ-NEWS-001).
     #[serde(default)]
     pub news: Option<crate::news::NewsConfig>,
@@ -527,6 +531,7 @@ impl Default for Config {
             idle: Default::default(),
             auth: None,
             briefing: None,
+            names: None,
             triage: None,
             news: None,
             north_star: None,

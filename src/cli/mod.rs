@@ -60,7 +60,8 @@ pub enum Commands {
 
     /// List registered agents, or remove one (`warte agents rm`)
     Agents {
-        /// Filter by health status: healthy, degraded, unhealthy or unknown
+        /// Filter by state: healthy (heartbeat within 15 minutes), unhealthy
+        /// (older) or unknown (never); degraded is not used
         #[arg(long, value_parser = ["healthy", "degraded", "unhealthy", "unknown"], ignore_case = true)]
         health: Option<String>,
         #[command(subcommand)]
@@ -161,8 +162,9 @@ pub enum Commands {
         /// The repository to check with --trace (default: the current directory)
         #[arg(long, default_value = ".")]
         dir: std::path::PathBuf,
-        /// The agent's warte token, sent with --trace: warte counts a trace
-        /// answer only from an agent (else PULSEENGINE_WARTE_TOKEN)
+        /// The agent's warte token: warte answers fully about that agent's
+        /// repository and counts a trace answer only from an agent (else
+        /// PULSEENGINE_WARTE_TOKEN)
         #[arg(long, env = "WARTE_TOKEN", hide_env_values = true)]
         token: Option<String>,
         /// A file whose first line is the agent's warte token (else
@@ -751,6 +753,40 @@ pub enum OwnerActionCommands {
     },
 }
 
+/// The agent's token for a question to the warte at `base` (REQ-NAMES-001: it
+/// answers fully about that agent's repository), or None when none is set.
+/// A token leaves this machine over TLS only, and no message holds it.
+pub fn token_for(
+    base: &str,
+    token: Option<String>,
+    token_file: Option<std::path::PathBuf>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<Result<String, String>> {
+    let mut c = AgentConn {
+        url: None,
+        ca_cert: None,
+        // an empty WARTE_TOKEN is none set
+        token: token.filter(|t| !t.is_empty()),
+        token_file,
+    };
+    c.fill(env);
+    if c.token.is_none() && c.token_file.is_none() {
+        return None;
+    }
+    let local = reqwest::Url::parse(base).is_ok_and(|u| {
+        let host = u.host_str().unwrap_or_default();
+        let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+        host == "localhost" || ip.is_ok_and(|a| a.is_loopback())
+    });
+    if !local && !base.starts_with("https://") {
+        return Some(Err("the token is sent over https only".into()));
+    }
+    Some(crate::ghtoken::read_warte_token(
+        c.token,
+        c.token_file.as_deref(),
+    ))
+}
+
 /// How the client reaches warte and proves which agent it is.
 #[derive(clap::Args)]
 pub struct AgentConn {
@@ -851,6 +887,16 @@ pub enum TokenCommands {
         /// schedule
         #[arg(long)]
         owner: Option<String>,
+    },
+    /// Withdraw every token of one agent issued until now; other agents and
+    /// tokens minted afterwards are not affected. Takes effect at once,
+    /// without a restart (REQ-TOKREVOKE-001)
+    Revoke {
+        /// The agent id the tokens name
+        agent_id: String,
+        /// Who withdraws them, for the record [default: the logged-in user]
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 

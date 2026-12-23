@@ -1,0 +1,46 @@
+<details class="overview displays" id="displays" data-csrf="{{CSRF}}"><summary>Displays: sign a wall display in or out</summary>
+<p class="dim">A wall display opens <code>/display</code> and shows a code. It then sees the airport and nothing else, for 90 days.</p>
+{{ROWS}}
+<form id="display-code"><label>Code on the display <input name="code" autocomplete="off" maxlength="12" size="12" required></label> <button type="submit" class="btn-small">Look</button></form>
+<form id="display-yes" hidden><p id="display-from"></p><label>Name <input name="name" maxlength="40" required></label> <button type="submit" class="btn-small">Yes, sign it in</button> <button type="button" class="btn-small" id="display-no">No</button></form>
+<p id="display-said" role="status"></p><p id="display-undo"></p>
+<script>
+(function () {
+  var root = document.getElementById('displays'), said = document.getElementById('display-said');
+  var look = document.getElementById('display-code'), yes = document.getElementById('display-yes');
+  var seen = null; // the device the owner looked at; the yes names it and no other
+  function close() { seen = null; yes.hidden = true; }
+  function post(path, body) {
+    said.textContent = '';
+    return fetch('api/display/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Warte-CSRF': root.dataset.csrf }, body: JSON.stringify(body) })
+      .then(function (r) { if (!r.ok) return r.text().then(function (t) { throw new Error(t); }); return r; });
+  }
+  function fail(e) { said.textContent = e.message || 'warte did not answer.'; }
+  look.addEventListener('submit', function (e) {
+    e.preventDefault(); close();
+    var c = look.elements.code.value;
+    post('confirm', { code: c }).then(function (r) { return r.json(); }).then(function (a) {
+      if (look.elements.code.value !== c) return;
+      seen = a.id;
+      document.getElementById('display-from').textContent = 'A device at ' + a.from + ' asked ' + a.asked_s + ' seconds ago. Is that your display?';
+      yes.hidden = false; yes.elements.name.focus();
+    }).catch(fail);
+  });
+  yes.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var b = yes.querySelector('[type=submit]'); b.disabled = true;
+    post('confirm', { id: seen, name: yes.elements.name.value }).then(function (r) { return r.json(); }).then(function (a) {
+      close(); look.reset(); said.textContent = 'Signed in. The display shows the airport in a few seconds.';
+      var w = document.createElement('button'); w.type = 'button'; w.className = 'btn-small'; w.dataset.withdraw = a.id; w.textContent = 'Withdraw it again'; document.getElementById('display-undo').replaceChildren(w);
+    }).catch(fail).finally(function () { b.disabled = false; });
+  });
+  look.addEventListener('input', close);
+  document.getElementById('display-no').addEventListener('click', function () { close(); look.reset(); said.textContent = 'Nothing was signed in.'; });
+  root.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-withdraw]'); if (!b) return;
+    b.disabled = true;
+    post('withdraw', { id: b.dataset.withdraw }).then(function () { (b.closest('tr') || b).remove(); said.textContent = 'Withdrawn. The display asks for a new sign-in within 30 seconds.'; })
+      .catch(function (x) { b.disabled = false; fail(x); });
+  });
+})();
+</script></details>

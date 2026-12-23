@@ -1,6 +1,7 @@
 //! API routes.
 
 use crate::agent::{Agent, RegisterRequest};
+use crate::names::Names;
 use crate::server::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -171,6 +172,10 @@ pub fn build_routes() -> Router<AppState> {
         .route("/history/machines/{host}/series", get(api_history_series))
         .route("/fleet", get(api_fleet))
         .route("/airport", get(api_airport))
+        .route("/display/ask", post(crate::display::routes::ask))
+        .route("/display/claim", post(crate::display::routes::claim))
+        .route("/display/confirm", post(crate::display::routes::confirm))
+        .route("/display/withdraw", post(crate::display::routes::withdraw))
         .route("/jobs", get(api_jobs))
         .route("/probe/enroll", post(api_probe_enroll))
         .route("/probe/report", post(api_probe_report))
@@ -371,13 +376,16 @@ fn plain(code: StatusCode, msg: &str) -> axum::response::Response {
 }
 
 /// The hub's latest snapshot and when it arrived, or why there is none (a 503).
-pub(crate) fn fleet(state: &AppState) -> Result<(crate::hub::model::Snapshot, i64), &'static str> {
-    let hub = state.hub.as_ref().ok_or("no ground station configured")?;
+pub(crate) fn fleet(
+    hub: Option<&crate::hub::Hub>,
+) -> Result<(crate::hub::model::Snapshot, i64), &'static str> {
+    let hub = hub.ok_or("no ground station configured")?;
     hub.snapshot().ok_or("no snapshot received yet")
 }
 
 async fn api_queue(
     State(state): State<AppState>,
+    names: Names,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
     let repo = q.get("repo").map(String::as_str);
@@ -387,11 +395,17 @@ async fn api_queue(
             "repo must be a repository name without the org, e.g. spar",
         );
     }
-    match fleet(&state) {
+    let hub = hub_for(&state, &names);
+    match fleet(hub.as_ref()) {
         Ok((s, received)) => {
             let now = crate::hub::now();
             let mut v = crate::admission::queue(&s, received, now, repo);
-            if let Some(hub) = state.hub.clone() {
+            // no numbers about a name this reader may not see: 0 would read
+            // as "nothing runs there"
+            if repo.is_some_and(|r| !names.shows(r)) {
+                v.repo = None;
+            }
+            if let Some(hub) = hub {
                 let repo = repo.map(String::from);
                 v.not_acquired = tokio::task::spawn_blocking(move || {
                     not_acquired_week(&hub, now, repo.as_deref())
@@ -418,6 +432,7 @@ pub(crate) fn not_acquired_week(
 
 async fn api_admission(
     State(state): State<AppState>,
+    names: Names,
     Query(q): Query<std::collections::HashMap<String, String>>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
@@ -436,6 +451,11 @@ async fn api_admission(
     // a release waits on adversarial findings only, never on the queue
     // (REQ-LANE-005); the reason never says more than that one is open
     if kind == crate::admission::Kind::Release {
+        // whether a finding is open is an answer about that repository, so
+        // who may not see it is told to wait, whatever its name
+        if !names.shows(repo) {
+            return Json(crate::admission::release_unknown()).into_response();
+        }
         let blocked = match &state.config.lanes {
             Some(c) => {
                 crate::lanes::store::Store::new(state.db.pool().clone(), c.shadow_lanes)
@@ -458,18 +478,16 @@ async fn api_admission(
         Some(b) if crate::admission::trace::valid_branch(b) => Some(b.as_str()),
         Some(_) => return plain(StatusCode::BAD_REQUEST, "branch is not a branch name"),
     };
-    // counted only for a request with a valid warte agent token; the verdict
-    // below answers either way (REQ-QUEUE-006)
-    let agent = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|t| t.starts_with("warte1."))
-        .is_some_and(|t| state.tokens.verify_token(t).is_ok());
-    if let (Some(m), true) = (missing, agent) {
+    // counted only for a request with a valid warte agent token, and only for
+    // a name it may see, whether or not the name exists (REQ-NAMES-002); the
+    // verdict below answers either way (REQ-QUEUE-006)
+    let counts = crate::auth::agent_of(&state.tokens, &headers).is_some()
+        && names_for_agent(&state, &headers, names.clone()).shows(repo);
+    if let (Some(m), true) = (missing, counts) {
         state.trace.record(repo, branch, m, crate::hub::now());
     }
     if missing == Some(true)
+        && names.shows(repo)
         && state
             .config
             .admission
@@ -486,15 +504,19 @@ async fn api_admission(
         })
         .into_response();
     }
-    match fleet(&state) {
-        Ok((s, received)) => Json(crate::admission::admit(
-            &s,
-            received,
-            crate::hub::now(),
-            repo,
-            kind,
-        ))
-        .into_response(),
+    match fleet(hub_for(&state, &names).as_ref()) {
+        Ok((s, received)) => {
+            let mut a = crate::admission::admit(&s, received, crate::hub::now(), repo, kind);
+            // "0 queued" would be a claim about a name this reader may not see
+            let counts = matches!(
+                kind,
+                crate::admission::Kind::Docs | crate::admission::Kind::Fix
+            );
+            if counts && !names.shows(repo) {
+                a.reason = crate::admission::NOT_SHOWN.into();
+            }
+            Json(a).into_response()
+        }
         Err(why) => plain(StatusCode::SERVICE_UNAVAILABLE, why),
     }
 }
@@ -502,11 +524,17 @@ async fn api_admission(
 /// Per repository over the last 30 days: admissions sent with a traced and
 /// an untraced branch, the untraced share, and the branches flagged and then
 /// fixed (REQ-QUEUE-006).
-async fn api_admission_trace(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let repos: serde_json::Map<String, serde_json::Value> = state
-        .trace
-        .summary()
+async fn api_admission_trace(
+    State(state): State<AppState>,
+    names: Names,
+    headers: axum::http::HeaderMap,
+) -> (axum::http::HeaderMap, Json<serde_json::Value>) {
+    let names = names_for_agent(&state, &headers, names);
+    let summary = state.trace.summary(crate::hub::now());
+    let all = summary.len();
+    let repos: serde_json::Map<String, serde_json::Value> = summary
         .into_iter()
+        .filter(|(repo, _)| names.shows(repo))
         .map(|(repo, (ok, missing, fixed))| {
             let total = ok + missing;
             let pct = if total == 0 {
@@ -521,19 +549,20 @@ async fn api_admission_trace(State(state): State<AppState>) -> Json<serde_json::
             )
         })
         .collect();
-    Json(serde_json::json!({"days": crate::admission::trace::KEEP_DAYS, "repos": repos}))
+    (
+        omitted(all - repos.len()),
+        Json(serde_json::json!({"days": crate::admission::trace::KEEP_DAYS, "repos": repos})),
+    )
 }
 
 /// When a PR's or branch's next job starts: the ground station's estimate
 /// from measured waits (REQ-SMITHY-005).
 async fn api_eta(
     State(state): State<AppState>,
+    names: Names,
     axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> axum::response::Response {
-    state
-        .hub
-        .as_ref()
-        .map_or_else(no_hub, |h| h.eta_response(&q.unwrap_or_default()))
+    hub_for(&state, &names).map_or_else(no_hub, |h| h.eta_response(&q.unwrap_or_default()))
 }
 
 fn no_hub() -> axum::response::Response {
@@ -557,20 +586,19 @@ async fn api_history_fleet(
 /// Fleet status as Markdown, or one PR's start estimate (REQ-SMITHY-006).
 async fn api_status_md(
     State(state): State<AppState>,
+    names: Names,
     axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> axum::response::Response {
-    state
-        .hub
-        .as_ref()
-        .map_or_else(no_hub, |h| h.status_md_response(&q.unwrap_or_default()))
+    hub_for(&state, &names).map_or_else(no_hub, |h| h.status_md_response(&q.unwrap_or_default()))
 }
 
 /// The monthly conveyor-belt report as JSON (REQ-SMITHY-006).
 async fn api_report(
     State(state): State<AppState>,
+    names: Names,
     axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> axum::response::Response {
-    match state.hub.as_ref() {
+    match hub_for(&state, &names) {
         Some(h) => h.report_response(q, false).await,
         None => no_hub(),
     }
@@ -579,9 +607,10 @@ async fn api_report(
 /// The monthly conveyor-belt report as Markdown (REQ-SMITHY-006).
 async fn api_report_md(
     State(state): State<AppState>,
+    names: Names,
     axum::extract::RawQuery(q): axum::extract::RawQuery,
 ) -> axum::response::Response {
-    match state.hub.as_ref() {
+    match hub_for(&state, &names) {
         Some(h) => h.report_response(q, true).await,
         None => no_hub(),
     }
@@ -592,6 +621,7 @@ async fn api_report_md(
 /// baseline.
 async fn api_watch(
     State(state): State<AppState>,
+    names: Names,
     Query(q): Query<std::collections::HashMap<String, String>>,
     req: axum::extract::Request,
 ) -> axum::response::Response {
@@ -626,7 +656,7 @@ async fn api_watch(
         Some(Ok(t)) => t.min(watch::MAX_HOLD_S),
         Some(Err(_)) => return plain(StatusCode::BAD_REQUEST, "timeout must be seconds"),
     };
-    let Some(hub) = state.hub.as_ref() else {
+    let Some(hub) = hub_for(&state, &names) else {
         return plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "no ground station configured",
@@ -659,7 +689,7 @@ async fn api_watch(
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(hold);
     let mut baseline = since.map(String::from);
     loop {
-        let Some((s, received)) = hub.snapshot() else {
+        let Some((s, received)) = hub.snapshot_about(repo) else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "no snapshot received yet");
         };
         let p = watch::picture(&s, hub.org(), repo, pr, branch);
@@ -852,6 +882,7 @@ fn no_news() -> axum::response::Response {
 async fn api_github_token(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let Some(b) = state.github_tokens.as_deref() else {
@@ -874,7 +905,21 @@ async fn api_github_token(
             }
         }
     };
-    match b.mint(&id, req, chrono::Utc::now().timestamp()).await {
+    let issued = b.mint(&id, req, chrono::Utc::now().timestamp()).await;
+    // the agent's token may have been withdrawn since the middleware read it:
+    // while the body came in or GitHub answered (REQ-TOKREVOKE-001)
+    let still = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| state.tokens.verify_token(t).is_ok());
+    if !still {
+        if let Ok(t) = &issued {
+            b.take_back(&id, t).await;
+        }
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match issued {
         Ok(t) => (
             StatusCode::OK,
             [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -1285,7 +1330,7 @@ async fn api_probe_feed_temper(
 }
 
 /// The latest temper report and how old it is (REQ-TEMPER-002).
-async fn api_compliance(State(state): State<AppState>) -> axum::response::Response {
+async fn api_compliance(State(state): State<AppState>, names: Names) -> axum::response::Response {
     let Some(store) = state.temper.as_ref() else {
         return Json(serde_json::json!({"configured": false})).into_response();
     };
@@ -1298,7 +1343,8 @@ async fn api_compliance(State(state): State<AppState>) -> axum::response::Respon
         .unwrap_or(26 * 3600);
     match store.latest() {
         None => Json(serde_json::json!({"configured": true, "report": null})).into_response(),
-        Some(s) => {
+        Some(mut s) => {
+            s.report = names.compliance(s.report);
             let sweep_age = s
                 .report
                 .source
@@ -1377,15 +1423,13 @@ async fn api_probe_enroll(
 }
 
 /// The airport map's data (REQ-DASH-015).
-async fn api_airport(State(state): State<AppState>) -> axum::response::Response {
+async fn api_airport(State(state): State<AppState>, names: Names) -> axum::response::Response {
     let fleet = state.fleet.as_deref().and_then(|r| r.as_ref().ok());
-    let machines = state
-        .machines
-        .as_ref()
+    let machines = machines_for(&state, &names)
         .map(|m| m.list())
         .unwrap_or_default();
-    let hub = state.hub.as_ref().and_then(|h| h.snapshot());
-    let jobs = jobs_now(&state).unwrap_or_default();
+    let hub = hub_for(&state, &names).and_then(|h| h.snapshot());
+    let jobs = names.jobs(jobs_now(&state).unwrap_or_default());
     Json(crate::dashboard::airport::build(
         fleet,
         &machines,
@@ -1414,8 +1458,8 @@ pub fn jobs_now(state: &AppState) -> Option<Vec<crate::jobs::Job>> {
 }
 
 /// Scheduled jobs (REQ-JOBS-001), worst first, with the count that need you.
-async fn api_jobs(State(state): State<AppState>) -> axum::response::Response {
-    match jobs_now(&state) {
+async fn api_jobs(State(state): State<AppState>, names: Names) -> axum::response::Response {
+    match jobs_now(&state).map(|j| names.jobs(j)) {
         None => Json(serde_json::json!({ "configured": false, "jobs": [], "overdue": 0 })),
         Some(jobs) => {
             let overdue = jobs.iter().filter(|j| j.bad()).count();
@@ -1573,8 +1617,8 @@ async fn api_history_series(
 }
 
 /// Every machine the ground station hears from, with drift findings.
-async fn api_machines(State(state): State<AppState>) -> axum::response::Response {
-    let Some(m) = state.machines.as_ref() else {
+async fn api_machines(State(state): State<AppState>, names: Names) -> axum::response::Response {
+    let Some(m) = machines_for(&state, &names) else {
         return plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "no ground station configured",
@@ -1638,13 +1682,41 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
 
 // ── Agents ──────────────────────────────────────────────────────────
 
-async fn list_agents(State(state): State<AppState>) -> Result<Json<Vec<Agent>>, StatusCode> {
-    state
+/// The names for the lists of agents: all of them with `agents:any`, else
+/// what the name rule gives this reader (REQ-NAMES-002).
+fn names_for_agent(state: &AppState, headers: &axum::http::HeaderMap, names: Names) -> Names {
+    match crate::auth::agent_of(&state.tokens, headers) {
+        Some(p) if p.rights.iter().any(|r| r == crate::auth::RIGHT_ANY_AGENT) => Names::All,
+        _ => names,
+    }
+}
+
+/// Says how many rows a list leaves out for this reader, so that a short list
+/// never passes for the whole one (REQ-NAMES-002). Absent when it is whole.
+pub const OMITTED_HEADER: &str = "x-warte-omitted";
+
+fn omitted(n: usize) -> axum::http::HeaderMap {
+    let mut h = axum::http::HeaderMap::new();
+    if n > 0 {
+        h.insert(OMITTED_HEADER, n.into());
+    }
+    h
+}
+
+async fn list_agents(
+    State(state): State<AppState>,
+    names: Names,
+    headers: axum::http::HeaderMap,
+) -> Result<(axum::http::HeaderMap, Json<Vec<Agent>>), StatusCode> {
+    let names = names_for_agent(&state, &headers, names);
+    let mut agents = state
         .agents
         .list()
         .await
-        .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let all = agents.len();
+    agents.retain(|a| names.shows_agent(&a.name, a.repo.as_deref()));
+    Ok((omitted(all - agents.len()), Json(agents)))
 }
 
 async fn register_agent(
@@ -1659,13 +1731,17 @@ async fn register_agent(
 
 async fn get_agent(
     State(state): State<AppState>,
+    names: Names,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Agent>, StatusCode> {
+    let names = names_for_agent(&state, &headers, names);
     state
         .agents
         .get(&id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .filter(|a| names.shows_agent(&a.name, a.repo.as_deref()))
         .map(Json)
         .ok_or(StatusCode::NOT_FOUND)
 }
@@ -1681,10 +1757,8 @@ async fn agent_heartbeat(
     // Older clients send `{}` or other JSON with a beat: anything without a
     // `status` field is a beat as before. Only a `status` outside the three
     // known values is refused.
-    let status = match serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v.get("status").cloned())
-    {
+    let beat = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+    let status = match beat.get("status").cloned() {
         None => None,
         Some(serde_json::Value::String(s))
             if ["ended", "idle", "working"].contains(&s.as_str()) =>
@@ -1694,7 +1768,11 @@ async fn agent_heartbeat(
         Some(_) => return StatusCode::UNPROCESSABLE_ENTITY,
     };
     match state.agents.heartbeat_with(&id, status.as_deref()).await {
-        Ok(()) => StatusCode::NO_CONTENT,
+        Ok(()) => {
+            // REQ-AGENT-WATCH-001
+            state.unsent_cards.heard(&id, &beat, crate::hub::now());
+            StatusCode::NO_CONTENT
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -2057,9 +2135,9 @@ async fn api_canaries(State(state): State<AppState>) -> axum::response::Response
 }
 
 /// What runs out and when (REQ-PREDICT-004).
-async fn api_expiry(State(state): State<AppState>) -> axum::response::Response {
+async fn api_expiry(State(state): State<AppState>, names: Names) -> axum::response::Response {
     let now = crate::hub::now();
-    let r = state.expiry.report(&state.tokens.seen(now));
+    let r = state.expiry.report(&names.tokens(state.tokens.seen(now)));
     let findings: Vec<_> = crate::expiry::detected(&r, now)
         .iter()
         .map(|d| serde_json::json!({"key": d.key, "sev": d.sev, "text": d.text}))
@@ -2068,17 +2146,12 @@ async fn api_expiry(State(state): State<AppState>) -> axum::response::Response {
 }
 
 /// CI health trends, this week against the week before (REQ-PREDICT-005).
-async fn api_ci_health(State(state): State<AppState>) -> axum::response::Response {
+async fn api_ci_health(State(state): State<AppState>, names: Names) -> axum::response::Response {
     match &state.hub {
-        Some(h) => Json(
-            state
-                .ci_health
-                .get(h, crate::hub::now())
-                .await
-                .as_ref()
-                .clone(),
-        )
-        .into_response(),
+        Some(h) => {
+            let health = state.ci_health.get(h, crate::hub::now()).await;
+            Json(names.health(&health)).into_response()
+        }
         None => plain(StatusCode::SERVICE_UNAVAILABLE, "no CI source configured"),
     }
 }
@@ -2180,6 +2253,7 @@ async fn api_attention_put(
 /// runner-minutes and runner wait per pool, with no runner names.
 async fn api_runner_usage(
     State(state): State<AppState>,
+    names: Names,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
     let Some(hub) = state.hub.clone() else {
@@ -2190,16 +2264,9 @@ async fn api_runner_usage(
     if let Err(e) = crate::cihealth::usage::check(&repo, &from, &until) {
         return plain(StatusCode::BAD_REQUEST, &e);
     }
-    // Only public repositories are answered, from the same `type=public`
-    // listing the attention strip uses. Private, archived and unknown names
-    // get one answer, so the endpoint never confirms that a repository exists.
-    // No briefing yet means no public list, so nothing is answered.
-    let public = state
-        .briefing
-        .as_ref()
-        .and_then(|s| s.latest())
-        .is_some_and(|b| b.facts.known_repos.iter().any(|r| r == &repo));
-    if !public {
+    // A name this reader may not see and an unknown one get one answer
+    // (REQ-NAMES-001), so the endpoint never confirms that a repository exists.
+    if !names.shows(&repo) {
         return plain(StatusCode::NOT_FOUND, "no such public repository");
     }
     let (f, u) = (from.clone(), until.clone());
@@ -2210,14 +2277,14 @@ async fn api_runner_usage(
 }
 
 /// Shared incidents: one error failing jobs in several repositories (REQ-CI-005).
-async fn api_incidents(State(state): State<AppState>) -> axum::response::Response {
+async fn api_incidents(State(state): State<AppState>, names: Names) -> axum::response::Response {
     match (&state.hub, &state.incidents) {
         (Some(h), Some(i)) => {
             let r = match i.latest() {
                 Some(r) => r,
                 None => i.refresh(h, crate::hub::now()).await,
             };
-            Json(r.as_ref().clone()).into_response()
+            Json(names.incidents(&r)).into_response()
         }
         _ => plain(StatusCode::SERVICE_UNAVAILABLE, "no CI source configured"),
     }
@@ -3028,8 +3095,8 @@ async fn api_agent_answers_wait(
 /// The open owner actions (REQ-OWNERACT-002), signed-in only: each with the
 /// posting agent's name, its state and what it waits on, and the refused
 /// rows counted by reason. Stale items are the poster's only (REQ-OWNERACT-007).
-async fn api_owner_actions(State(state): State<AppState>) -> axum::response::Response {
-    let (f, chores, names) = ranked_chores(&state).await;
+async fn api_owner_actions(State(state): State<AppState>, who: Reader) -> axum::response::Response {
+    let (f, chores, names) = ranked_chores(&state, owner_reads(&state, &who)).await;
     let open: Vec<serde_json::Value> = f
         .open
         .iter()
@@ -3046,6 +3113,7 @@ async fn api_owner_actions(State(state): State<AppState>) -> axum::response::Res
 /// HTMX partial: My actions (REQ-OWNERACT-002), signed-in only.
 pub async fn owner_actions_partial(
     State(state): State<AppState>,
+    reader: Reader,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     use crate::owneractions as oa;
@@ -3057,7 +3125,7 @@ pub async fn owner_actions_partial(
         return axum::response::Html(r#"<div class="overview"><h2>My actions</h2><p class="empty">Your actions need a login: configure <code>[auth]</code> and sign in.</p></div>"#.to_string()).into_response();
     };
     let csrf = state.tokens.csrf_token(&session);
-    let (f, chores, names) = ranked_chores(&state).await;
+    let (f, chores, names) = ranked_chores(&state, owner_reads(&state, &reader)).await;
     let (drows, answers) = decision_rows(&state).await;
     let mut ds = crate::decisions::open(&drows, &answers, &always_open(&state));
     ds.sort_by_key(|d| crate::decisions::prio(d).0);
@@ -3093,23 +3161,30 @@ pub async fn owner_actions_partial(
     keys.extend(f.refused.iter().map(|(r, n)| format!("f:{r}:{n}")));
     // a pickup (REQ-OWNERACT-024) updates the marks
     keys.push(format!("p:{}", picked.len()));
-    let rev = oa::revision(keys.iter().map(String::as_str));
     let owner = who.role == crate::login::Role::Owner;
+    let ending = match owner {
+        true => crate::display::routes::note(&state, now).await,
+        false => String::new(),
+    };
+    keys.push(format!("n:{ending}"));
+    let rev = oa::revision(keys.iter().map(String::as_str));
     let blocked = oa::blocked_view(&f, &names);
     let closed = oa::closed_view_marked(&f, &names, now, owner, Some((&picked, &last_seen)));
     let html = oa::ranked_view(
         &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
     );
     let html = oa::held::mark(&html, &state.held_done.held(crate::hub::now()));
-    axum::response::Html(oa::with_rev(&html, &rev)).into_response()
+    axum::response::Html(ending + &oa::with_rev(&html, &rev)).into_response()
 }
 
 /// Every chore on the owner, ranked (REQ-OWNERACT-005): the open posted
 /// items, and what warte collects itself: red default-branch workflows,
 /// critical security findings, and from the review scan the green pull
-/// requests waiting for the owner's merge and the review requests.
+/// requests waiting for the owner's merge and the review requests. Those come
+/// from the owner's queue, so they are left out unless `owner_reads`.
 async fn ranked_chores(
     state: &AppState,
+    owner_reads: bool,
 ) -> (
     crate::owneractions::Folded,
     Vec<crate::owneractions::priority::Chore>,
@@ -3152,7 +3227,7 @@ async fn ranked_chores(
             .filter(|o| o.finding.severity == crate::findings::Severity::Critical)
             .map(|o| oa::priority::finding(o, now)),
     );
-    if let Some(r) = &state.reviews {
+    if let Some(r) = state.reviews.as_ref().filter(|_| owner_reads) {
         let q = r.lock().map(|g| g.clone()).unwrap_or_default();
         let prs: Vec<crate::reviews::Pr> = q.accounts.into_iter().flat_map(|a| a.prs).collect();
         let rule = state
@@ -3457,12 +3532,91 @@ pub(crate) fn reviews_allowed(state: &AppState) -> bool {
             .is_ok_and(|a| a.ip().is_loopback())
 }
 
-async fn api_reviews(State(state): State<AppState>) -> axum::response::Response {
+/// The identity the login gate let in, from a session or a provider token.
+pub(crate) type Reader = Option<axum::Extension<crate::login::Identity>>;
+
+/// Whether this request has the owner role (REQ-PRREVIEW-006); without
+/// `[auth]`, whether it may read the reviews at all.
+pub(crate) fn owner_reads(state: &AppState, who: &Reader) -> bool {
+    match (&state.login, who) {
+        (None, _) => reviews_allowed(state),
+        (Some(_), Some(w)) => w.role == crate::login::Role::Owner,
+        (Some(_), None) => false,
+    }
+}
+
+/// The repository names this request's reader may see (REQ-NAMES-001).
+/// Without `[auth]` nobody is known, so only a warte bound to loopback shows
+/// all of them.
+pub(crate) fn names_for(state: &AppState, who: &Reader) -> Names {
+    if owner_reads(state, who) {
+        return Names::All;
+    }
+    match &state.names {
+        Some(p) => p.names(crate::hub::now()),
+        None => {
+            let hub = state.config.hub.as_ref();
+            Names::none_of(hub.map_or("", |h| &h.org))
+        }
+    }
+}
+
+/// The names a handler may show: the gate's reader, and with an agent's token
+/// that agent's own repository too. A token that is wrong or expired adds
+/// nothing and is no error.
+impl axum::extract::FromRequestParts<AppState> for Names {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Names, Self::Rejection> {
+        // a display the owner signed in shows what the owner put on the wall
+        // (REQ-DISPLAY-001); only the airport's data gets this mark
+        if parts.extensions.get::<crate::display::Shown>().is_some() {
+            return Ok(Names::All);
+        }
+        let who = parts
+            .extensions
+            .get::<crate::login::Identity>()
+            .cloned()
+            .map(axum::Extension);
+        let names = names_for(state, &who);
+        Ok(match crate::auth::agent_of(&state.tokens, &parts.headers) {
+            Some(a) => names.and_own(&a.agent_id),
+            None => names,
+        })
+    }
+}
+
+/// The machines as this reader may see them.
+pub(crate) fn machines_for(
+    state: &AppState,
+    names: &Names,
+) -> Option<std::sync::Arc<crate::probe::Machines>> {
+    let m = state.machines.as_ref()?;
+    Some(match names {
+        Names::All => m.clone(),
+        _ => std::sync::Arc::new(m.for_reader(names)),
+    })
+}
+
+/// The hub as this reader may see it.
+pub(crate) fn hub_for(state: &AppState, names: &Names) -> Option<crate::hub::Hub> {
+    Some(state.hub.as_ref()?.for_reader(names.clone()))
+}
+
+const OWNER_ONLY: &str = "only the owner sees this list";
+
+async fn api_reviews(State(state): State<AppState>, who: Reader) -> axum::response::Response {
     if !reviews_allowed(&state) {
         return plain(
             StatusCode::UNAUTHORIZED,
             "the reviews need [auth], or a warte bound to loopback",
         );
+    }
+    if !owner_reads(&state, &who) {
+        return plain(StatusCode::FORBIDDEN, OWNER_ONLY);
     }
     match &state.reviews {
         None => plain(StatusCode::NOT_FOUND, "no [reviews] configured"),
@@ -3472,11 +3626,14 @@ async fn api_reviews(State(state): State<AppState>) -> axum::response::Response 
 
 pub async fn reviews_partial(
     State(state): State<AppState>,
+    reader: Reader,
     headers: axum::http::HeaderMap,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
     let body = if !reviews_allowed(&state) {
         r#"<div class="overview"><h2>My queue</h2><p class="empty">The queue shows private work data: configure <code>[auth]</code>, or run this warte on loopback.</p></div>"#.to_string()
+    } else if !owner_reads(&state, &reader) {
+        r#"<div class="overview"><h2>My queue</h2><p class="empty">Only the owner sees this list.</p></div>"#.to_string()
     } else {
         match &state.reviews {
             None => r#"<div class="overview"><h2>My queue</h2><p class="empty">No <code>[reviews]</code> configured: it needs your own read-only GitHub token for each host.</p></div>"#.to_string(),
@@ -3745,6 +3902,7 @@ pub async fn security_partial(
 /// `warte.requeue.v1`). No offers is an empty list with 200.
 async fn api_requeue(
     State(state): State<AppState>,
+    names: Names,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
     let Some(repo) = q.get("repo").filter(|r| crate::admission::valid_repo(r)) else {
@@ -3753,10 +3911,8 @@ async fn api_requeue(
             "repo is required: a repository name without the org",
         );
     };
-    let offers = state
-        .hub
-        .as_ref()
-        .map(|h| h.requeue.plan().offers_for(repo))
+    let offers = hub_for(&state, &names)
+        .map(|h| h.plan().offers_for(repo))
         .unwrap_or_default();
     Json(serde_json::json!({"schema": "warte.requeue.v1", "offers": offers})).into_response()
 }
@@ -3916,12 +4072,15 @@ async fn api_alert_owner_verdict(
 
 /// Outside contributions (REQ-OUTSIDE-001): private work data like the
 /// queue, under the same rule.
-async fn api_outside(State(state): State<AppState>) -> axum::response::Response {
+async fn api_outside(State(state): State<AppState>, who: Reader) -> axum::response::Response {
     if !reviews_allowed(&state) {
         return plain(
             StatusCode::UNAUTHORIZED,
             "outside contributions need [auth], or a warte bound to loopback",
         );
+    }
+    if !owner_reads(&state, &who) {
+        return plain(StatusCode::FORBIDDEN, OWNER_ONLY);
     }
     match &state.outside {
         None => plain(StatusCode::NOT_FOUND, "no [outside] configured"),
@@ -3931,23 +4090,26 @@ async fn api_outside(State(state): State<AppState>) -> axum::response::Response 
 
 /// Flake rate per job over 14 days (REQ-FLAKE-001): flaky and watch jobs,
 /// their reports, and infra re-runs. Signed-in only, like the work views.
-async fn api_ci_flaky(State(state): State<AppState>) -> axum::response::Response {
+async fn api_ci_flaky(State(state): State<AppState>, names: Names) -> axum::response::Response {
     if !reviews_allowed(&state) {
         return plain(
             StatusCode::UNAUTHORIZED,
             "the flake rate needs [auth], or a warte bound to loopback",
         );
     }
-    let Some(st) = flake_now(&state).await else {
+    let Some((st, left)) = flake_now(&state, &names).await else {
         return plain(StatusCode::NOT_FOUND, "no ground station on this warte");
     };
-    Json(crate::routing::flaky::view(&st)).into_response()
+    (omitted(left), Json(crate::routing::flaky::view(&st))).into_response()
 }
 
 /// The flake counts over the window from the ledger now, with what routing
-/// reported when `[routing]` is on (REQ-FLAKE-005); None without a ground
-/// station.
-async fn flake_now(state: &AppState) -> Option<crate::routing::flaky::FlakeState> {
+/// reported when `[routing]` is on (REQ-FLAKE-005), and how many rows the name
+/// rule leaves out; None without a ground station.
+async fn flake_now(
+    state: &AppState,
+    names: &Names,
+) -> Option<(crate::routing::flaky::FlakeState, usize)> {
     let hub = state.hub.clone()?;
     let now = crate::hub::now();
     let day = crate::hub::report::day_of;
@@ -3964,23 +4126,35 @@ async fn flake_now(state: &AppState) -> Option<crate::routing::flaky::FlakeState
         .and_then(|s| s.lock().ok().map(|g| g.flake.clone()))
         .unwrap_or_default();
     st.counts = crate::routing::flaky::count(&recs, now);
-    Some(st)
+    let all = st.counts.jobs.len() + st.counts.infra.len();
+    st.counts.jobs.retain(|c| names.shows(&c.repo));
+    st.counts.infra.retain(|repo, _| names.shows(repo));
+    let left = all - st.counts.jobs.len() - st.counts.infra.len();
+    Some((st, left))
 }
 
 /// HTMX partial: the Flaky jobs table under CI history (REQ-FLAKE-005),
 /// signed-in only. Without a ground station it is empty.
-pub async fn flaky_partial(State(state): State<AppState>) -> axum::response::Response {
-    let Some(st) = flake_now(&state).await else {
+pub async fn flaky_partial(
+    State(state): State<AppState>,
+    names: Names,
+) -> axum::response::Response {
+    let Some((st, left)) = flake_now(&state, &names).await else {
         return axum::response::Html(String::new()).into_response();
     };
     let org = crate::routing::run::org_of(&state);
-    axum::response::Html(crate::routing::flaky::table(&st.counts, &st.reported, &org))
-        .into_response()
+    axum::response::Html(crate::routing::flaky::table(
+        &st.counts,
+        &st.reported,
+        &org,
+        left,
+    ))
+    .into_response()
 }
 
 /// Red workflows and their routing (REQ-ROUTE-001): ids, links and times,
 /// never error text. Signed-in only, like the work views.
-async fn api_ci_red(State(state): State<AppState>) -> axum::response::Response {
+async fn api_ci_red(State(state): State<AppState>, names: Names) -> axum::response::Response {
     if !reviews_allowed(&state) {
         return plain(
             StatusCode::UNAUTHORIZED,
@@ -3990,25 +4164,31 @@ async fn api_ci_red(State(state): State<AppState>) -> axum::response::Response {
     match &state.routing {
         None => plain(StatusCode::NOT_FOUND, "no [routing] configured"),
         Some(s) => {
-            let st = s.lock().map(|g| g.clone()).unwrap_or_default();
+            let mut st = s.lock().map(|g| g.clone()).unwrap_or_default();
+            let all = st.entries.len();
+            st.entries.retain(|_, e| names.shows(&e.repo));
+            let left = all - st.entries.len();
             let org = state
                 .briefing
                 .as_ref()
                 .and_then(|b| b.latest())
                 .map(|b| b.facts.org)
                 .unwrap_or_default();
-            Json(serde_json::json!({ "red": crate::routing::public_view(&st, &org) }))
-                .into_response()
+            let red = crate::routing::public_view(&st, &org);
+            (omitted(left), Json(serde_json::json!({ "red": red }))).into_response()
         }
     }
 }
 
 pub async fn outside_partial(
     State(state): State<AppState>,
+    who: Reader,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
     let body = if !reviews_allowed(&state) {
         r#"<div class="overview"><h2>Outside</h2><p class="empty">Outside contributions show private work data: configure <code>[auth]</code>, or run this warte on loopback.</p></div>"#.to_string()
+    } else if !owner_reads(&state, &who) {
+        r#"<div class="overview"><h2>Outside</h2><p class="empty">Only the owner sees this list.</p></div>"#.to_string()
     } else {
         match &state.outside {
             None => r#"<div class="overview"><h2>Outside</h2><p class="empty">No <code>[outside]</code> configured: name the orgs and accounts to watch per <code>[[reviews.sources]]</code> host.</p></div>"#.to_string(),

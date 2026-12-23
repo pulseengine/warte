@@ -181,8 +181,10 @@ impl TraceBook {
         }
     }
 
-    /// Record one admission's trace verdict at `now` (unix seconds).
+    /// Record one admission's trace verdict at `now` (unix seconds). GitHub
+    /// takes a name in any case, so each repository has one row.
     pub fn record(&self, repo: &str, branch: Option<&str>, missing: bool, now: i64) {
+        let repo = repo.to_ascii_lowercase();
         let Ok(mut b) = self.book.lock() else { return };
         let day = now.div_euclid(86_400);
         b.days.retain(|(_, d), _| *d > day - KEEP_DAYS);
@@ -195,17 +197,17 @@ impl TraceBook {
             .map(|(r, _)| r)
             .chain(b.branches.keys())
             .collect();
-        if !known.contains(&repo.to_string()) && known.len() >= MAX_REPOS {
+        if !known.contains(&repo) && known.len() >= MAX_REPOS {
             return;
         }
-        let e = b.days.entry((repo.to_string(), day)).or_default();
+        let e = b.days.entry((repo.clone(), day)).or_default();
         if missing {
             e.1 += 1;
         } else {
             e.0 += 1;
         }
         if let Some(br) = branch {
-            let m = b.branches.entry(repo.to_string()).or_default();
+            let m = b.branches.entry(repo).or_default();
             let room = m.len() < MAX_BRANCHES;
             match (m.get_mut(br), missing) {
                 (Some(v), false) if v.1.is_none() => v.1 = Some(now),
@@ -226,22 +228,28 @@ impl TraceBook {
         }
     }
 
-    /// Per repository over the kept days: (ok, missing, flagged-then-fixed
-    /// branches).
-    pub fn summary(&self) -> BTreeMap<String, (u32, u32, Vec<String>)> {
+    /// Per repository over the days kept at `now`: (ok, missing,
+    /// flagged-then-fixed branches). A request that drops old rows from the
+    /// book changes nothing here.
+    pub fn summary(&self, now: i64) -> BTreeMap<String, (u32, u32, Vec<String>)> {
         let mut out: BTreeMap<String, (u32, u32, Vec<String>)> = BTreeMap::new();
         let Ok(b) = self.book.lock() else {
             return out;
         };
-        for ((repo, _), (ok, miss)) in &b.days {
+        let first = now.div_euclid(86_400) - KEEP_DAYS;
+        for ((repo, _), (ok, miss)) in b.days.iter().filter(|((_, d), _)| *d > first) {
             let e = out.entry(repo.clone()).or_default();
             e.0 += ok;
             e.1 += miss;
         }
         for (repo, m) in &b.branches {
+            let kept = |at: i64| at > now - KEEP_DAYS * 86_400;
+            if !m.values().any(|(at, _)| kept(*at)) {
+                continue;
+            }
             let fixed: Vec<String> = m
                 .iter()
-                .filter(|(_, (_, f))| f.is_some())
+                .filter(|(_, (at, f))| kept(*at) && f.is_some())
                 .map(|(n, _)| n.clone())
                 .collect();
             out.entry(repo.clone()).or_default().2 = fixed;
@@ -252,7 +260,12 @@ impl TraceBook {
 
 /// The Health panel: each repository's untraced share over the kept days,
 /// whether it holds, and its flagged-then-fixed branches (REQ-QUEUE-006).
-pub fn view(sum: &BTreeMap<String, (u32, u32, Vec<String>)>, blocking: &[String]) -> String {
+/// `left` is how many repositories the name rule left out of `sum`.
+pub fn view(
+    sum: &BTreeMap<String, (u32, u32, Vec<String>)>,
+    blocking: &[String],
+    left: usize,
+) -> String {
     use crate::dashboard::fleet::esc;
     let rows: String = sum
         .iter()
@@ -263,19 +276,23 @@ pub fn view(sum: &BTreeMap<String, (u32, u32, Vec<String>)>, blocking: &[String]
                 r#"<tr class="{}"><td><code>{}</code></td><td class="n">{total}</td><td class="n">{missing}</td><td class="n">{pct:.0}%</td><td>{}</td><td>{}</td></tr>"#,
                 if pct >= 10.0 { "warnrow" } else { "" },
                 esc(repo),
-                if blocking.contains(repo) { "holds" } else { "advisory" },
+                if blocking.iter().any(|b| b.eq_ignore_ascii_case(repo)) { "holds" } else { "advisory" },
                 fixed.iter().map(|b| format!("<code>{}</code>", esc(b))).collect::<Vec<_>>().join(" "),
             )
         })
         .collect();
-    let rows = if rows.is_empty() {
+    let rows = if rows.is_empty() && left > 0 {
+        r#"<tr><td colspan="6" class="dim">No public repository has asked with --trace yet.</td></tr>"#
+            .to_string()
+    } else if rows.is_empty() {
         r#"<tr><td colspan="6" class="dim">No admission has been asked with --trace yet.</td></tr>"#
             .to_string()
     } else {
         rows
     };
     format!(
-        r#"<section class="panel"><h3>Admission · trace missing</h3><div class="scroll"><table class="data-table"><thead><tr><th>Repository</th><th class="n">Asked</th><th class="n">Missing</th><th class="n">Share</th><th>Mode</th><th>Flagged, then fixed</th></tr></thead><tbody>{rows}</tbody></table></div><div class="note">Last {KEEP_DAYS} days of <code>warte admit --trace</code>, kept across restarts. A repository holds once the owner lists it in <code>[admission] trace_blocking</code>; the aim is under 10%.</div></section>"#
+        r#"<section class="panel"><h3>Admission · trace missing</h3><div class="scroll"><table class="data-table"><thead><tr><th>Repository</th><th class="n">Asked</th><th class="n">Missing</th><th class="n">Share</th><th>Mode</th><th>Flagged, then fixed</th></tr></thead><tbody>{rows}</tbody></table></div><div class="note">Last {KEEP_DAYS} days of <code>warte admit --trace</code>, kept across restarts. A repository holds once the owner lists it in <code>[admission] trace_blocking</code>; the aim is under 10%.</div>{}</section>"#,
+        crate::names::left_out(left)
     )
 }
 

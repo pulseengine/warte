@@ -152,6 +152,7 @@ project_id = "<project id>"                # roles claim and audience
 base_url = "https://<warte host>/warte"    # redirect URI: <base_url>/auth/callback
 # session_hours = 12
 # ca_bundle = "/path/to/lan-root.pem"      # the provider's TLS, if a LAN CA signs it
+# owner_only = true                       # default false: see below
 # roles: provider role key -> viewer | member | owner (default: same names)
 # [auth.roles]
 # admins = "owner"
@@ -182,8 +183,68 @@ base_url = "https://<warte host>/warte"    # redirect URI: <base_url>/auth/callb
   sign-in link; the API answers 401. The briefing and triage jobs read their
   routes with the warte token they write with (`briefing:write`,
   `triage:write`). Writes keep their warte tokens as before.
+- **Only for the owner:** My queue and Outside, always. With
+  `owner_only = true` everything that needs a login needs the owner role; other
+  logins see the open pages and "Only the owner sees this." (REQ-AUTH-006).
+  Agent tokens and wall displays are not affected.
 - Every read route has a class in `src/login/mod.rs`; a route without one
   needs a login and fails a test. Without `[auth]` nothing changes.
+
+## Repository names
+
+On its open pages and in its answers to agents warte names only the
+organisation's public repositories (REQ-NAMES-001) unless the reader is the
+owner; all others read "other repositories". The list
+is read from GitHub every hour **without a token**, so GitHub itself leaves out
+what is not public, and it is kept beside the database.
+
+```toml
+[names]
+org = "<github-org>"                    # default: [briefing] org
+# api_url = "https://api.github.com"    # GitHub Enterprise: its API address
+```
+
+- `org` must be the `[hub]` organisation; warte refuses to start otherwise.
+- **Before you name a runner or give it a label:** everyone who opens warte reads
+  it as you wrote it, so never put a private repository's name into one. The
+  same goes for the labels in `[expiry]`, the canaries and the fleet model.
+- A failed read keeps the last list. A list older than 24 hours names nothing.
+- Without `[names]` and `[briefing]` there is no list, so nothing is named.
+- Without `[auth]` nobody is known: only a warte bound to loopback shows every
+  name. In a network the lists of agents, flaky jobs and red runs keep to the
+  public repositories, and costs, skill usage, friction reports, the owner
+  actions, briefings, the triage queue and news are not shown at all, since they
+  can name any repository (REQ-NAMES-002). A job's token with the right for one
+  of these routes (`briefing:write`, `triage:write`, `news:write`,
+  `lanes:run`, `alerts:triage`, `architecture:read`) still opens it and sees
+  every name in it: give such a right only to the job that needs it.
+
+## A wall display
+
+With `[auth]` the airport opens only after signing in (REQ-DISPLAY-001). A
+display nobody types on gets a sign-in of its own:
+
+1. Open `<base_url>/display` on the display, over https. It shows a code, new every
+   5 minutes.
+2. On another device, signed in as owner: **Airport**, then **Displays**. Enter
+   the code. warte says which address asked and when; a name and your yes sign
+   the display in.
+3. The display shows the airport within a few seconds.
+
+- The display's cookie opens `/api/airport` and nothing else in warte. It shows
+  every repository name, as the owner sees it. warte stores only its hash.
+- It ends after 90 days; My actions says so a week before. **Withdraw** ends
+  one display at once. The display then asks to be signed in again; that is
+  also how to renew one before it ends.
+- A proxy that asks for a password in front of warte must let the display reach
+  `GET /display`, `/airport.js`, `/dashboard.css`, `/api/airport` and `POST`
+  `/api/display/ask` and `/api/display/claim`. With `[auth]` these check for
+  themselves; without it `/api/airport` is open, so leave the password on.
+- warte shows the address its own proxy passed on in `X-Forwarded-For`, and
+  trusts that header only from a proxy on its own machine. Behind a proxy
+  elsewhere every display has the proxy's address.
+- Restoring an older database brings back displays withdrawn since: withdraw
+  them again.
 
 ## The briefing
 
@@ -527,7 +588,8 @@ warte.internal.example {
 ```
 
 Only `POST` to exactly those paths passes without the password; everything
-else, including `GET` on the same paths, asks for it.
+else, including `GET` on the same paths, asks for it. A wall display needs its
+own paths let through as well, and only with `[auth]`: see "A wall display".
 
 ## Deployment steps
 

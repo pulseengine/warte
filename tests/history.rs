@@ -383,7 +383,10 @@ fn the_history_panel_groups_charts() {
         assert!(html.contains(g), "{g} missing: {html}");
     }
     assert!(!html.contains("<h4>IO</h4>"), "no IO series, no IO group");
-    assert!(html.contains("<title>"), "hover titles");
+    let hover = html.split("<title data-t=\"").nth(1).expect("hover titles");
+    let (t, text) = hover.split_once("\">").unwrap();
+    let utc = warte::timefmt::utc(t.parse().unwrap(), warte::timefmt::Fmt::DateTime);
+    assert!(!utc.is_empty() && text.starts_with(&utc), "{hover:.80}");
     assert!(warte::dashboard::machines::history_panel(&h, "nobody", None).contains("no history"));
 }
 

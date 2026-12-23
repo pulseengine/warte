@@ -67,7 +67,8 @@ title or excerpt ignoring case. An unknown parameter or state is a 400.
 
 With `[auth]`, both read routes need a login or a token with `news:write`
 (`warte news --token`, or `WARTE_TOKEN`), since notes can hold a team's
-decisions; without `[auth]` they are open like the rest of the read API.
+decisions. Without `[auth]` the sources are open, and the items only on a warte
+bound to loopback or with a token holding `news:write` (REQ-NAMES-002).
 
 `GET /api/news/sources` returns each source's last poll:
 `{"id", "url", "last_poll", "result", "entries", "new"}`, where `result` is

@@ -39,6 +39,8 @@ struct Gh {
     upstream: std::collections::HashMap<String, u16>,
     /// `/rate_limit` answers nothing within warte's 5 s.
     hang: bool,
+    /// GitHub takes 2.5 s to issue a token.
+    slow: bool,
     /// The tokens `/rate_limit` was asked about, in order.
     checked: Vec<String>,
 }
@@ -85,6 +87,10 @@ async fn access_tokens(
 ) -> Response {
     if ![INST, INST2].contains(&inst) || !jwt_ok(&m, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let slow = m.gh.lock().unwrap().slow;
+    if slow {
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     }
     let mut g = m.gh.lock().unwrap();
     g.minted += 1;
@@ -1459,4 +1465,64 @@ fn the_re_run_line_names_the_jobs_and_the_reason_escaped_and_bounded() {
         "{html}"
     );
     assert!(html.contains("at most once per run"), "{html}");
+}
+
+// rivet: verifies REQ-TOKREVOKE-001
+#[tokio::test]
+async fn withdrawing_an_agents_tokens_ends_its_github_tokens_too() {
+    let t = start(12).await;
+    let mut held = vec![];
+    for a in ["a1", "b2"] {
+        assign(&t, a, &["pulseengine/warte"]).await;
+        let own = tok(&t, a, &["github:token"]);
+        let (_, v) = ask(&t, a, Some(&own), json!({})).await;
+        held.push((own, v["token"].as_str().unwrap().to_string()));
+    }
+    let db = warte::db::Database::connect(&t.config.db_path)
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let withdraw = |a: &'static str| {
+        warte::auth::withdraw::list(&t.config, a, "x", now).unwrap();
+        warte::auth::withdraw::follow_up(&db, a, "x", now)
+    };
+    assert!(withdraw("a1").await.unwrap());
+    assert!(!withdraw("nobody").await.unwrap(), "holds no GitHub token");
+    let (s, v) = ask(&t, "a1", Some(&held[0].0), json!({})).await;
+    assert_eq!(s, 401, "{v}");
+    t.broker.sweep(now).await;
+    let revoked = t.gh.lock().unwrap().revoked.clone();
+    assert_eq!(revoked, [held[0].1.clone()], "its own and no other");
+    // a new warte token draws a new GitHub token
+    let new = tok(&t, "a1", &["github:token"]);
+    let (s, v) = ask(&t, "a1", Some(&new), json!({})).await;
+    assert_eq!(s, 200, "{v}");
+    assert_ne!(v["token"], json!(held[0].1));
+    t.broker.sweep(now + 1).await;
+    assert_eq!(t.gh.lock().unwrap().revoked.len(), 1);
+}
+
+// rivet: verifies REQ-TOKREVOKE-001
+#[tokio::test]
+async fn a_token_withdrawn_while_github_answers_gets_nothing() {
+    let t = start(12).await;
+    assign(&t, "a1", &["pulseengine/warte"]).await;
+    let own = tok(&t, "a1", &["github:token"]);
+    t.gh.lock().unwrap().slow = true;
+    let db = warte::db::Database::connect(&t.config.db_path)
+        .await
+        .unwrap();
+    let later = async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let now = chrono::Utc::now().timestamp();
+        warte::auth::withdraw::list(&t.config, "a1", "x", now).unwrap();
+        warte::auth::withdraw::follow_up(&db, "a1", "x", now)
+            .await
+            .unwrap()
+    };
+    let ((s, v), had) = tokio::join!(ask(&t, "a1", Some(&own), json!({})), later);
+    assert!(had);
+    assert_eq!((s, v["token"].is_null()), (401, true), "{v}");
+    let g = t.gh.lock().unwrap();
+    assert_eq!((g.minted, g.revoked.len()), (1, 1), "made, then ended");
 }

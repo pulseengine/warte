@@ -106,7 +106,7 @@ async fn state(temper: bool) -> (tempfile::TempDir, warte::server::AppState) {
 async fn red_machine_findings_are_outages_and_amber_drift_is_not() {
     let (_d, s) = state(false).await;
     let now = warte::hub::now();
-    let found = host_detected(&s, now);
+    let found = host_detected(&s, &warte::names::Names::All, now);
     let texts: Vec<&str> = found.iter().map(|d| d.text.as_str()).collect();
     assert!(
         texts
@@ -128,7 +128,7 @@ async fn red_machine_findings_are_outages_and_amber_drift_is_not() {
     );
     assert!(!texts.iter().any(|t| t.starts_with("quiet")), "{texts:?}");
     // keys hold while the counts change, so an open outage does not re-open
-    let later = host_detected(&s, now + 3 * 86_400);
+    let later = host_detected(&s, &warte::names::Names::All, now + 3 * 86_400);
     let key = |l: &[warte::dashboard::fleet::Detected], p: &str| {
         l.iter().find(|d| d.text.contains(p)).map(|d| d.key.clone())
     };
@@ -140,9 +140,9 @@ async fn red_machine_findings_are_outages_and_amber_drift_is_not() {
 async fn a_temper_report_that_never_comes_is_an_outage_after_its_window() {
     let (_d, s) = state(true).await;
     let opened = s.temper.as_ref().unwrap().opened_at;
-    let within = host_detected(&s, opened + 3600);
+    let within = host_detected(&s, &warte::names::Names::All, opened + 3600);
     assert!(!within.iter().any(|d| d.key.starts_with("temper")));
-    let late = host_detected(&s, opened + 14 * 3600);
+    let late = host_detected(&s, &warte::names::Names::All, opened + 14 * 3600);
     let t = late
         .iter()
         .find(|d| d.key == "temper-missing")
@@ -151,9 +151,11 @@ async fn a_temper_report_that_never_comes_is_an_outage_after_its_window() {
     assert!(t.text.contains("no temper report from vps"), "{}", t.text);
     // without [temper] there is nothing to expect
     let (_d2, s2) = state(false).await;
-    assert!(!host_detected(&s2, opened + 14 * 3600)
-        .iter()
-        .any(|d| d.key.starts_with("temper")));
+    assert!(
+        !host_detected(&s2, &warte::names::Names::All, opened + 14 * 3600)
+            .iter()
+            .any(|d| d.key.starts_with("temper"))
+    );
 }
 
 // rivet: verifies REQ-TEMPER-003
@@ -206,7 +208,7 @@ async fn a_restart_does_not_reset_the_wait_for_a_missing_temper_report() {
     };
     let db = warte::db::Database::connect(&config.db_path).await.unwrap();
     let restarted = warte::server::build_state(config, db).unwrap();
-    let found = host_detected(&restarted, warte::hub::now());
+    let found = host_detected(&restarted, &warte::names::Names::All, warte::hub::now());
     assert!(
         found.iter().any(|x| x.key == "temper-missing"),
         "the outage shows right after a restart: {:?}",

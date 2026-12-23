@@ -203,15 +203,10 @@ pub fn spark(label: &str, s: &Series) -> String {
     )
 }
 
-fn when(t: i64) -> String {
-    chrono::DateTime::from_timestamp(t, 0)
-        .map(|d| d.format("%d %b %H:%M").to_string())
-        .unwrap_or_default()
-}
-
 /// A larger chart: line, min/max band for hourly data, hover per column,
 /// start and end times and the scale.
 pub fn chart(title: &str, s: &Series) -> String {
+    use crate::timefmt::{html, utc, Fmt};
     let (w, h) = (480.0, 60.0);
     let b = bucket(&s.values, BUCKETS);
     let max = top(&b, s.unit);
@@ -240,9 +235,9 @@ pub fn chart(title: &str, s: &Series) -> String {
             let t = s.t0 + s.step * *k as i64;
             let val = v.map(|v| fmt(v, s.unit)).unwrap_or_else(|| "no data".into());
             format!(
-                r#"<rect x="{:.1}" y="0" width="{col:.2}" height="{h}"><title>{} UTC · {val}</title></rect>"#,
+                r#"<rect x="{:.1}" y="0" width="{col:.2}" height="{h}"><title data-t="{t}">{} · {val}</title></rect>"#,
                 col * i as f64,
-                when(t)
+                utc(t, Fmt::DateTime)
             )
         })
         .collect();
@@ -255,8 +250,8 @@ pub fn chart(title: &str, s: &Series) -> String {
         super::fleet::esc(title),
         super::fleet::esc(title),
         path(&b, max, w, h),
-        when(s.t0),
+        html(s.t0, Fmt::DayMonth),
         fmt(max, s.unit),
-        when(end),
+        html(end, Fmt::DayMonth),
     )
 }

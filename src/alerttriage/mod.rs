@@ -527,9 +527,7 @@ pub fn view(
             (None, Some(v)) => v.as_str().to_string(),
             (None, None) => String::new(),
         };
-        let when = chrono::DateTime::from_timestamp(r.opened_at, 0)
-            .map(|d| d.format("%d %b %H:%M").to_string())
-            .unwrap_or_default();
+        let when = crate::timefmt::html(r.opened_at, crate::timefmt::Fmt::DayMonth);
         let sev = if r.sev >= 2 { "red" } else { "amber" };
         trs += &format!(
             "<tr><td>{when}</td><td>{sev}</td><td>{}</td><td>{agent}</td><td>{owner}</td></tr>",
@@ -630,5 +628,63 @@ impl Gate {
         }
         self.held = keep;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // rivet: verifies REQ-DASH-TIME-001
+    #[test]
+    fn outside_triage_and_charts_mark_their_times_up() {
+        let t = 1_796_969_460; // 2026-12-11 06:11:00 UTC
+        let r = super::Row {
+            id: "a".into(),
+            key: "k".into(),
+            sev: 1,
+            text: "disk".into(),
+            opened_at: t,
+            verdict: None,
+            reason: None,
+            owner: None,
+        };
+        let el = r#"<time datetime="2026-12-11T06:11:00Z""#;
+        let html = super::view(&[r], super::Mode::Shadow, None, t + 60, None);
+        assert!(html.contains(el), "triage: {html}");
+        let item = crate::outside::Contribution {
+            account: "example-org".into(),
+            kind: "issue".into(),
+            repo: "example-org/app".into(),
+            number: 1,
+            title: "t".into(),
+            url: "https://example.test/1".into(),
+            author: "stranger".into(),
+            association: "NONE".into(),
+            created_at: "2026-12-10T00:00:00Z".into(),
+            updated_at: "2026-12-11T06:11:00Z".into(),
+            answered: false,
+        };
+        let mut o = crate::outside::Outside {
+            accounts: vec![crate::outside::Snapshot {
+                account: "example-org".into(),
+                scanned_at: t,
+                items: vec![item],
+                error: None,
+            }],
+        };
+        assert!(crate::outside::view(&o, None).contains(el), "outside");
+        // a time that is none stays text, escaped
+        o.accounts[0].items[0].updated_at = "<b>".into();
+        assert!(crate::outside::view(&o, None).contains("&lt;b&gt;"));
+        let s = crate::history::Series {
+            metric: "cpu".into(),
+            unit: "%",
+            t0: t,
+            step: 60,
+            values: vec![Some(1.0), Some(2.0)],
+            min: None,
+            max: None,
+        };
+        let c = crate::dashboard::charts::chart("CPU", &s);
+        assert!(c.contains(el) && c.contains("T06:12:00Z"), "axis: {c}");
     }
 }

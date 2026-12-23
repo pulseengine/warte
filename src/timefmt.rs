@@ -76,6 +76,14 @@ pub fn ago_html_ts(ts: &str, now_s: i64) -> String {
     }
 }
 
+/// [`html`] for an RFC 3339 time, or the escaped text when it does not parse.
+pub fn html_ts(ts: &str, f: Fmt) -> String {
+    match chrono::DateTime::parse_from_rfc3339(ts) {
+        Ok(t) => html(t.timestamp(), f),
+        Err(_) => crate::dashboard::fleet::esc(ts),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,7 +140,7 @@ mod tests {
             }],
             infra: Default::default(),
         };
-        let f = crate::routing::flaky::table(&c, &Default::default(), "example-org");
+        let f = crate::routing::flaky::table(&c, &Default::default(), "example-org", 0);
         assert!(f.contains(mark), "{f}");
     }
 }

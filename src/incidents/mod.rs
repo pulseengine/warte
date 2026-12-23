@@ -310,6 +310,16 @@ fn hhmm(t: i64) -> String {
 }
 
 fn repos_words(r: &[String]) -> String {
+    // the ones this reader may not see come last, each with the same words
+    let hidden = r.iter().filter(|x| *x == crate::names::OTHER).count();
+    if hidden > 0 {
+        let mut shown = r[..r.len() - hidden].to_vec();
+        shown.push(match hidden {
+            1 => "another repository".into(),
+            n => format!("{n} {}", crate::names::OTHER),
+        });
+        return repos_words(&shown);
+    }
     match r {
         [a, b] => format!("{a} and {b}"),
         _ => r.join(", "),
