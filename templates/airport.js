@@ -260,7 +260,7 @@
       c.list.forEach(function (x) { var li = el('li', x[2] ? 'asking' : null); li.appendChild(el('b', null, null, x[0])); li.appendChild(el('span', null, null, x[1])); ul.appendChild(li); });
       card.appendChild(ul);
     }
-    if (c.open) { var go = el('button', 'ap-go', null, 'Open ' + c.view + ' →'); go.type = 'button'; go.addEventListener('click', function () { openView(c.view); }); card.appendChild(go); }
+    if (c.open && document.querySelector('.nav-btn')) { var go = el('button', 'ap-go', null, 'Open ' + c.view + ' →'); go.type = 'button'; go.addEventListener('click', function () { openView(c.view); }); card.appendChild(go); }
     stage.appendChild(card);
 
     var head = el('div', 'ap-brand');
@@ -292,7 +292,8 @@
   }
   function fit() {
     var s = root.firstChild; if (!s || !s.style) return;
-    if (document.fullscreenElement === root) {
+    // a wall display shows the whole map, never a part of it
+    if (document.fullscreenElement === root || document.body.classList.contains('display')) {
       var k = Math.min(window.innerWidth / W, window.innerHeight / H);
       s.style.transform = 'translate(' + (window.innerWidth - W * k) / 2 + 'px,' + (window.innerHeight - H * k) / 2 + 'px) scale(' + k + ')';
       root.style.height = '';
@@ -303,13 +304,22 @@
   }
   function load() {
     if (!document.body.contains(root)) { clearInterval(timer); return; }
-    fetch('api/airport').then(function (r) { return r.json(); }).then(draw).catch(function () {
+    fetch('api/airport', { signal: AbortSignal.timeout(20000) }).then(function (r) {
+      // REQ-DISPLAY-001: without a sign-in there is no data, and the page says so
+      if (r.status !== 401 && r.status !== 403) return r.json().then(function (d) {
+        if (r.ok) root.dispatchEvent(new CustomEvent('warte-signed-in'));
+        draw(d);
+      });
+      last = null;
+      root.replaceChildren(el('p', 'empty', null, 'Please sign in to see the airport.'));
+      root.dispatchEvent(new CustomEvent('warte-sign-in'));
+    }).catch(function () {
       root.replaceChildren(el('p', 'empty', null, 'The airport could not be loaded.'));
     });
   }
   var timer = setInterval(function () { if (!document.hidden) load(); }, 30000);
   // page-wide listeners once; they act on whichever airport is on the page now
-  window.__warteAirport = { fit: fit, toggle: toggle, redraw: function () { if (last) draw(last); }, root: root };
+  window.__warteAirport = { fit: fit, toggle: toggle, redraw: function () { if (last) draw(last); }, load: load, root: root };
   if (!window.__warteAirportKeys) {
     window.__warteAirportKeys = true;
     var cur = function () { var a = window.__warteAirport; return a && document.body.contains(a.root) ? a : null; };

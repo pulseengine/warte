@@ -45,6 +45,7 @@ warte status --format json
 warte agents --health unhealthy
 warte token mint <agent-id> --valid-hours 720   # see api-reference.md
 warte token mint push-helper --only --right push:claim   # exactly one right
+warte token revoke <agent-id>   # withdraw the tokens of one agent
 warte access grant <agent-id> --rights "artifacts:download"
 warte migrate temper --path /etc/temper/config.yml
 warte hub --udp <wireguard-address>:8092 --allow <ci-host-tunnel-ip> --data-dir /var/lib/warte-hub
@@ -73,7 +74,11 @@ call and no change between the two calls is missed. `status` is one of
 `queued`, `running`, `running+queued`, `not_queued` (the PR has nothing in
 flight) or `unknown` (nothing seen, but the queue scan was incomplete).
 The resolution is one ground-station snapshot, about a minute. `--url`
-defaults to `WARTE_URL`, then to the configured bind address. Behind a reverse proxy with its own local CA (e.g. Caddy's `tls internal`), pass that CA with `--ca-cert <pem>` or `WARTE_CA_CERT`; it is trusted in addition to the operating system's trust store. There is no switch to skip certificate checks. The server
+defaults to `WARTE_URL`, then to the configured bind address. Behind a reverse proxy with its own local CA (e.g. Caddy's `tls internal`), pass that CA with `--ca-cert <pem>` or `WARTE_CA_CERT`; it is trusted in addition to the operating system's trust store. There is no switch to skip certificate checks. `warte watch` and `warte admit`
+send the agent's warte token (`WARTE_TOKEN`/`WARTE_TOKEN_FILE`, else
+`PULSEENGINE_WARTE_TOKEN`/`PULSEENGINE_WARTE_TOKEN_FILE`) when one is set, over
+https or to this machine only: a repository that is not public is answered
+fully for its own agent alone. The server
 side is `GET /api/watch`; see `/api/openapi.json`.
 
 ## warte admit

@@ -48,6 +48,11 @@ pub struct AuthConfig {
     /// Extra PEM roots for the provider's TLS, e.g. a LAN CA.
     #[serde(default)]
     pub ca_bundle: Option<std::path::PathBuf>,
+    /// Everything that needs a login needs the owner role (REQ-AUTH-006).
+    /// Off by default: every login with a warte role reads the signed-in
+    /// views.
+    #[serde(default)]
+    pub owner_only: bool,
 }
 
 fn default_session_hours() -> i64 {
@@ -227,7 +232,7 @@ impl Login {
         })
     }
 
-    fn base_path(&self) -> String {
+    pub(crate) fn base_path(&self) -> String {
         // the path part of base_url, for the cookie and the redirects
         let rest = self.cfg.base_url.splitn(4, '/').nth(3).unwrap_or("");
         let p = format!("/{}", rest.trim_end_matches('/'));
@@ -634,6 +639,9 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/glance",
     "/glance",
     "/api/dashboard/architecture-partial",
+    // REQ-DISPLAY-001: also a signed-in display (display::READS)
+    "/api/airport",
+    "/api/dashboard/airport-partial",
     "/api/dashboard/skills-partial",
     "/api/dashboard/briefing-partial",
     "/api/dashboard/agents-partial",
@@ -646,6 +654,46 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/lanes",
     "/workflow-changes/enrol",
 ];
+
+/// Signed-in routes that only the owner role reads, whatever `owner_only`
+/// says (REQ-PRREVIEW-006).
+pub const OWNER: &[&str] = &[
+    "/api/reviews",
+    "/api/dashboard/reviews-partial",
+    "/api/outside",
+    "/api/dashboard/outside-partial",
+];
+
+/// Signed-in routes that show free text or every repository, so the name
+/// rule cannot sort them (REQ-NAMES-002). Without `[auth]` only a warte bound
+/// to loopback answers them, or a job's token with the right of
+/// [`SIGNED_IN_OR_RIGHT`].
+pub const NAMES_ALL: &[&str] = &[
+    "/api/costs",
+    "/api/dashboard/costs-partial",
+    "/api/skill-usage",
+    "/api/dashboard/skills-partial",
+    "/api/owner-actions",
+    "/api/dashboard/friction-partial",
+    // free text, and names that were public when it was written
+    "/api/briefing",
+    "/api/briefing/facts",
+    "/api/dashboard/briefing-partial",
+    "/api/triage",
+    "/api/news",
+];
+
+/// The answer of [`NAMES_ALL`] on a warte without a login in a network.
+pub fn needs_login(path: &str) -> Response {
+    const WHY: &str = "this can name any repository: configure [auth], or bind warte to loopback";
+    if path.starts_with("/api/dashboard/") {
+        return Html(format!(
+            r#"<div class="overview"><h2>Needs a login</h2><p class="empty">{WHY}</p></div>"#
+        ))
+        .into_response();
+    }
+    (StatusCode::UNAUTHORIZED, WHY).into_response()
+}
 
 /// Read routes a scheduled job reads with its write right.
 pub const SIGNED_IN_OR_RIGHT: &[(&str, &str)] = &[
@@ -669,6 +717,8 @@ pub const PUBLIC: &[&str] = &[
     "/htmx.min.js",
     "/idle.js",
     "/airport.js",
+    // REQ-DISPLAY-001: the wall display's page; it holds no data
+    "/display",
     "/auth/login",
     "/auth/callback",
     "/auth/logout",
@@ -698,12 +748,10 @@ pub const PUBLIC: &[&str] = &[
     "/api/history/machines/{host}/metrics",
     "/api/history/machines/{host}/series",
     "/api/openapi.json",
-    "/api/airport",
     "/api/compliance",
     "/api/north-star",
     "/api/dashboard/overview",
     "/api/dashboard/overview-partial",
-    "/api/dashboard/airport-partial",
     "/api/dashboard/machines-partial",
     "/api/dashboard/machine-history-partial",
     "/api/dashboard/jobs-partial",
@@ -752,7 +800,7 @@ use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 
-fn named_cookie(h: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn named_cookie(h: &HeaderMap, name: &str) -> Option<String> {
     h.get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
@@ -793,6 +841,21 @@ fn deny(path: &str, code: StatusCode) -> Response {
         .into_response()
 }
 
+/// The refusal for a person without the owner role, where one is needed.
+fn owner_needed(l: &Login, path: &str, who: &Identity) -> Option<Response> {
+    if who.role == Role::Owner || !(l.cfg.owner_only || OWNER.contains(&path)) {
+        return None;
+    }
+    let says = "Only the owner sees this.";
+    Some(match path.starts_with("/api/dashboard/") {
+        true => Html(format!(
+            r#"<div class="overview"><p class="empty">{says}</p></div>"#
+        ))
+        .into_response(),
+        false => (StatusCode::FORBIDDEN, says).into_response(),
+    })
+}
+
 /// Let a read through (`None`), or the answer that refuses it
 /// (REQ-AUTH-001/002). When it is let through, the identity, if any, is in
 /// the request's extensions.
@@ -803,13 +866,26 @@ pub async fn gate(
 ) -> Option<Response> {
     let path = req.uri().path().to_string();
     let class = class_of(&path);
+    let now = crate::hub::now();
     if class == Class::Public {
+        // open to everybody; who reads it decides which names it shows
+        // (REQ-NAMES-001). A bad cookie or token reads as nobody.
+        let who = match cookie_value(req.headers()).and_then(|id| l.session(&id, now)) {
+            Some(who) => Some(who),
+            None => match bearer(req.headers()).filter(|b| !b.starts_with("warte1.")) {
+                Some(b) => l.verify(&b, None, now).await.ok(),
+                None => None,
+            },
+        };
+        if let Some(who) = who {
+            req.extensions_mut().insert(who);
+        }
         return None;
     }
-    let now = crate::hub::now();
     if let Some(who) = cookie_value(req.headers()).and_then(|id| l.session(&id, now)) {
+        let no = owner_needed(l, &path, &who);
         req.extensions_mut().insert(who);
-        return None;
+        return no;
     }
     let Some(b) = bearer(req.headers()) else {
         return Some(deny(&path, StatusCode::UNAUTHORIZED));
@@ -822,8 +898,9 @@ pub async fn gate(
     }
     match l.verify(&b, None, now).await {
         Ok(who) => {
+            let no = owner_needed(l, &path, &who);
             req.extensions_mut().insert(who);
-            None
+            no
         }
         Err(e) if e.starts_with("no warte role") => Some(deny(&path, StatusCode::FORBIDDEN)),
         Err(_) => Some(deny(&path, StatusCode::UNAUTHORIZED)),

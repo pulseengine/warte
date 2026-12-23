@@ -126,10 +126,21 @@ fn the_book_survives_a_restart_drops_old_days_and_caps_repositories() {
     // a branch fixed once stays fixed; a later miss does not reopen it
     b.record("r", Some("fix/a"), true, t0 + 120);
     let b = TraceBook::open(Some(path.clone()));
-    assert_eq!(b.summary()["r"], (1, 2, vec!["fix/a".to_string()]));
+    assert_eq!(b.summary(t0)["r"], (1, 2, vec!["fix/a".to_string()]));
     // past the kept days the counts and the branch are gone
     b.record("r", None, false, t0 + trace::KEEP_DAYS * day + day);
-    assert_eq!(b.summary()["r"], (1, 0, vec![]));
+    let t1 = t0 + trace::KEEP_DAYS * day + day;
+    assert_eq!(b.summary(t1)["r"], (1, 0, vec![]));
+    // gone on time, not only when somebody asks the next time
+    let b = TraceBook::open(None);
+    b.record("quiet", Some("fix/a"), true, t0);
+    assert!(b.summary(t0).contains_key("quiet"));
+    assert!(b.summary(t1).is_empty());
+    // one row for a name, however it is written
+    b.record("Quiet", None, false, t0);
+    b.record("QUIET", None, false, t0);
+    assert_eq!(b.summary(t0).len(), 1);
+    assert_eq!(b.summary(t0)["quiet"], (2, 1, vec![]));
     // a new repository past the cap is not counted; a known one still is
     let b = TraceBook::open(None);
     for i in 0..trace::MAX_REPOS {
@@ -137,7 +148,7 @@ fn the_book_survives_a_restart_drops_old_days_and_caps_repositories() {
     }
     b.record("one-too-many", None, true, t0);
     b.record("r0", None, true, t0);
-    let s = b.summary();
+    let s = b.summary(t0);
     assert_eq!(s.len(), trace::MAX_REPOS);
     assert!(!s.contains_key("one-too-many"));
     assert_eq!(s["r0"], (1, 1, vec![]));

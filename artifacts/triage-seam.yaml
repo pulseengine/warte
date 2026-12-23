@@ -1,0 +1,17 @@
+# warte#185: the seam between warte's triage routes and temper, moved here
+# from the issue. rivet is where it is kept and changed.
+artifacts:
+  - id: DD-TRIAGE-SEAM-001
+    type: design-decision
+    title: "Seam warte-temper/triage-queue: warte notices issues, temper replies and marks each done"
+    status: draft
+    description: "Owner, 2026-11-19: temper writes the first reply; warte notices new issues. Provider warte: GET /api/triage returns {ready: [Item], waiting, ...} with Item {repo (bare name in [triage].org), number, title (untrusted, 120 characters), author, url, action, queued_at}. POST /api/triage/done takes exactly {repo, number, outcome} with outcome replied, asked or skipped: 201, 422 when the item is not queued, 400 for a malformed body. GET opens with the right triage:write or a login, POST only with the right; both answer 503 without [triage], and an item not marked done is offered again. Consumer temper: it reads only ready[].repo and ready[].number, reads the issue from GitHub itself, marks done only after its GitHub writes succeeded, and logs a 422 without trying again. warte never executes anything from an issue. A change to these routes or fields is agreed with temper and recorded here before a release carries it; a kind of reply beyond the outcome word would be a new optional field."
+    fields:
+      rationale: "Until now the seam stood only in a comment on warte#185; both sides have been live since v1.6.12. Kept in rivet, it survives the issue's closing and is checked with the other artifacts."
+    links:
+      - type: satisfies
+        target: REQ-TRIAGE-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T22:20:00Z

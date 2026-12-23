@@ -357,6 +357,7 @@ async fn start(o: Opts) -> S {
                 roles: Default::default(),
                 session_hours: 12,
                 ca_bundle: None,
+                owner_only: false,
             }),
         )
     } else {
@@ -383,7 +384,14 @@ async fn start(o: Opts) -> S {
             require_quic: false,
         }
     });
+    // `tool` is public: an admission question without a token is about it
+    let list = json!({"org": "example-org", "repos": ["tool"], "at": now()});
+    std::fs::write(dir.path().join("public-repos.json"), list.to_string()).unwrap();
     let config = warte::Config {
+        names: Some(warte::names::NamesConfig {
+            org: "example-org".into(),
+            api_url: "http://127.0.0.1:9".into(),
+        }),
         db_path: dir.path().join("state.db"),
         ca_cert_path: dir.path().join("ca.pem"),
         ca_key_path: dir.path().join("ca-key.pem"),

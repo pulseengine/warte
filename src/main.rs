@@ -141,6 +141,17 @@ async fn main() -> anyhow::Result<()> {
                 Some(u) => u.trim_end_matches('/').to_string(),
                 None => format!("http://{}", Config::load_at(config_path.as_deref())?.bind),
             };
+            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+            let token = warte::cli::token_for(
+                &base,
+                env("WARTE_TOKEN"),
+                env("WARTE_TOKEN_FILE").map(Into::into),
+                env,
+            );
+            let bearer = token.and_then(|t| {
+                t.map_err(|e| eprintln!("warte watch: asking without a token: {e}"))
+                    .ok()
+            });
             let code = warte::watch::client::run(
                 &base,
                 &repo,
@@ -149,6 +160,7 @@ async fn main() -> anyhow::Result<()> {
                 since,
                 timeout,
                 ca_cert.as_deref(),
+                bearer.as_deref(),
             )
             .await?;
             std::process::exit(code);
@@ -165,28 +177,23 @@ async fn main() -> anyhow::Result<()> {
             token_file,
         } => {
             // REQ-QUEUE-006: warte counts a trace answer only from an agent
-            let bearer = if trace {
-                let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-                let (t, f) = match (token, token_file) {
-                    (None, None) => (
-                        env("PULSEENGINE_WARTE_TOKEN"),
-                        env("PULSEENGINE_WARTE_TOKEN_FILE").map(std::path::PathBuf::from),
-                    ),
-                    x => x,
-                };
-                match warte::ghtoken::read_warte_token(t, f.as_deref()) {
-                    Ok(t) => Some(t),
-                    Err(e) => {
-                        eprintln!("warte admit --trace: not counted by warte: {e}");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
             let base = match url {
                 Some(u) => u.trim_end_matches('/').to_string(),
                 None => format!("http://{}", Config::load_at(config_path.as_deref())?.bind),
+            };
+            let env = |k: &str| std::env::var(k).ok();
+            let bearer = match warte::cli::token_for(&base, token, token_file, env) {
+                Some(Ok(t)) => Some(t),
+                Some(Err(e)) => {
+                    eprintln!("warte admit: asking without a token: {e}");
+                    None
+                }
+                None => {
+                    if trace {
+                        eprintln!("warte admit --trace: not counted by warte: no token");
+                    }
+                    None
+                }
             };
             let trace = if trace {
                 match warte::admission::trace::local(&dir) {
@@ -357,6 +364,38 @@ async fn main() -> anyhow::Result<()> {
                 };
                 let t = mint(&config, &agent_id, valid_hours, &rights, owner.as_deref())?;
                 println!("{t}");
+            }
+            warte::cli::TokenCommands::Revoke { agent_id, by } => {
+                use warte::auth::withdraw;
+                let config = Config::load_at(config_path.as_deref())?;
+                let env = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
+                let by = by
+                    .or_else(|| env("SUDO_USER"))
+                    .or_else(|| env("USER"))
+                    .unwrap_or_else(|| "unknown".into());
+                let at = chrono::Utc::now();
+                let now = at.timestamp();
+                // the list first: it is what the server checks
+                let list = withdraw::list(&config, &agent_id, &by, now)?;
+                eprintln!(
+                    "{agent_id}: every token issued until {} is withdrawn (by {by}, in {}). A new one: warte token mint {agent_id}",
+                    at.format("%Y-%m-%d %H:%M:%S UTC"),
+                    list.display()
+                );
+                let rest = async {
+                    let db = Database::connect(&config.db_path).await?;
+                    if withdraw::follow_up(&db, &agent_id, &by, now).await? {
+                        eprintln!(
+                            "its GitHub tokens are ended by the running server within a minute; do not restart it before that"
+                        );
+                    }
+                    withdraw::doubts(&db, &agent_id, now).await
+                };
+                for d in rest.await.map_err(|e: anyhow::Error| {
+                    e.context("the tokens are withdrawn, but the record and the agent's GitHub tokens are not done: run this again")
+                })? {
+                    eprintln!("note: {d}");
+                }
             }
         },
 

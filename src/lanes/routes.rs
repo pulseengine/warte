@@ -85,7 +85,7 @@ pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> Respo
     s.sweep(&c, now).await;
     let mut lanes = vec![];
     if s.running().await.is_none() {
-        let fleet = crate::server::api::fleet(&state).ok();
+        let fleet = crate::server::api::fleet(state.hub.as_ref()).ok();
         for l in s.queued().await {
             if c.skips(&l.repo) {
                 continue;

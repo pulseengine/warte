@@ -44,7 +44,11 @@ async fn agents_lists_from_the_database_and_filters_health() {
     };
     let ok = reg.register(mk("alive")).await.unwrap().agent_id;
     let stale = reg.register(mk("gone")).await.unwrap().agent_id;
-    sqlx::query("UPDATE agents SET health_status = 'unhealthy' WHERE id = ?")
+    // heard from an hour ago; nothing else marks it (REQ-AGENT-WATCH-002)
+    reg.heartbeat(&ok).await.unwrap();
+    reg.heartbeat(&stale).await.unwrap();
+    sqlx::query("UPDATE agents SET last_heartbeat = ? WHERE id = ?")
+        .bind((chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339())
         .bind(&stale)
         .execute(db.pool())
         .await

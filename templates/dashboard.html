@@ -320,7 +320,9 @@
           var d = new Date(Number(el.dataset.t) * 1000);
           if (isNaN(d)) return;
           var u = utcText(d);
-          el.title = el.title.replace(u, fmt(d, "dt") + " (" + u + ")");
+          // a chart column carries its hover text in an SVG <title> element
+          var k = el.localName === "title" ? "textContent" : "title";
+          el[k] = el[k].replace(u, fmt(d, "dt") + " (" + u + ")");
           el.dataset.localTime = "1";
         });
       }

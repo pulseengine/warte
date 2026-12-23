@@ -192,5 +192,5 @@ These rights belong to agents and peers rather than the operator's jobs:
   for the one agent named `[workflow_push] helper_agent` and no other, never
   in a bare mint;
 - `access:grant`, `access:revoke`: changing an agent's rights;
-- `news:write`: a reader marking news items (contract news v1); with `[auth]`
-  it also reads `/api/news`.
+- `news:write`: a reader marking news items (contract news v1); it also reads
+  `/api/news` where that needs a login.

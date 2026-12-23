@@ -57,7 +57,8 @@ A token carries the default agent rights (`agents:register`, `agents:data`,
   write routes are; another agent's or an unknown `{id}` is `403`, unless the
   token also holds `agents:any`. A bare mint does not carry it: add
   `--right agents:read`, e.g. for a notice client that reads back what it
-  posted. Without `[auth]` the list and rows are open, as before.
+  posted. Without `[auth]` the list and rows
+  are open. Either way they follow the name rule below.
 - Sensitive reads (since warte v1.6.44, REQ-API-007, #46): even without
   `[auth]`, `GET /api/agents/{id}/data` and `GET /api/access/list/{agent}` need a
   warte token holding `agents:read`: `401` without a valid token, `403` without the
@@ -70,6 +71,20 @@ A token carries the default agent rights (`agents:register`, `agents:data`,
   with mode 0600 if missing and refuse a seed other users can read. Tokens
   survive restarts as long as the file does. Back it up like the CA key and
   never commit it; deleting it invalidates every token.
+- `warte token revoke <agent-id>` withdraws the tokens of one agent: every one
+  issued until that second is refused, at once and across restarts; other
+  agents and tokens minted afterwards are not affected. The GitHub tokens warte
+  handed that agent are dropped with them (`warte agents repos drop`). Run it as the server's
+  user or as root, in its working directory and with its config; it names the
+  list it wrote, and refuses where no server made one. The list is `token-withdrawn` beside the database; if it
+  cannot be read, no agent token is accepted. The database records who withdrew
+  what and when. After a restore from a backup, read the server's first
+  warnings: it says when one of the two may be an older copy.
+  A line cut off by hand or by a full disk: delete that last line. A token
+  minted while this machine's clock was ahead counts as issued then: withdraw
+  again once that time has passed.
+  Requests already waiting, submitted workflow changes and posted actions of
+  that agent stay: look through them.
 - Give the agent the token through its environment or a 0600 file, not the
   command line, e.g. `PULSEENGINE_WARTE_TOKEN_FILE=<path>`.
 
@@ -110,6 +125,14 @@ v1.6.48, REQ-GLANCE-001, seam warte-plugin/heartbeat-status): `ended` from a
 session's end hook, `idle` when it waits at the prompt. A beat without a
 `status` field (no body, `{}`, or what older clients send) is as before; only
 an unknown `status` is `422`.
+
+It may also carry `{"unsent": 2, "unsent_since": 1790000000}`: how many cards
+the session could not deliver to warte, and since when the oldest waits (Unix
+seconds). `"unsent": 0` clears it; one field alone or an impossible value is
+ignored. The Agents page shows the owner role cards that wait 30 minutes or
+longer, and projects with a push or pull request run in the last 6 hours whose
+session sent no heartbeat within the 2 hours before that run or since
+(REQ-AGENT-WATCH-001). Scheduled and dependabot runs don't count.
 
 ## Decisions (REQ-DECIDE-001)
 
@@ -277,6 +300,9 @@ the view has a filter per account. A source whose scan fails keeps its last
 lists and says why; the others carry on. `GET /api/reviews` answers
 `{accounts: [{account, reviewer, scanned_at, prs, items, error}]}`.
 
+With `[auth]`, only the owner role sees the queue: `403` for anyone else, and
+My actions leaves its pull requests out for them (REQ-PRREVIEW-006).
+
 ### Through warte's GitHub App, by login (REQ-PRREVIEW-003)
 
 A source can read through warte's GitHub App (`[github_app]`) installed on an
@@ -349,8 +375,9 @@ Inside is GitHub's author association on the repository, OWNER or MEMBER
 (as the token sees membership), or a listed login or team member; on a
 user-owned repository only the owner is inside. Bots are left out. Each row
 says whether an insider has commented; unanswered ones come first, then by
-last activity. A team whose org is not on a source's host is skipped there.
-Access is the queue's: a signed-in person with `[auth]`, else loopback only.
+last activity. A team whose org is not on a source's host is skipped there. With
+`[auth]`, only the owner role sees the list; anyone else gets `403`.
+Without `[auth]` only a warte bound to loopback answers.
 The CI menu shows it as Outside.
 
 
@@ -439,6 +466,44 @@ queued_complete, recheck_after_s?, scope, note}`: per running job `on`, `hosted`
 `jobs`, `waited_s`, `model` and `estimate` (`start_in_low_s`, `start_in_high_s`,
 `overdue`, `basis`), estimated from measured waits in the same pool, `null` with
 fewer than 5 samples.
+
+### Which repositories are named (REQ-NAMES-001)
+
+On the open pages and in answers to agents, only the organisation's public
+repositories are named unless the reader has the owner role.
+Every other repository reads `other repositories`, with its numbers and
+without its workflows, branches, titles or run ids. A question about one gets
+the same answer as a question about a name warte does not know: `unknown`,
+nothing queued, no offers, and for `kind=release` always `hold` with one fixed
+reason.
+
+An agent gets the full answer about its own repository when it sends its
+warte token:
+
+```
+Authorization: Bearer <the agent's warte token>
+```
+
+The repository is the one the token was issued for (the token's agent name),
+not one the agent names itself. A wrong or expired token gets the general
+answer, not an error. This applies to `/api/queue`, `/api/admission`,
+`/api/eta`, `/api/watch`, `/api/status.md`, `/api/requeue` and
+`/api/runner-usage`; `warte admit` and `warte watch` send the token by
+themselves. The list of public repositories is set with `[names]`, see
+`warte docs deployment`.
+
+These answers say as whom warte saw the caller (REQ-NAMES-003): the header
+`X-Warte-Caller`, and in a JSON answer the field `caller`, hold the agent's
+name, `signed-in` for a login, or `anonymous`. An agent that sent its token and
+reads `anonymous` needs a new one; warte does not say why. `warte admit` and
+`warte watch` then write "your token wasn't accepted" to stderr, with the same
+exit code.
+
+The agent list, `GET /api/admission/trace`, `GET /api/ci-flaky` and
+`GET /api/ci-red` leave out the rows of repositories the caller may not see (REQ-NAMES-002); an agent always finds its
+own row, and `agents:any` sees all. The header `X-Warte-Omitted` gives the
+number of rows left out and is absent when the list is whole. Admission counts
+`trace` only for a repository the caller may see.
 
 ## Ground station history and reports (REQ-SMITHY-006)
 

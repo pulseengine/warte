@@ -722,6 +722,18 @@ impl Machines {
         }
     }
 
+    /// The same machines for a reader who may see `names` only
+    /// (REQ-NAMES-001): a copy to read from, never to record into.
+    pub fn for_reader(&self, names: &crate::names::Names) -> Machines {
+        let seen = self.list().into_iter().map(|s| names.seen(s));
+        Machines {
+            seen: std::sync::Mutex::new(seen.map(|s| (s.report.host.clone(), s)).collect()),
+            path: Default::default(),
+            history: self.history.clone(),
+            disk: self.disk.clone(),
+        }
+    }
+
     pub fn list(&self) -> Vec<Seen> {
         self.seen
             .lock()

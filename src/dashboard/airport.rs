@@ -199,6 +199,7 @@ pub fn build(
                     let repo = c.repo.rsplit('/').next().unwrap_or(&c.repo);
                     match c.pr {
                         Some(n) => format!("{repo} #{n}"),
+                        None if c.branch.is_empty() => repo.to_string(),
                         None => format!("{repo} @ {}", c.branch),
                     }
                 }

@@ -1309,6 +1309,31 @@ impl Broker {
         )
     }
 
+    /// End a token that must not be handed over after all: the agent's own
+    /// token was withdrawn while this one was being made (REQ-TOKREVOKE-001).
+    pub async fn take_back(&self, agent: &str, t: &Issued) {
+        if let Ok(mut l) = self.live.lock() {
+            if let Some(v) = l.get_mut(agent) {
+                v.retain(|x| x.token != t.token);
+            }
+        }
+        let why = match self.revoke(&t.token).await {
+            true => "the agent's token was withdrawn meanwhile".to_string(),
+            false => format!(
+                "the agent's token was withdrawn meanwhile; GitHub did not confirm, it expires at {}",
+                t.expires_at
+            ),
+        };
+        self.log(
+            agent,
+            "revoked",
+            &t.repositories,
+            &t.permissions,
+            Some(&t.expires_at),
+            Some(&why),
+        );
+    }
+
     async fn revoke(&self, token: &str) -> bool {
         let url = format!(
             "{}/installation/token",

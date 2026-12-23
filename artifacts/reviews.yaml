@@ -6,7 +6,7 @@ artifacts:
     title: warte lists the pull requests one reviewer has to review, with size, build, decision, re-review and age
     status: verified
     release: v1.6.43
-    description: "With [reviews], warte SHALL scan GitHub with the reviewer's own read-only token from a private file, on an interval, one search per bucket (review requested from the reviewer, from each configured team, watched authors, watched repositories), leave out drafts and the reviewer's own pull requests, and show for each why it is listed, its size bucket, build state with the first failed check, review decision, the reviewer's latest review, whether a re-review is needed (commits after that review) and whether it is done (approved, green, mergeable), re-reviews first, then the longest waiting, done ones last. A failed scan SHALL keep the last list and never show the token. The view and GET /api/reviews SHALL answer a signed-in user, or without [auth] only a warte bound to loopback."
+    description: "With [reviews], warte SHALL scan GitHub with the reviewer's own read-only token from a private file, on an interval, one search per bucket (review requested from the reviewer, from each configured team, watched authors, watched repositories), leave out drafts and the reviewer's own pull requests, and show for each why it is listed, its size bucket, build state with the first failed check, review decision, the reviewer's latest review, whether a re-review is needed (commits after that review) and whether it is done (approved, green, mergeable), re-reviews first, then the longest waiting, done ones last. A failed scan SHALL keep the last list and never show the token. The view and GET /api/reviews SHALL answer only the owner role (REQ-PRREVIEW-006), or without [auth] only a warte bound to loopback."
     fields:
       category: functional
       priority: should
@@ -206,3 +206,35 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T08:00:00Z
+
+  - id: REQ-PRREVIEW-006
+    type: requirement
+    title: My queue, the Outside list and their pull requests in My actions are for the owner role only
+    status: verified
+    release: v1.6.87
+    description: "My queue and the Outside list are the owner's own lists (#240). With [auth], GET /api/reviews and GET /api/outside SHALL answer 403 to a session or provider token without the owner role, their views in the page SHALL say that only the owner sees the list, and My actions (the view and GET /api/owner-actions) SHALL leave out the pull requests that come from the queue for such a session. Without [auth] nothing changes: only a warte bound to loopback answers. A queue of their own for each signed-in person is the later step of #240."
+    fields:
+      category: functional
+      priority: must
+      upstream-ref: https://github.com/pulseengine/warte/issues/240
+    links:
+      - type: refines
+        target: REQ-PRREVIEW-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T21:00:00Z
+
+  - id: TEST-PRREVIEW-006
+    type: verification
+    title: The owner finds the queue in all six places, a member and a viewer in none
+    status: verified
+    release: v1.6.87
+    description: "tests/auth.rs the_owners_queue_and_outside_list_reach_only_the_owner_role: a server with one queued pull request and one Outside account. The owner finds them in both API answers, both views and both forms of My actions; with a provider token the owner finds them in the three API answers; a member and a viewer get 403 from the two API routes and neither the title, the repository nor the account name in any of the six."
+    links:
+      - type: verifies
+        target: REQ-PRREVIEW-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T21:00:00Z

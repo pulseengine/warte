@@ -8,6 +8,8 @@
 //! Payload: { agent_id, issued_at, expires_at, rights: [...] }
 //! Signature: Ed25519 over the payload, verified with the CA public key.
 
+pub mod withdraw;
+
 use axum::{
     extract::Request,
     http::{header::AUTHORIZATION, StatusCode},
@@ -30,7 +32,7 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
 /// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 18] = [
+pub const LOGIN_WRITES: [(&str, &str); 20] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
     ("POST", "/api/security/accept"),
@@ -55,6 +57,9 @@ pub const LOGIN_WRITES: [(&str, &str); 18] = [
     ("POST", "/api/lanes/findings/reject"),
     ("POST", "/api/lanes/findings/close"),
     ("POST", "/api/lanes/findings/fixed"),
+    // the owner signs a wall display in or withdraws it (REQ-DISPLAY-001)
+    ("POST", "/api/display/confirm"),
+    ("POST", "/api/display/withdraw"),
 ];
 
 pub const PROBE_OPEN_PATHS: [&str; 5] = [
@@ -88,6 +93,10 @@ pub struct TokenManager {
     token_validity_hours: i64,
     /// Per agent, the end date of the token it last used (REQ-PREDICT-004).
     seen: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// The withdrawn tokens (REQ-TOKREVOKE-001); None checks no list.
+    withdrawn: Option<withdraw::Withdrawn>,
+    /// When a refusal was last logged, per agent ("" for the list itself).
+    said: std::sync::Mutex<std::collections::HashMap<String, i64>>,
 }
 
 impl TokenManager {
@@ -104,6 +113,8 @@ impl TokenManager {
             verifying_key,
             token_validity_hours,
             seen: Default::default(),
+            withdrawn: None,
+            said: Default::default(),
         }
     }
 
@@ -116,7 +127,29 @@ impl TokenManager {
             verifying_key,
             token_validity_hours,
             seen: Default::default(),
+            withdrawn: None,
+            said: Default::default(),
         }
+    }
+
+    /// Log a refusal at most once a minute per agent.
+    fn say_now(&self, agent: &str) -> bool {
+        let now = Utc::now().timestamp();
+        let Ok(mut said) = self.said.lock() else {
+            return true;
+        };
+        let last = said.entry(agent.into()).or_insert(0);
+        let say = now - *last >= 60;
+        if say {
+            *last = now;
+        }
+        say
+    }
+
+    /// Refuse the tokens withdrawn in the list at `path` (REQ-TOKREVOKE-001).
+    pub fn with_withdrawals(mut self, path: std::path::PathBuf) -> Self {
+        self.withdrawn = Some(withdraw::Withdrawn::new(path));
+        self
     }
 
     /// Get the verifying key (for mTLS cert verification).
@@ -190,6 +223,27 @@ impl TokenManager {
         // Check expiry
         if payload.expires_at < Utc::now() {
             anyhow::bail!("token expired");
+        }
+
+        if let Some(list) = &self.withdrawn {
+            match list.covers(&payload.agent_id, payload.issued_at.timestamp()) {
+                Ok(false) => {}
+                Ok(true) => {
+                    if self.say_now(&payload.agent_id) {
+                        tracing::warn!(agent = %payload.agent_id, "a withdrawn token was used");
+                    }
+                    if let Ok(mut seen) = self.seen.lock() {
+                        seen.remove(&payload.agent_id);
+                    }
+                    anyhow::bail!("token withdrawn")
+                }
+                Err(e) => {
+                    if self.say_now("") {
+                        tracing::error!("no agent token is accepted: {e:#}");
+                    }
+                    anyhow::bail!("the withdrawal list cannot be read");
+                }
+            }
         }
 
         if let Ok(mut seen) = self.seen.lock() {
@@ -342,6 +396,83 @@ async fn token_read_check(
     } else {
         Err(StatusCode::FORBIDDEN)
     }
+}
+
+/// The agent whose valid warte token came with these headers.
+pub fn agent_of(tokens: &TokenManager, headers: &axum::http::HeaderMap) -> Option<TokenPayload> {
+    let t = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let t = t.strip_prefix("Bearer ")?;
+    // not a login provider's token
+    if !t.starts_with("warte1.") {
+        return None;
+    }
+    tokens.verify_token(t).ok()
+}
+
+/// The routes an agent asks with its token, where a token that is not valid
+/// is no error: the answer says as whom warte saw the caller (REQ-NAMES-003).
+pub const CALLER_ROUTES: [&str; 7] = [
+    "/api/queue",
+    "/api/admission",
+    "/api/eta",
+    "/api/watch",
+    "/api/status.md",
+    "/api/requeue",
+    "/api/runner-usage",
+];
+
+/// The header with the same word, for answers that are not JSON.
+pub const CALLER_HEADER: &str = "x-warte-caller";
+pub const ANONYMOUS: &str = "anonymous";
+pub const SIGNED_IN: &str = "signed-in";
+
+/// Adds `caller` to the answers of [`CALLER_ROUTES`]: the agent's name from
+/// its valid token, `signed-in` for a login, else `anonymous`, never why.
+pub async fn say_caller(
+    axum::extract::State(state): axum::extract::State<crate::server::AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !CALLER_ROUTES.contains(&req.uri().path()) {
+        return next.run(req).await;
+    }
+    let caller = match agent_of(&state.tokens, req.headers()) {
+        Some(p) => p.agent_id,
+        None if req.extensions().get::<crate::login::Identity>().is_some() => SIGNED_IN.into(),
+        None => ANONYMOUS.into(),
+    };
+    let (mut head, body) = next.run(req).await.into_parts();
+    if let Ok(v) = axum::http::HeaderValue::from_str(&caller) {
+        head.headers.insert(CALLER_HEADER, v);
+    }
+    let json = head
+        .headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+    if !json {
+        return Response::from_parts(head, body);
+    }
+    // warte's own answer, already in memory
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return axum::response::IntoResponse::into_response(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let Some(rest) = bytes.strip_prefix(b"{") else {
+        return Response::from_parts(head, bytes.into());
+    };
+    let comma = if rest.starts_with(b"}") { "" } else { "," };
+    let mut out = format!("{{\"caller\":{}{comma}", serde_json::json!(caller)).into_bytes();
+    out.extend_from_slice(rest);
+    head.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(head, out.into())
+}
+
+/// What the client says when it sent a token and `answer` shows that warte
+/// did not take it. An older warte says nothing about the caller.
+pub fn not_accepted(sent: bool, answer: &serde_json::Value) -> Option<&'static str> {
+    (sent && answer["caller"] == ANONYMOUS).then_some(
+        "your token wasn't accepted: this is the answer anyone gets. It may have run out; \
+         ask the operator for a new one",
+    )
 }
 
 /// Whose id a route's request names, which must be the token's agent.
@@ -846,6 +977,15 @@ fn mint(
     defaults: bool,
 ) -> anyhow::Result<String> {
     anyhow::ensure!(!agent_id.trim().is_empty(), "agent id is empty");
+    // the word an answer gives for its caller must mean this agent
+    anyhow::ensure!(
+        ![ANONYMOUS, SIGNED_IN].contains(&agent_id.to_ascii_lowercase().as_str()),
+        "{agent_id:?} is what warte calls a caller without a token; choose another id"
+    );
+    anyhow::ensure!(
+        agent_id.bytes().all(|b| (b' '..=b'~').contains(&b)),
+        "an agent id is plain ASCII"
+    );
     if let Some(o) = owner {
         anyhow::ensure!(
             !o.is_empty()
@@ -875,6 +1015,7 @@ fn mint(
             rights.push(r.clone());
         }
     }
+    withdraw::wait_past(&withdraw::file(config), agent_id)?;
     let seed = load_or_create_seed(&config.token_seed_file())?;
     TokenManager::from_seed(&seed, hours).issue_token_owned(agent_id, rights, owner)
 }
@@ -903,6 +1044,26 @@ pub async fn auth_middleware(
     {
         // with [auth], reads of personal data need a login (REQ-AUTH-001)
         if let Some(l) = state.login.as_deref() {
+            // a wall display's own sign-in opens its page's data and nothing
+            // else (REQ-DISPLAY-001); owned before the await
+            let display = crate::display::READS
+                .contains(&req.uri().path())
+                .then(|| crate::login::named_cookie(req.headers(), crate::display::COOKIE))
+                .flatten();
+            if let Some(c) = display {
+                match state.displays.signed_in(&c, crate::hub::now()).await {
+                    Ok(true) => {
+                        req.extensions_mut().insert(crate::display::Shown);
+                        return Ok(next.run(req).await);
+                    }
+                    Ok(false) => {}
+                    // not "signed out": the display would ask for a new code
+                    Err(e) => {
+                        tracing::warn!("displays not read: {e}");
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                }
+            }
             if agent_read_ok(&state, &req).await {
                 return Ok(next.run(req).await);
             }
@@ -920,6 +1081,17 @@ pub async fn auth_middleware(
                 .and_then(|v| v.strip_prefix("Bearer "))
                 .map(String::from);
             token_read_check(&state, &path, token).await?;
+            let by_right = agent_of(&state.tokens, req.headers()).is_some_and(|t| {
+                crate::login::SIGNED_IN_OR_RIGHT
+                    .iter()
+                    .any(|(p, r)| *p == path && t.rights.iter().any(|x| x == r))
+            });
+            if crate::login::NAMES_ALL.contains(&path.as_str())
+                && !by_right
+                && !crate::server::api::reviews_allowed(&state)
+            {
+                return Ok(crate::login::needs_login(&path));
+            }
         }
         return Ok(next.run(req).await);
     }
@@ -930,6 +1102,12 @@ pub async fn auth_middleware(
     // handler (REQ-PROBE-006), and so do renewals (REQ-PROBE-007) and feeds
     // (REQ-TEMPER-002). One list: PROBE_OPEN_PATHS, which the docs test reads.
     if method == axum::http::Method::POST && PROBE_OPEN_PATHS.contains(&req.uri().path()) {
+        return Ok(next.run(req).await);
+    }
+    // A wall display asks to be signed in and collects its cookie with its own
+    // key, checked by the handlers (REQ-DISPLAY-001).
+    if method == axum::http::Method::POST && crate::display::OPEN_WRITES.contains(&req.uri().path())
+    {
         return Ok(next.run(req).await);
     }
     // The attention schedule is written with a login, not a token: the

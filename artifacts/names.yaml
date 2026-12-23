@@ -1,0 +1,168 @@
+artifacts:
+  - id: REQ-NAMES-001
+    type: requirement
+    title: Open pages and answers to agents name only the organisation's public repositories
+    status: verified
+    release: v1.6.87
+    description: "On every address open without a login and in an answer to an agent's token, a reader without the owner role SHALL see a repository's name, and whatever was written in that repository (workflow, job, branch, title, author, run id), only when the repository is on the list of the organisation's public repositories. Every other repository SHALL be shown as `other repositories` with its numbers kept, and a question about it SHALL get the answer a name warte does not know gets. One module decides this (src/names). A valid agent token adds the repository the token was issued for; a wrong or expired token adds nothing and is no error. warte reads the list itself every hour without a token, from `[names]` or else the organisation of `[briefing]`; a failed read keeps the last list, and a list older than 24 hours names nothing. Without `[auth]` only a warte bound to loopback shows every name. Texts that no list can judge (the names of scheduled jobs, processes and units, agents' schedules, hardware claims) are shown to the owner only and counted for everybody else. A release admission for a repository the reader may not see is `hold` with one fixed reason, whatever the name. Every address open without a login is walked by a test that plants a repository in warte's sources."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T23:55:00Z
+
+  - id: TEST-NAMES-001
+    type: verification
+    title: A repository planted in every source shows on no open address, and a question about it reads like one about an unknown name
+    status: verified
+    release: v1.6.87
+    description: "tests/names_open_pages.rs: one repository is planted in the live state, the ledger, the re-queue board, the red-run routing, the compliance report, the jobs directory, a machine report (sessions, processes, units, timers, plugins, tools), the agents and their data. Every route in login::PUBLIC is opened by nobody, by another agent and with a wrong token, and none may hold the planted word; the owner sees it on at least 22 of them, so the planting reaches them. Eleven questions by name (start estimate, status, queue, re-queue offers, watch, admission, runner usage) are answered alike for the planted and an unknown name; the repository's own agent gets the full answer. tests/auth.rs only_the_owner_reads_names_off_the_public_list: eight kinds of reader on one page. src/names: what the list accepts, a missing, old or future list, and that no field of the live state or of a job record keeps the planted text while the counts stay."
+    links:
+      - type: verifies
+        target: REQ-NAMES-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T23:55:00Z
+
+  - id: REQ-DISPLAY-001
+    type: requirement
+    title: The airport opens only after signing in, and a wall display gets a sign-in of its own that opens nothing else
+    status: verified
+    release: v1.6.87
+    description: "With `[auth]`, the airport page and its data SHALL answer only a signed-in reader or a display the owner signed in. `/display` holds no data: without a sign-in it shows a code, never a blank page. The code SHALL be valid for 5 minutes and one display, at most 20 displays ask at once and 4 per address, one display never ends the code of another at its address, and after 5 wrong codes none is accepted for 5 minutes. Before saying yes the owner SHALL see the address that asked and how long ago, and the yes SHALL count for that device only; it needs the owner role, this page's origin and the session's CSRF token. The display collects its cookie once, with a key only it holds. The cookie SHALL open `/api/airport` and no other read or write, end after 90 days, and be stored only as a hash. The owner sees every display with its address and last use, withdraws one by itself, and is told in My actions from a week before it ends until a week after. No secret is ever part of an address."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T01:00:00Z
+
+  - id: TEST-DISPLAY-001
+    type: verification
+    title: Without the owner's yes a display reads nothing, with it the airport and nothing else, after a withdrawal nothing again
+    status: verified
+    release: v1.6.87
+    description: "tests/auth.rs a_wall_display_opens_the_airport_only_after_the_owner_s_yes_and_nothing_else: the airport refuses nobody, an agent and a made-up cookie; a yes counts only for the device looked at; asking, looking and saying yes from another origin, without the CSRF token, by a member and by the display itself; the display's cookie against every signed-in route; the note a week before the end; the withdrawal. src/display: a code is good once and for 5 minutes, wrong codes and asking are limited, the stored hash opens nothing, one display's withdrawal leaves the other, an unreadable list opens nothing and signs nobody out, displays do not push each other out."
+    links:
+      - type: verifies
+        target: REQ-DISPLAY-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T01:00:00Z
+
+  - id: REQ-TOKREVOKE-001
+    type: requirement
+    title: The operator withdraws the tokens of one agent
+    status: verified
+    release: v1.6.87
+    description: "`warte token revoke <agent>` SHALL withdraw every token of that agent issued up to and including that second. A withdrawn token SHALL be refused on every route like an unknown one, at once and after a restart; a token minted afterwards and the tokens of other agents SHALL keep working. The command SHALL refuse where no server made a list, name the list it wrote, and withdraw before it needs the database. A withdrawal list that cannot be read SHALL refuse every agent token and SHALL never be written over. At the start the list is compared with the record in the database, what one of them lacks is put back, and a list or database that may be an older copy SHALL give a warning. The GitHub tokens warte handed out to that agent SHALL be dropped with them. Each withdrawal is recorded with agent, time and who, never with a token."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T02:20:00Z
+
+  - id: TEST-TOKREVOKE-001
+    type: verification
+    title: One agent's withdrawn token opens nothing, a new one and everyone else's still work
+    status: verified
+    release: v1.6.87
+    description: "tests/agent_token.rs: a withdrawn token against the write routes and an agent read, on the running server and after a restart, beside a new token and another agent's; a token with agents:any loses its right to write as others while theirs keep working; an unreadable list refuses all; an older list, an older database and a copy long out of use each give a warning at the start; the record names agent, time and who and holds no token. src/auth/withdraw.rs: the same second is covered and the next is not; a damaged list and a link in its place are never written to. tests/github_token.rs: the GitHub tokens of that agent, and no other, are ended with them."
+    links:
+      - type: verifies
+        target: REQ-TOKREVOKE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T02:20:00Z
+
+  - id: REQ-AUTH-006
+    type: requirement
+    title: The operator can keep every signed-in view for the owner
+    status: verified
+    release: v1.6.87
+    description: "With `owner_only = true` in `[auth]`, every read that needs a login SHALL be refused to a login without the owner role, in a session and with a provider token alike; the open pages, agent tokens with their rights and wall displays SHALL not be affected. The default SHALL be false and change nothing. My queue and Outside SHALL be for the owner role with either setting. Every read route is in one list: open, signed in, owner, or signed in or a token right; a route in none fails a test."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T02:20:00Z
+
+  - id: TEST-AUTH-006
+    type: verification
+    title: Every signed-in route against a member, with the setting and without
+    status: verified
+    release: v1.6.87
+    description: "tests/auth.rs with_owner_only_every_signed_in_view_is_the_owner_s_and_without_it_nothing_changes: every route that needs a login, as a member by session and by provider token and as the owner, with the setting on and off; the queue, /api/me and an agent token's read stay."
+    links:
+      - type: verifies
+        target: REQ-AUTH-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T02:20:00Z
+
+  - id: REQ-NAMES-002
+    type: requirement
+    title: Lists of agents and a warte without a login keep to the name rule
+    status: verified
+    release: v1.6.87
+    description: "The list of agents, an agent's row, the admission trace, the flaky jobs, the red runs and agents' re-runs SHALL show a reader without the owner role only public repositories, and an agent its own row; `agents:any` SHALL see every agent and every trace. A list of agents, a trace, a list of flaky jobs or of red runs that leaves rows out SHALL say how many, without names, and nothing a reader without the owner role asks SHALL change that number for a name it may not see. A warte without `[auth]` that is not bound to loopback SHALL follow the same rule on every read route, and SHALL refuse the routes that cannot be sorted by name: costs, skill usage, friction reports, owner actions, briefings, the triage queue and news. A token holding the right a job needs for one route SHALL still open that route, since the job works on the repositories it names."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T03:00:00Z
+
+  - id: TEST-NAMES-002
+    type: verification
+    title: A planted name on every route of a warte without a login, and in the agent list
+    status: verified
+    release: v1.6.87
+    description: "tests/names_open_pages.rs: every read route of the route lists on a warte without a login whose config binds a network address, as nobody, as another agent and with a wrong token, against the same data on loopback; the agent list and the trace for the repository's own agent, another agent and agents:any, with the number left out; asking admission for a hidden and an unknown name leaves that number as it was. tests/auth.rs: a member and the owner on each list, with planted flips, red runs, traces and re-runs. tests/agent_token.rs: registering a name again returns the same agent, and another agent's token gets the same refusal for a known and an unknown name."
+    links:
+      - type: verifies
+        target: REQ-NAMES-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T03:00:00Z
+
+  - id: REQ-NAMES-003
+    type: requirement
+    title: An answer says as whom warte saw the caller
+    status: verified
+    release: v1.6.87
+    description: "The answers of the queue, admission, start estimate, watch, status.md, requeue and runner usage routes SHALL say as whom warte saw the caller: the agent's name from a valid token, `signed-in`, or `anonymous`. A token that is wrong, expired or withdrawn SHALL read as `anonymous` with no reason and no other status. `warte admit` and `warte watch` SHALL say that the token was not accepted when they sent one and were seen as anonymous, and keep their exit code."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T03:00:00Z
+
+  - id: TEST-NAMES-003
+    type: verification
+    title: Expired, withdrawn, wrong and valid tokens against each of the seven routes
+    status: verified
+    release: v1.6.87
+    description: "tests/names_open_pages.rs: each route with no token, an expired, a withdrawn and a wrong one, the repository's own and another agent's; header, field and status; the fields of a spent token's answer against those without one. Both commands run as a process with each of these tokens."
+    links:
+      - type: verifies
+        target: REQ-NAMES-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T03:00:00Z

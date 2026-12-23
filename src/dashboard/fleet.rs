@@ -203,6 +203,18 @@ pub fn critical_chain(hub: Option<&Hub>, deps: &[crate::critpath::RepoDependency
     if deps.is_empty() {
         return r#"<section class="panel"><h3>Dependency chain</h3><p class="empty">No repo dependencies declared. Add <code>repo_dependencies = [{ repo = "a", depends_on = ["b"] }]</code> to warte.toml to see which chain of repos holds a release.</p></section>"#.into();
     }
+    // the declared chain names repositories too: only what this reader may see
+    let all = crate::names::Names::All;
+    let shown = hub.map_or(&all, Hub::names);
+    let deps: Vec<_> = deps
+        .iter()
+        .filter(|d| shown.shows(&d.repo))
+        .cloned()
+        .map(|mut d| {
+            d.depends_on.retain(|r| shown.shows(r));
+            d
+        })
+        .collect();
     let Some((s, _)) = hub.and_then(Hub::snapshot) else {
         return r#"<section class="panel"><h3>Dependency chain</h3><p class="empty">No CI data yet.</p></section>"#.into();
     };
@@ -651,9 +663,13 @@ pub fn github_detected(st: &crate::status::GitHubStatus) -> Vec<Detected> {
 /// (REQ-TEMPER-003, REQ-PROBE-015, REQ-PROBE-016): what the Outages view
 /// shows next to the CI fleet and what outage alerts notify. Amber machine
 /// findings stay on the Machines view: they are drift, not outages.
-pub fn host_detected(state: &crate::server::AppState, now: i64) -> Vec<Detected> {
+pub fn host_detected(
+    state: &crate::server::AppState,
+    names: &crate::names::Names,
+    now: i64,
+) -> Vec<Detected> {
     let mut list = Vec::new();
-    if let Some(m) = &state.machines {
+    if let Some(m) = crate::server::api::machines_for(state, names) {
         for f in m.findings(now).into_iter().filter(|f| f.severity == "red") {
             // the key must not change while the finding lasts: no counts in it
             let stable: String = f.text.chars().filter(|c| !c.is_ascii_digit()).collect();
@@ -705,11 +721,11 @@ pub fn host_detected(state: &crate::server::AppState, now: i64) -> Vec<Detected>
     }
     // one cause failing jobs in several repositories (REQ-CI-005)
     if let Some(r) = state.incidents.as_ref().and_then(|i| i.latest()) {
-        list.extend(crate::incidents::detected(&r));
+        list.extend(crate::incidents::detected(&names.incidents(&r)));
     }
     // what runs out within weeks (REQ-PREDICT-004)
     list.extend(crate::expiry::detected(
-        &state.expiry.report(&state.tokens.seen(now)),
+        &state.expiry.report(&names.tokens(state.tokens.seen(now))),
         now,
     ));
     list
@@ -908,7 +924,9 @@ pub fn ask_picker(hub: Option<&Hub>) -> (String, String) {
         r.running += 1;
         r.workflows.insert(c.workflow.clone());
     }
-    let repos: std::collections::BTreeSet<&String> = rows.keys().map(|k| &k.0).collect();
+    let asked = |r: &String| r.as_str() != crate::names::OTHER;
+    let repos: std::collections::BTreeSet<&String> =
+        rows.keys().map(|k| &k.0).filter(|r| asked(r)).collect();
     let datalist = repos
         .iter()
         .map(|r| format!(r#"<option value="{}">"#, esc(r)))
@@ -937,6 +955,14 @@ pub fn ask_picker(hub: Option<&Hub>) -> (String, String) {
                 (n, _) => format!(r#"<span class="badge green">{n} running</span> <span class="badge yellow">queued</span>"#),
             };
             let wfs: Vec<&str> = r.workflows.iter().map(String::as_str).take(3).collect();
+            if !asked(repo) {
+                return format!(
+                    r#"<tr><td class="flap">{}</td><td></td><td></td><td>{state}</td><td class="n">{}</td><td class="n">{}</td></tr>"#,
+                    esc(repo),
+                    r.queued_jobs,
+                    if r.oldest > 0 { dur(r.oldest) } else { "—".into() },
+                );
+            }
             format!(
                 r##"<tr class="pick" tabindex="0" title="ask when it runs" hx-get="api/dashboard/ask-partial?repo={}&amp;{q}" hx-target="#content" hx-swap="innerHTML" hx-trigger="click, keyup[key=='Enter']"><td class="flap">{}</td><td>{what}</td><td class="dim">{}</td><td>{state}</td><td class="n">{}</td><td class="n">{}</td></tr>"##,
                 qv(repo),
@@ -1218,7 +1244,13 @@ fn strip(r: &crate::hub::model::Runner, t: i64) -> String {
                     let repo = c.repo.rsplit('/').next().unwrap_or(&c.repo);
                     let tail = match c.pr {
                         Some(n) => format!(" #{n}"),
-                        None => format!(" @ {}", esc(&c.branch)),
+                        None => {
+                            if c.branch.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" @ {}", esc(&c.branch))
+                            }
+                        }
                     };
                     format!("{}{tail} · {}", esc(repo), esc(&c.workflow))
                 })

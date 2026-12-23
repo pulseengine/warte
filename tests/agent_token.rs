@@ -179,6 +179,12 @@ fn mint_refuses_bad_validity_and_empty_agent() {
     assert!(mint_agent_token(&c, "a1", 0).is_err());
     assert!(mint_agent_token(&c, "a1", 24 * 365 + 1).is_err());
     assert!(mint_agent_token(&c, " ", 24).is_err());
+    // the words an answer gives a caller without a token, and an id that no
+    // header can hold (REQ-NAMES-003)
+    for id in ["anonymous", "Signed-In", "caf\u{e9}", "a\nb"] {
+        assert!(mint_agent_token(&c, id, 24).is_err(), "{id:?}");
+    }
+    assert!(mint_agent_token(&c, "a1", 24).is_ok());
 }
 
 #[test]
@@ -501,7 +507,9 @@ async fn every_mutating_route_in_the_router_has_a_right() {
     // the probe routes authenticate themselves; the attention schedule is
     // written with a login and checked by its handler (REQ-ATTN-001)
     seen.retain(|p| {
-        !open.contains(&p.as_str()) && !warte::auth::LOGIN_WRITES.iter().any(|(_, w)| w == p)
+        !open.contains(&p.as_str())
+            && !warte::display::OPEN_WRITES.contains(&p.as_str())
+            && !warte::auth::LOGIN_WRITES.iter().any(|(_, w)| w == p)
     });
     assert!(seen.len() >= ROUTES.len(), "scraped too little: {seen:?}");
     let s = start(tempfile::tempdir().unwrap()).await;
@@ -678,6 +686,12 @@ async fn a_default_token_writes_to_the_uuid_its_own_registration_got() {
 #[tokio::test]
 async fn registering_a_name_again_returns_the_same_agent_and_makes_no_second_row() {
     let s = start(tempfile::tempdir().unwrap()).await;
+    let agents = || async {
+        let r = warte::tls::client().get(format!("{}/api/agents", s.base));
+        let list: Vec<serde_json::Value> = r.send().await.unwrap().json().await.unwrap();
+        list
+    };
+    let before = agents().await.len();
     let t = mint_agent_token(&config_in(s.dir.path()), "notice-repo", 24).unwrap();
     // planted: the same client registering three times (a retry, a rerun)
     let a = register_id(&s, "notice-repo", &t).await;
@@ -685,20 +699,306 @@ async fn registering_a_name_again_returns_the_same_agent_and_makes_no_second_row
     let c = register_id(&s, "notice-repo", &t).await;
     assert_eq!(a, b, "one agent per name");
     assert_eq!(b, c, "one agent per name");
-    let list: Vec<serde_json::Value> = warte::tls::client()
-        .get(format!("{}/api/agents", s.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    // another agent's token gets no id and makes no row, whether or not the
+    // name is there: the refusal does not say which (REQ-NAMES-002)
+    let foreign = token_with(&s, "b2", &["agents:register"]);
+    let mut refusals = vec![];
+    for name in ["notice-repo", "no-such-repo"] {
+        let body = serde_json::json!({"name": name, "identity_type": "agent", "public_key": ""});
+        let r = warte::tls::client()
+            .post(format!("{}/api/agents/register", s.base))
+            .bearer_auth(&foreign)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        refusals.push((r.status().as_u16(), r.text().await.unwrap()));
+    }
+    assert_eq!(refusals[0].0, 403);
+    assert_eq!(refusals[0], refusals[1], "a known and an unknown name");
+    let list = agents().await;
     let named = list.iter().filter(|x| x["name"] == "notice-repo").count();
     assert_eq!(named, 1, "{list:?}");
+    assert_eq!(list.len(), before + 1, "{list:?}");
     // writing to it still works after a re-registration
     let st = post_as(&s, "/api/agents/{id}/data", &a, Some(&t)).await;
     assert!((200..300).contains(&st), "{st}");
     // another name is another agent
     let other = token_with(&s, "other-repo", &["agents:register"]);
     assert_ne!(register_id(&s, "other-repo", &other).await, a);
+}
+
+fn now_s() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+async fn withdraw(s: &Server, agent: &str) {
+    let c = config_in(s.dir.path());
+    let db = warte::db::Database::connect(&c.db_path).await.unwrap();
+    let now = now_s();
+    warte::auth::withdraw::list(&c, agent, "example-user", now).unwrap();
+    warte::auth::withdraw::follow_up(&db, agent, "example-user", now)
+        .await
+        .unwrap();
+}
+
+/// What a server start says about the list.
+async fn started(dir: &std::path::Path, now: i64) -> Vec<String> {
+    let c = config_in(dir);
+    let db = warte::db::Database::connect(&c.db_path).await.unwrap();
+    warte::auth::withdraw::check(&c, &db, now).await.unwrap()
+}
+
+// rivet: verifies REQ-TOKREVOKE-001
+#[tokio::test]
+async fn a_withdrawn_token_is_refused_at_once_and_after_a_restart_and_nobody_else_s() {
+    let s = start(tempfile::tempdir().unwrap()).await;
+    let old = token_with(&s, "a1", &["agents:data", "agents:read"]);
+    let other = token_with(&s, "b2", &["agents:data"]);
+    let read = |s: &Server, t: &str| {
+        warte::tls::client()
+            .get(format!("{}/api/agents/a1/data", s.base))
+            .bearer_auth(t)
+            .send()
+    };
+    assert_eq!(
+        post_as(&s, "/api/agents/a1/data", "", Some(&old)).await,
+        201
+    );
+    assert_eq!(read(&s, &old).await.unwrap().status(), 200);
+
+    withdraw(&s, "a1").await;
+    // minted in the second of the withdrawal: waits it out and works
+    let new = warte::auth::mint_agent_token_with(
+        &config_in(s.dir.path()),
+        "a1",
+        24,
+        &["agents:read".into()],
+    )
+    .unwrap();
+    let s = {
+        for restarted in [false, true] {
+            let unknown = post_as(&s, "/api/agents/a1/data", "", Some("warte1.x.y")).await;
+            assert_eq!(
+                post_as(&s, "/api/agents/a1/data", "", Some(&old)).await,
+                unknown,
+                "withdrawn reads like unknown (restarted: {restarted})"
+            );
+            assert_eq!(unknown, 401);
+            assert_eq!(read(&s, &old).await.unwrap().status(), 401);
+            assert_eq!(read(&s, &new).await.unwrap().status(), 200);
+            assert_eq!(
+                post_as(&s, "/api/agents/a1/data", "", Some(&new)).await,
+                201
+            );
+            assert_eq!(
+                post_as(&s, "/api/agents/b2/data", "", Some(&other)).await,
+                201
+            );
+            if restarted {
+                break;
+            }
+            assert!(started(s.dir.path(), now_s()).await.is_empty());
+        }
+        start(s.dir).await
+    };
+    assert_eq!(
+        post_as(&s, "/api/agents/a1/data", "", Some(&old)).await,
+        401
+    );
+    assert_eq!(
+        post_as(&s, "/api/agents/a1/data", "", Some(&new)).await,
+        201
+    );
+
+    // the record: agent, time and who, and no token
+    let c = config_in(s.dir.path());
+    let db = warte::db::Database::connect(&c.db_path).await.unwrap();
+    let rows: Vec<(String, i64, String)> =
+        sqlx::query_as("SELECT agent, at, by_whom FROM token_withdrawals")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].2.as_str()),
+        ("a1", "example-user")
+    );
+    assert!((now_s() - rows[0].1) < 120);
+    let list = std::fs::read_to_string(warte::auth::withdraw::file(&c)).unwrap();
+    assert!(!list.contains("warte1."), "{list}");
+
+    // a list that cannot be read refuses everyone, on the running server
+    std::fs::write(warte::auth::withdraw::file(&c), "").unwrap();
+    for t in [&new, &other] {
+        assert_eq!(post_as(&s, "/api/agents/b2/data", "", Some(t)).await, 401);
+    }
+    let said = started(s.dir.path(), now_s()).await;
+    assert!(
+        said.iter().any(|x| x.starts_with("no agent token")),
+        "{said:?}"
+    );
+}
+
+// rivet: verifies REQ-TOKREVOKE-001
+#[tokio::test]
+async fn withdrawing_a_token_that_writes_as_others_leaves_the_others_their_own() {
+    let s = start(tempfile::tempdir().unwrap()).await;
+    let any = token_with(&s, "view", &["agents:data", "agents:any"]);
+    let own = token_with(&s, "b2", &["agents:data"]);
+    assert_eq!(
+        post_as(&s, "/api/agents/b2/data", "", Some(&any)).await,
+        201
+    );
+    withdraw(&s, "view").await;
+    assert_eq!(
+        post_as(&s, "/api/agents/b2/data", "", Some(&any)).await,
+        401
+    );
+    assert_eq!(
+        post_as(&s, "/api/agents/b2/data", "", Some(&own)).await,
+        201
+    );
+}
+
+// rivet: verifies REQ-TOKREVOKE-001
+#[tokio::test]
+async fn an_older_copy_is_noticed_at_the_start_and_what_is_known_is_put_back() {
+    let s = start(tempfile::tempdir().unwrap()).await;
+    let c = config_in(s.dir.path());
+    let list = warte::auth::withdraw::file(&c);
+    let before = std::fs::read(&list).unwrap();
+    let old = token_with(&s, "a1", &["agents:data"]);
+    assert!(
+        started(s.dir.path(), now_s()).await.is_empty(),
+        "a first start"
+    );
+    withdraw(&s, "a1").await;
+
+    // planted: the list comes back from an older backup
+    std::fs::write(&list, before).unwrap();
+    let said = started(s.dir.path(), now_s()).await;
+    assert!(said[0].contains("list was older"), "{said:?}");
+    assert_eq!(
+        post_as(&s, "/api/agents/a1/data", "", Some(&old)).await,
+        401
+    );
+
+    // the list lost altogether
+    std::fs::remove_file(&list).unwrap();
+    let said = started(s.dir.path(), now_s()).await;
+    assert!(said[0].contains("list was gone"), "{said:?}");
+    assert_eq!(
+        post_as(&s, "/api/agents/a1/data", "", Some(&old)).await,
+        401
+    );
+
+    // planted: the database does
+    let db = warte::db::Database::connect(&c.db_path).await.unwrap();
+    sqlx::query("DELETE FROM token_withdrawals")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let said = started(s.dir.path(), now_s()).await;
+    assert!(said[0].contains("database was older"), "{said:?}");
+    assert!(started(s.dir.path(), now_s()).await.is_empty(), "once");
+
+    // both: nothing to compare, but the copy was last in use long ago
+    let said = started(s.dir.path(), now_s() + 20 * 60).await;
+    assert!(said[0].contains("restored copy"), "{said:?}");
+}
+
+fn revoke_cli(dir: &std::path::Path, agent: &str) -> (bool, String) {
+    let at = |f: &str| dir.join(f);
+    std::fs::write(
+        at("warte.toml"),
+        format!(
+            "bind = \"127.0.0.1:0\"\ndb_path = {:?}\nca_cert_path = {:?}\nca_key_path = {:?}\n",
+            at("state.db"),
+            at("ca.pem"),
+            at("ca-key.pem")
+        ),
+    )
+    .unwrap();
+    let out = cli(dir)
+        .args(["token", "revoke", agent, "--by", "example-user"])
+        .output()
+        .unwrap();
+    assert!(out.stdout.is_empty());
+    let said = String::from_utf8(out.stderr).unwrap();
+    (out.status.success(), said)
+}
+
+fn cli(dir: &std::path::Path) -> std::process::Command {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_warte"));
+    c.current_dir(dir)
+        .env_remove("WARTE_TOKEN_SEED_PATH")
+        .env_remove("WARTE_DB_PATH")
+        .env_remove("WARTE_CONFIG");
+    c
+}
+
+// rivet: verifies REQ-TOKREVOKE-001
+#[tokio::test]
+async fn the_command_withdraws_on_the_running_server_and_never_claims_to_elsewhere() {
+    // a directory no server ever used: nothing is made there, nothing claimed
+    let empty = tempfile::tempdir().unwrap();
+    let (ok, said) = revoke_cli(empty.path(), "a1");
+    assert!(!ok && said.contains("nothing is withdrawn"), "{said}");
+    assert!(!empty.path().join("state.db").exists());
+    assert!(!empty.path().join("token-withdrawn").exists());
+
+    let s = start(tempfile::tempdir().unwrap()).await;
+    let t = token_with(&s, "a1", &["agents:data"]);
+    let wrong_case = revoke_cli(s.dir.path(), "A1");
+    assert!(wrong_case.1.contains("but as a1"), "{wrong_case:?}");
+    assert_eq!(post_as(&s, "/api/agents/a1/data", "", Some(&t)).await, 201);
+    let (ok, said) = revoke_cli(s.dir.path(), "a1");
+    assert!(ok && said.contains("token-withdrawn"), "{said}");
+    assert!(!said.contains(&t[..20]));
+    // this test's server notes no use of its database, as a stopped one would not
+    assert!(said.contains("no server has used this database"), "{said}");
+    assert_eq!(post_as(&s, "/api/agents/a1/data", "", Some(&t)).await, 401);
+
+    // a damaged database: withdrawn all the same, and the rest is said
+    let d = tempfile::tempdir().unwrap();
+    warte::auth::withdraw::create(&config_in(d.path())).unwrap();
+    std::fs::write(d.path().join("state.db"), "no database at all, only text").unwrap();
+    let (ok, said) = revoke_cli(d.path(), "a1");
+    assert!(!ok && said.contains("run this again"), "{said}");
+    let list = std::fs::read_to_string(d.path().join("token-withdrawn")).unwrap();
+    assert!(list.contains("\"a1\""), "{list}");
+}
+
+// rivet: verifies REQ-TOKREVOKE-001
+#[tokio::test]
+async fn a_starting_server_puts_back_what_an_older_list_lacks() {
+    let d = tempfile::tempdir().unwrap();
+    let c = config_in(d.path());
+    let db = warte::db::Database::connect(&c.db_path).await.unwrap();
+    warte::auth::withdraw::create(&c).unwrap();
+    warte::auth::withdraw::follow_up(&db, "a1", "example-user", now_s())
+        .await
+        .unwrap();
+    db.pool().close().await;
+    // writes the config too; the name is another one
+    assert!(revoke_cli(d.path(), "b2").0);
+    let mut server = cli(d.path())
+        .args(["serve"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let list = d.path().join("token-withdrawn");
+    let mut back = false;
+    for _ in 0..100 {
+        back = std::fs::read_to_string(&list).unwrap().contains("\"a1\"");
+        if back {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    assert!(back, "the server started with the older list");
 }

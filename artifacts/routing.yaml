@@ -215,6 +215,10 @@ artifacts:
       category: functional
       priority: must
     links:
+      - type: constraint-satisfies
+        target: CC-008
+      - type: constraint-satisfies
+        target: SC-008
       - type: refines
         target: REQ-ROUTE-001
     provenance:
@@ -247,6 +251,10 @@ artifacts:
       category: functional
       priority: must
     links:
+      - type: constraint-satisfies
+        target: CC-008
+      - type: constraint-satisfies
+        target: SC-008
       - type: refines
         target: REQ-ROUTE-008
     provenance:
@@ -279,6 +287,10 @@ artifacts:
       category: functional
       priority: must
     links:
+      - type: constraint-satisfies
+        target: CC-008
+      - type: constraint-satisfies
+        target: SC-008
       - type: refines
         target: REQ-ROUTE-003
     provenance:
@@ -311,6 +323,10 @@ artifacts:
       category: functional
       priority: must
     links:
+      - type: constraint-satisfies
+        target: CC-008
+      - type: constraint-satisfies
+        target: SC-008
       - type: refines
         target: REQ-ROUTE-008
     provenance:

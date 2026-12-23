@@ -2,6 +2,27 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
+## v1.6.87 — 2026-12-23
+
+v1.6.86 was not released. Two database migrations (027 displays, 028 token withdrawals): an older warte does not start on the database afterwards, so back it up before the update. Memory: `warte serve` release build on a loopback test instance over plain HTTP, 3 runs each, after 4000 traced admissions and 400 reads: 28891 KB (v1.6.85) and 31728 KB (v1.6.87) mean resident set when loaded, 28603 and 31483 KB idle.
+
+- **Only public repositories are named** (REQ-NAMES-001, REQ-NAMES-002). On open pages and in answers to agents, everyone but the owner sees the names of the organisation's public repositories; all others read "other repositories". The list comes from GitHub every hour, without a token. `[names]` sets the organisation. An agent always sees its own repository. A shortened list says how many rows it leaves out, in agent, trace, flaky and red-run lists also as the header `X-Warte-Omitted`.
+- **Without a login, a warte in a network closes some routes** (REQ-NAMES-002): costs, skill usage, friction reports, owner actions, briefings, the triage queue and news. A job's token with the right for one of these routes still opens it and sees every name in it, so give such a right only to the job that needs it. A warte bound to loopback shows everything as before.
+- **Answers say as whom warte saw you** (REQ-NAMES-003): the header `X-Warte-Caller` and the field `caller` on the seven routes agents ask. `warte admit` and `warte watch` say when their token was not accepted; the exit code is unchanged. An agent can no longer be named `anonymous` or `signed-in`.
+- **The airport opens after signing in, and a wall display gets a sign-in of its own** (REQ-DISPLAY-001). Open `/display` on the display, enter its code on another device as owner, and confirm. That sign-in opens the airport's data and nothing else, ends after 90 days, and can be withdrawn by itself. **After the update a display asks to be signed in once.** A proxy that asks for a password must let through `/display`, `/airport.js`, `/dashboard.css`, `/api/airport`, `/api/display/ask` and `/api/display/claim`.
+- **`warte token revoke <agent>` withdraws the tokens of one agent** (REQ-TOKREVOKE-001), at once and without a restart; every other agent's token keeps working.
+- **`[auth] owner_only`** (REQ-AUTH-006), off by default, keeps every signed-in view for the owner role. Set it if other people can sign in to your warte.
+- **The overview and the agents page no longer fail on a short id**: an `instance_id`, or the id of an imported agent, with fewer than eight characters.
+- **My queue and Outside are for the owner role** (REQ-PRREVIEW-006, #240). `GET /api/reviews` and `GET /api/outside` answer 403 to another signed-in person, and My actions leaves out the pull requests from the queue for them. A queue for each person is still to come.
+
+- **The Agents page says when cards don't arrive** (REQ-AGENT-WATCH-001). A heartbeat may carry how many cards a session could not deliver, and since when. The owner sees them there from 30 minutes on, and also a project with new CI runs whose session is not heard from. "Last seen" now shows the date. Memory: one small entry per agent with waiting cards.
+
+- **A silent agent no longer shows as healthy** (REQ-AGENT-WATCH-002). Until now one heartbeat was enough for good. The pages say "heard from" up to 15 minutes after the last heartbeat, then "not heard from", in grey.
+- **The API document is complete** (REQ-API-DOC-001, #198). `/api/openapi.json` lists every read route, and which need a login or a token right.
+- **All dashboard times are in your own time** (REQ-DASH-TIME-001, #276): Outside, alert triage, the charts and the Agents page showed UTC, partly without saying so.
+- **How to contribute** (REQ-CONTRIB-001, #199): CONTRIBUTING.md, issue forms and a pull request template.
+- **Docs: taking over an existing pull request** that changes workflow files (#274).
+
 ## v1.6.85 — 2026-12-19
 
 No database migration. Memory: `warte serve` release build on a loopback test instance over plain HTTP, 3 runs each, after 4000 traced admissions and 400 reads: 28075 KB (v1.6.84) and 28597 KB (v1.6.85) mean resident set when loaded, 27771 and 28315 KB idle.

@@ -72,3 +72,82 @@ async fn the_command_exits_with_the_verdict_so_a_chained_pr_cannot_skip_it() {
     assert_eq!(unknown.0, Some(1));
     assert_eq!(down.0, Some(1), "an unreachable warte is never a go");
 }
+
+// rivet: verifies REQ-NAMES-001
+#[tokio::test]
+async fn admit_and_watch_send_the_agents_token_and_never_print_it() {
+    // answers what it was sent, but never the token itself
+    let saw = |h: axum::http::HeaderMap| async move {
+        let sent = h
+            .get("authorization")
+            .is_some_and(|v| v == "Bearer warte1.t.s");
+        Json(serde_json::json!({"verdict": "open", "changed": true, "sent": sent}))
+    };
+    let app = Router::new()
+        .route("/api/admission", get(saw))
+        .route("/api/watch", get(saw));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    std::fs::write(&file, "warte1.t.s\n").unwrap();
+    let run = move |args: &[&str], file: Option<&std::path::Path>| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_warte"));
+        for k in ["WARTE_TOKEN", "WARTE_TOKEN_FILE", "PULSEENGINE_WARTE_TOKEN"] {
+            c.env_remove(k);
+        }
+        match file {
+            Some(f) => c.env("PULSEENGINE_WARTE_TOKEN_FILE", f),
+            None => c.env_remove("PULSEENGINE_WARTE_TOKEN_FILE"),
+        };
+        let out = c.args(args).output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    tokio::task::spawn_blocking(move || {
+        let admit = ["admit", "--repo", "app", "--kind", "fix", "--url", &base];
+        let watch = [
+            "watch", "--ci", "--repo", "app", "--pr", "1", "--url", &base,
+        ];
+        for args in [&admit[..], &watch[..]] {
+            let (code, out, err) = run(args, Some(&file));
+            assert_eq!(code, Some(0), "{err}");
+            assert!(out.contains(r#""sent":true"#), "{args:?}: {out}");
+            assert!(
+                !out.contains("warte1.") && !err.contains("warte1."),
+                "{err}"
+            );
+            // without a token, and with one that cannot be read, it asks anyway
+            for f in [None, Some(std::path::Path::new("/nonexistent/token"))] {
+                let (code, out, err) = run(args, f);
+                assert_eq!(code, Some(0), "{err}");
+                assert!(out.contains(r#""sent":false"#), "{args:?}: {out}");
+                assert_eq!(err.contains("without a token"), f.is_some(), "{err}");
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // over plain http to another machine the token stays here
+    let env = |_: &str| None;
+    let to = |base: &str| warte::cli::token_for(base, Some("warte1.t.s".into()), None, env);
+    for good in [
+        "https://tower.example/warte",
+        "http://127.0.0.1:1",
+        "http://localhost:1",
+        "http://[::1]:1",
+    ] {
+        assert_eq!(to(good), Some(Ok("warte1.t.s".into())), "{good}");
+    }
+    for bad in [
+        "http://tower.example",
+        "http://127.0.0.1.example",
+        "http://192.0.2.1:80",
+        "nonsense",
+    ] {
+        let e = to(bad).unwrap().unwrap_err();
+        assert!(!e.contains("warte1."), "{bad}: {e}");
+    }
+    assert_eq!(warte::cli::token_for("https://x", None, None, env), None);
+}

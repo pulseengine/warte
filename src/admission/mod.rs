@@ -208,6 +208,11 @@ fn repo_queue(s: &Snapshot, repo: &str) -> RepoQueue {
     }
 }
 
+/// The reason for a repository the reader may not see (REQ-NAMES-001), the
+/// same for a private and an unknown one.
+pub const NOT_SHOWN: &str = "warte says what runs in this repository only to its own agent's \
+                             token (WARTE_TOKEN): not gating";
+
 /// The admission verdict for opening a PR of `kind` in `repo`.
 pub fn admit(s: &Snapshot, received_at: i64, now: i64, repo: &str, kind: Kind) -> Admission {
     let open = |reason: String| Admission {
@@ -276,6 +281,18 @@ pub const RELEASE_HOLD_REASON: &str = "open adversarial finding";
 /// The verdict for `kind=release`: hold while the repository has an
 /// accepted high finding past its shadow lanes, else open. The queue never
 /// holds a release.
+/// The release answer to a reader who may not see the repository's name: the
+/// same for every such name, so it says nothing about one.
+pub fn release_unknown() -> Admission {
+    Admission {
+        verdict: Verdict::Hold,
+        reason: "warte answers releases for the repository of the agent whose token comes \
+                 with the question; send that token"
+            .into(),
+        recheck_s: None,
+    }
+}
+
 pub fn release(blocked: bool) -> Admission {
     if blocked {
         Admission {

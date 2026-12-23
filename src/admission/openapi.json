@@ -3,9 +3,864 @@
   "info": {
     "title": "warte agent API",
     "version": "1",
-    "description": "Machine-readable answers for agents, from the ground station's latest snapshot. Read-only. Start estimates, history and reports are under /api (/api/eta, /api/status.md, /api/report, /api/history/fleet)."
+    "description": "Machine-readable answers for agents, from the ground station's latest snapshot. Every read route of the API is listed; an operation with a security entry needs a login or a token with the named right when the server has [auth]. The HTML partials under /api/dashboard are not part of this API."
   },
   "paths": {
+    "/api/airport": {
+      "get": {
+        "security": [{"session": []}, {"provider": []}],
+        "summary": "The airport map: runners, jobs and pull requests as places and movements; a wall display the owner signed in reads it too, with its own cookie",
+        "responses": {
+          "401": {"description": "not signed in"},
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/compliance": {
+      "get": {
+        "summary": "The latest compliance report and how old it is; {configured: false} without one",
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "summary": "The server's version, uptime and memory",
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/history/machines": {
+      "get": {
+        "summary": "The machines that have history",
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "description": "no history configured"
+          }
+        }
+      }
+    },
+    "/api/history/machines/{host}/metrics": {
+      "get": {
+        "summary": "The metrics kept for one machine",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "description": "no history on this warte, or none for this machine"
+          }
+        }
+      }
+    },
+    "/api/history/machines/{host}/series": {
+      "get": {
+        "summary": "Metrics of one machine over time; hourly data carries min and max",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "metric",
+            "in": "query",
+            "required": true,
+            "description": "1 to 32 metric names, comma separated, as /metrics lists them",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Unix seconds",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Unix seconds",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "no metric, more than 32, or an impossible range"
+          },
+          "404": {
+            "description": "no history on this warte, or none for this machine"
+          }
+        }
+      }
+    },
+    "/api/jobs": {
+      "get": {
+        "summary": "Scheduled jobs, worst first, and how many are overdue",
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/north-star": {
+      "get": {
+        "summary": "The North Star's objectives with their published indicators",
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "404": {
+            "description": "not configured"
+          }
+        }
+      }
+    },
+    "/api/dashboard/overview": {
+      "get": {
+        "summary": "How many agents are registered, and how many sent a heartbeat within 15 minutes",
+        "responses": {
+          "200": {"description": "the answer as JSON", "content": {"application/json": {"schema": {}}}}
+        }
+      }
+    },
+    "/api/dashboard/nav-state": {
+      "get": {
+        "summary": "What the menu shows: the views that are empty, and the red and amber counts per group; no names",
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admission/trace": {
+      "get": {
+        "summary": "Admissions of the last 30 days sent with and without a traced branch, per repository",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          },
+          {
+            "warteToken": [
+              "agents:read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "headers": {"X-Warte-Omitted": {"$ref": "#/components/headers/Omitted"}},
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/alerts/triage/pending": {
+      "get": {
+        "summary": "Alerts awaiting the triage agent's verdict, with their context (warte.alert-triage.v1)",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          },
+          {
+            "warteToken": [
+              "alerts:triage"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/architecture": {
+      "get": {
+        "summary": "The architecture view's data",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          },
+          {
+            "warteToken": [
+              "architecture:read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "404": {
+            "description": "no [architecture]"
+          },
+          "422": {
+            "description": "the file does not check; the errors"
+          }
+        }
+      }
+    },
+    "/api/attention": {
+      "get": {
+        "summary": "The attention schedule of the signed-in user, or of the token's owner",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "warteToken": [
+              "agents:read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {"description": "the token lacks agents:read"},
+          "404": {
+            "description": "none set, or the token names no owner"
+          }
+        }
+      }
+    },
+    "/api/lanes/pending": {
+      "get": {
+        "summary": "At most one adversarial lane that is ready to run; reading it is the runner's heartbeat",
+        "security": [
+          {
+            "warteToken": [
+              "lanes:run"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "404": {
+            "description": "no [lanes]"
+          }
+        }
+      }
+    },
+    "/api/news": {
+      "get": {
+        "summary": "Public tool release notes, newest first",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "YYYY-MM-DD or RFC 3339; published at or after it",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "description": "Feed name",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "grep",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive part of the title or excerpt",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "The mark a reader set",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          },
+          {
+            "warteToken": [
+              "news:write"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "an unknown or invalid filter"
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "503": {"description": "no [news] configured"}
+        }
+      }
+    },
+    "/api/news/sources": {
+      "get": {
+        "summary": "Each feed's last poll",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          },
+          {
+            "warteToken": [
+              "news:write"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "503": {"description": "no [news] configured"}
+        }
+      }
+    },
+    "/api/access/list/{agent_id}": {
+      "get": {
+        "summary": "What an agent has been granted",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/agents": {
+      "get": {
+        "summary": "The registered agents and their last heartbeat",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "headers": {"X-Warte-Omitted": {"$ref": "#/components/headers/Omitted"}},
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/agents/{id}": {
+      "get": {
+        "summary": "One registered agent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "404": {
+            "description": "unknown agent"
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/data": {
+      "get": {
+        "summary": "The rows an agent stored, newest first",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "data_type",
+            "in": "query",
+            "required": false,
+            "description": "Only rows of this type, e.g. notice.v1",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Most rows returned",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/ci-flaky": {
+      "get": {
+        "summary": "Flake rate per job over 14 days, with its reports",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "headers": {"X-Warte-Omitted": {"$ref": "#/components/headers/Omitted"}},
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "404": {
+            "description": "no ground station"
+          }
+        }
+      }
+    },
+    "/api/ci-red": {
+      "get": {
+        "summary": "Red workflows and whose they are: links and times, no error text",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "headers": {"X-Warte-Omitted": {"$ref": "#/components/headers/Omitted"}},
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "404": {
+            "description": "no [routing]"
+          }
+        }
+      }
+    },
+    "/api/glance": {
+      "get": {
+        "summary": "Whether anything needs the owner now, and what",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/lanes": {
+      "get": {
+        "summary": "The adversarial lanes and their findings; a confidential text only for the owner role",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "404": {
+            "description": "no [lanes]"
+          }
+        }
+      }
+    },
+    "/api/operator": {
+      "get": {
+        "summary": "Which operator duties are met, late or not set up",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/outside": {
+      "get": {
+        "summary": "Open issues and pull requests from outside; owner role only",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not the owner role"
+          },
+          "404": {"description": "no [outside] configured"}
+        }
+      }
+    },
+    "/api/owner-actions": {
+      "get": {
+        "summary": "The open owner actions with their state and what they wait on",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          }
+        }
+      }
+    },
+    "/api/reviews": {
+      "get": {
+        "summary": "Pull requests waiting for the owner; owner role only",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the answer as JSON",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not the owner role"
+          },
+          "404": {"description": "no [reviews] configured"}
+        }
+      }
+    },
     "/api/queue": {
       "get": {
         "summary": "Fleet queue: self-hosted runners, hosted pool, and optionally one repo",
@@ -13,7 +868,7 @@
           {"name": "repo", "in": "query", "required": false, "description": "Repository name without the org, e.g. spar", "schema": {"type": "string"}}
         ],
         "responses": {
-          "200": {"description": "Queue summary", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Queue"}}}},
+          "200": {"description": "Queue summary", "headers": {"X-Warte-Caller": {"$ref": "#/components/headers/Caller"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Queue"}}}},
           "400": {"description": "repo is not a bare repository name"},
           "503": {"description": "no ground station configured, or no snapshot received yet"}
         }
@@ -27,7 +882,7 @@
           {"name": "repo", "in": "query", "required": true, "description": "Repository name without the org, e.g. relay", "schema": {"type": "string"}}
         ],
         "responses": {
-          "200": {"description": "Offers; no offers is an empty list", "content": {"application/json": {"schema": {"type": "object", "properties": {
+          "200": {"description": "Offers; no offers is an empty list", "headers": {"X-Warte-Caller": {"$ref": "#/components/headers/Caller"}}, "content": {"application/json": {"schema": {"type": "object", "properties": {
             "schema": {"type": "string", "enum": ["warte.requeue.v1"]},
             "offers": {"type": "array", "items": {"type": "object", "properties": {
               "pr": {"type": "integer"},
@@ -50,15 +905,15 @@
           {"name": "kind", "in": "query", "required": true, "schema": {"type": "string", "enum": ["docs", "fix", "feature", "security", "red-main", "release"]}}
         ],
         "responses": {
-          "200": {"description": "Admission verdict", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Admission"}}}},
+          "200": {"description": "Admission verdict", "headers": {"X-Warte-Caller": {"$ref": "#/components/headers/Caller"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Admission"}}}},
           "400": {"description": "missing or invalid repo or kind"},
           "503": {"description": "no ground station configured, or no snapshot received yet"}
         }
       }
     },
-    "/api/eta": {"get": {"summary": "When will the next job of a PR (or branch) start?", "description": "Estimated from MEASURED waits (started_at - created_at of jobs that started in the same pool over the last 3h), not from queue position: GitHub does not start jobs in creation order. Covers the next job only; jobs gated by needs: are not created yet. status=unknown means the org scan was truncated or a telemetry chunk was lost, so absence does not prove the PR is not queued.", "parameters": [{"name": "repo", "in": "query", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}$"}, "description": "Repository name without the org, e.g. spar"}, {"name": "pr", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1}, "description": "Pull request number"}, {"name": "branch", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 200}, "description": "Head branch (for push runs); used when pr is absent"}], "responses": {"200": {"description": "Answer", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Eta"}}}}, "400": {"description": "Bad or missing parameters"}, "503": {"description": "no ground station configured, or no snapshot received yet"}}}},
+    "/api/eta": {"get": {"summary": "When will the next job of a PR (or branch) start?", "description": "Estimated from MEASURED waits (started_at - created_at of jobs that started in the same pool over the last 3h), not from queue position: GitHub does not start jobs in creation order. Covers the next job only; jobs gated by needs: are not created yet. status=unknown means the org scan was truncated or a telemetry chunk was lost, so absence does not prove the PR is not queued.", "parameters": [{"name": "repo", "in": "query", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}$"}, "description": "Repository name without the org, e.g. spar"}, {"name": "pr", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1}, "description": "Pull request number"}, {"name": "branch", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 200}, "description": "Head branch (for push runs); used when pr is absent"}], "responses": {"200": {"headers": {"X-Warte-Caller": {"$ref": "#/components/headers/Caller"}}, "description": "Answer", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Eta"}}}}, "400": {"description": "Bad or missing parameters"}, "503": {"description": "no ground station configured, or no snapshot received yet"}}}},
     "/api/history/fleet": {"get": {"summary": "Trend points, one per minute", "parameters": [{"name": "hours", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 168, "default": 24}}], "responses": {"200": {"description": "JSON array of points"}}}},
-    "/api/status.md": {"get": {"summary": "Fleet status as Markdown (for terminals and agents)", "parameters": [{"name": "repo", "in": "query", "required": false, "schema": {"type": "string"}, "description": "With pr or branch: answer the ETA question as Markdown instead"}, {"name": "pr", "in": "query", "required": false, "schema": {"type": "integer"}}, {"name": "branch", "in": "query", "required": false, "schema": {"type": "string"}}], "responses": {"200": {"description": "text/markdown"}}}},
+    "/api/status.md": {"get": {"summary": "Fleet status as Markdown (for terminals and agents)", "parameters": [{"name": "repo", "in": "query", "required": false, "schema": {"type": "string"}, "description": "With pr or branch: answer the ETA question as Markdown instead"}, {"name": "pr", "in": "query", "required": false, "schema": {"type": "integer"}}, {"name": "branch", "in": "query", "required": false, "schema": {"type": "string"}}], "responses": {"200": {"headers": {"X-Warte-Caller": {"$ref": "#/components/headers/Caller"}}, "description": "text/markdown"}}}},
     "/api/report": {"get": {"summary": "The same report as JSON", "parameters": [{"name": "month", "in": "query", "required": false, "schema": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$"}, "description": "YYYY-MM; default the current UTC month"}], "responses": {"200": {"description": "BeltReport JSON"}, "400": {"description": "bad month"}}}},
     "/api/report.md": {"get": {"summary": "Monthly conveyor-belt report as Markdown", "description": "Work (completed-started) vs wait (started-created) per pool and workflow from every finished job, flow efficiency, per-runner utilisation, hosted peak concurrency, and by hour of day whether waiting was scheduling (eligible runners were free) or capacity (they were busy). Only COMPLETE days (closed and matching the agent's manifest) are analysed; without any, the report is marked preliminary and the bottleneck verdict is withheld.", "parameters": [{"name": "month", "in": "query", "required": false, "schema": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$"}, "description": "YYYY-MM; default the current UTC month"}], "responses": {"200": {"description": "text/markdown"}, "400": {"description": "bad month"}}}},
     "/api/watch": {
@@ -73,7 +928,7 @@
           {"name": "timeout", "in": "query", "required": false, "description": "Seconds to hold, default 300, at most 900", "schema": {"type": "integer", "minimum": 0}}
         ],
         "responses": {
-          "200": {"description": "Changed, or held until the timeout", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Watch"}}}},
+          "200": {"description": "Changed, or held until the timeout", "headers": {"X-Warte-Caller": {"$ref": "#/components/headers/Caller"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Watch"}}}},
           "400": {"description": "missing or invalid repo, pr/branch, since or timeout"},
           "429": {"description": "this client already holds 8 watches"},
           "503": {"description": "no ground station, no snapshot yet, or too many watchers"}
@@ -144,7 +999,7 @@
           {"name": "until", "in": "query", "required": true, "schema": {"type": "string", "format": "date"}}
         ],
         "responses": {
-          "200": {"description": "the usage over the window"},
+          "200": {"headers": {"X-Warte-Caller": {"$ref": "#/components/headers/Caller"}}, "description": "the usage over the window"},
           "400": {"description": "not a repository name, not days, from after until, or more than 31 days"},
           "404": {"description": "not a public repository, or no public listing yet"},
           "503": {"description": "no CI source configured"}
@@ -173,10 +1028,12 @@
     },
     "/api/costs": {
       "get": {
+        "security": [{"session": []}, {"provider": []}],
         "summary": "The latest notional-cost report of agent chats and subagents",
         "description": "Notional list price, not billed. Per session, per subagent (last 90 days) and rollups per day, month and the last 30 days by repository, model and task category, plus the share of subagent work on a cheaper tier than its caller. report is null until a workstation has pushed one.",
         "responses": {
           "200": {"description": "the stored report with its age, or report null"},
+          "401": {"description": "not signed in"},
           "503": {"description": "no ground station configured"}
         }
       },
@@ -192,10 +1049,12 @@
     },
     "/api/briefing": {
       "get": {
+        "security": [{"session": []}, {"provider": []}, {"warteToken": ["briefing:write"]}],
         "summary": "The latest briefing, or the one of ?from=YYYY-MM-DD, with the periods kept",
         "description": "Every two days: one plain line, three bullets, and the facts they were made from (public repositories only: merged pull requests, closed issues, releases, pull requests open for more than a day, CI runs and failed jobs, a notional token check, setup changes). source is template or model.",
         "responses": {
           "200": {"description": "briefing (null before the first period closes) and periods, newest first"},
+          "401": {"description": "not signed in"},
           "404": {"description": "no briefing for that period"},
           "503": {"description": "no [briefing] configured"}
         }
@@ -213,9 +1072,11 @@
     },
     "/api/briefing/facts": {
       "get": {
+        "security": [{"session": []}, {"provider": []}, {"warteToken": ["briefing:write"]}],
         "summary": "The facts of the latest period, for the run that writes the text",
         "responses": {
           "200": {"description": "from, until, source, facts and the rules a text must meet"},
+          "401": {"description": "not signed in"},
           "404": {"description": "no briefing yet"},
           "503": {"description": "no [briefing] configured"}
         }
@@ -223,10 +1084,12 @@
     },
     "/api/triage": {
       "get": {
+        "security": [{"session": []}, {"provider": []}, {"warteToken": ["triage:write"]}],
         "summary": "Issues people opened in the org's public repositories, waiting for a first reply",
         "description": "ready: the oldest queued issues the hour still allows (per_hour), each with repo, number, title (untrusted, cut to 120 characters), author, url and action; waiting: how many wait beyond that; recent: the last ones done. Bots, configured logins and issues whose body carries an agent marker are never queued.",
         "responses": {
           "200": {"description": "the offer"},
+          "401": {"description": "not signed in"},
           "503": {"description": "no [triage] configured"}
         }
       }
@@ -252,10 +1115,12 @@
     },
     "/api/skill-usage": {
       "get": {
+        "security": [{"session": []}, {"provider": []}],
         "summary": "The latest skill-usage report of every source",
         "description": "Which agent skills were invoked (model, user slash command, subagent), in how many sessions, and which installed skills were never used, from local agent transcripts. reports is empty until a workstation has pushed one.",
         "responses": {
           "200": {"description": "the stored reports with their ages"},
+          "401": {"description": "not signed in"},
           "503": {"description": "no ground station configured"}
         }
       },
@@ -286,6 +1151,28 @@
     }
   },
   "components": {
+    "headers": {
+      "Caller": {"description": "As whom warte saw the caller: the agent's name from its valid token, signed-in, or anonymous. A token that is not valid reads as anonymous and is no error. A JSON answer holds the same word in its field caller.", "schema": {"type": "string"}},
+      "Omitted": {"description": "How many rows this answer leaves out because the caller may not see their names. Absent when the answer is whole.", "schema": {"type": "integer"}}
+    },
+    "securitySchemes": {
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "warte_session",
+        "description": "the session cookie after /auth/login"
+      },
+      "provider": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "a token of the login provider for an account with a warte role"
+      },
+      "warteToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "a warte agent token holding the named right"
+      }
+    },
     "schemas": {
       "Forecast": {
         "type": "object",

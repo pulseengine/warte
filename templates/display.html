@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>warte · display</title>
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body class="display">
+  <main id="sign-in" class="display-in" aria-live="polite">
+    <h1 id="what">Connecting to warte</h1>
+    <p id="code" class="display-code"></p>
+    <p id="how">Trying again every 30 seconds.</p>
+  </main>
+  <div id="airport" class="airport" aria-label="The fleet drawn as an airport" hidden></div>
+  <script>
+    // REQ-DISPLAY-001: without a sign-in this page shows a code, never data
+    // and never a blank wall. airport.js says whether the data is refused.
+    (function () {
+      var $ = function (id) { return document.getElementById(id); };
+      var box = $('sign-in'), map = $('airport'), timer = null, pairing = false, asked = 0;
+      function later(f, s) { clearTimeout(timer); timer = setTimeout(f, s * 1000); }
+      function show(c, t) { $('what').textContent = 'Please sign in'; $('code').textContent = c; $('how').textContent = t; box.hidden = false; map.hidden = true; }
+      function code(a) { if (!pairing) return; show(a.code, 'On another device, open warte as owner, go to Airport and enter this code under Displays.'); later(claim, 3); }
+      function post(path) { return fetch('api/display/' + path, { method: 'POST', signal: AbortSignal.timeout(20000) }); }
+      function ask() {
+        asked = Date.now();
+        post('ask').then(function (r) { if (!r.ok) throw r; return r.json(); }).then(code)
+          .catch(function () { if (!pairing) return; show('', 'warte gives no code right now. Trying again every 30 seconds.'); later(ask, 30); });
+      }
+      // first ask for what an earlier load of this page may have left: a yes, or a code still good
+      function claim() {
+        post('claim').then(function (r) {
+          if (!pairing) return;
+          if (r.status === 200) { later(claim, 30); window.__warteAirport.load(); return; }
+          if (r.status === 202) return r.json().then(code);
+          if (r.status === 400 && Date.now() - asked < 60000) { show('', "This browser does not keep warte's sign-in. Open the https address of this page and allow its cookies."); asked = 0; later(ask, 30); return; }
+          if (r.status !== 400 && r.status !== 410) { later(claim, 10); return; }
+          if (Date.now() - asked < 30000) later(ask, 30); else ask();
+        }).catch(function () { if (pairing) later(claim, 10); });
+      }
+      map.addEventListener('warte-sign-in', function () { if (pairing) return; pairing = true; asked = 0; show('', 'Asking warte for a code.'); claim(); });
+      map.addEventListener('warte-signed-in', function () { pairing = false; clearTimeout(timer); box.hidden = true; map.hidden = false; });
+    })();
+  </script>
+  <script src="airport.js" onerror="setTimeout(function () { location.reload(); }, 30000)"></script>
+</body>
+</html>

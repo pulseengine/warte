@@ -274,7 +274,11 @@ async fn endpoints_answer_as_documented() {
         .unwrap();
     let paths = doc["paths"].as_object().expect("openapi lists paths");
     assert!(paths.contains_key("/api/queue") && paths.contains_key("/api/admission"));
-    for p in paths.keys() {
+    for (p, ops) in paths {
+        // served is what tests/auth.rs every_read_route_has_a_class checks
+        if p.contains('{') || ops["get"]["security"].is_array() {
+            continue;
+        }
         let q = match p.as_str() {
             "/api/admission" => "?repo=spar&kind=docs",
             "/api/watch" => "?repo=spar&pr=1&timeout=0",
@@ -288,6 +292,8 @@ async fn endpoints_answer_as_documented() {
             "/api/triage" | "/api/triage/done" => continue,
             // 503 without [canaries]; tests/canaries.rs covers both
             "/api/canaries" => continue,
+            // 404 without [north_star] or a history; their own tests cover them
+            "/api/north-star" | "/api/history/machines" => continue,
             // needs repo, from and until and a public repository; tests/runner_usage.rs covers it
             "/api/runner-usage" => continue,
             _ => "",

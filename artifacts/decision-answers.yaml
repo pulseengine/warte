@@ -230,6 +230,10 @@ artifacts:
       category: functional
       priority: must
     links:
+      - type: constraint-satisfies
+        target: CC-010
+      - type: constraint-satisfies
+        target: SC-010
       - type: refines
         target: REQ-DECIDE-001
     provenance:

@@ -41,14 +41,13 @@ fn sorted(mut v: Vec<Item>) -> Vec<Item> {
 /// Outages: what the ground station detects, with the configured disk
 /// levels, and the machines' red findings. The outages view renders the
 /// same two lists.
-pub fn outages(state: &AppState, now: i64) -> Vec<Item> {
-    let fleet = state
-        .hub
+pub fn outages(state: &AppState, names: &crate::names::Names, now: i64) -> Vec<Item> {
+    let fleet = crate::server::api::hub_for(state, names)
         .as_ref()
         .and_then(|h| super::fleet::detected_with(h, &state.config.disk_levels()))
         .map(|(l, _)| l)
         .unwrap_or_default();
-    let hosts = super::fleet::host_detected(state, now);
+    let hosts = super::fleet::host_detected(state, names, now);
     sorted(
         fleet
             .iter()
@@ -146,7 +145,8 @@ pub fn of(state: &AppState, now: i64) -> Look {
         .as_ref()
         .and_then(|m| crate::forecast::of_machines(m, now));
     Look {
-        outages: outages(state, now),
+        // counted, never shown: the badge has the numbers of the view
+        outages: outages(state, &crate::names::Names::All, now),
         machines: machines(forecast.as_ref()),
         compliance: compliance(
             state.temper.is_some(),

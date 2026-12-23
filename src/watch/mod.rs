@@ -252,6 +252,9 @@ mod tests {
         // a direct client cannot pick its own key
         assert_eq!(client_of(lan, Some("192.0.2.7")).to_string(), "192.0.2.9");
         // one IPv6 host is one /64, however many addresses it uses
+        // the owner of a wall display reads the whole address (REQ-DISPLAY-001)
+        let whole = address_of(lo, Some("198.51.100.1, 2001:db8:1:2::5")).unwrap();
+        assert_eq!(whole.to_string(), "2001:db8:1:2::5");
         let v6 = |a: &str| client_of(Some(a.parse().unwrap()), None);
         assert_eq!(v6("2001:db8:1:2::1"), v6("2001:db8:1:2:ffff::9"));
         assert_ne!(v6("2001:db8:1:2::1"), v6("2001:db8:1:3::1"));
@@ -289,14 +292,7 @@ mod tests {
 /// its IPv4 address.
 pub fn client_of(peer: Option<std::net::IpAddr>, xff: Option<&str>) -> std::net::IpAddr {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    let ip = match peer {
-        Some(p) if p.is_loopback() => xff
-            .and_then(|v| v.rsplit(',').next())
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(p),
-        Some(p) => p,
-        None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-    };
+    let ip = address_of(peer, xff).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => IpAddr::V4(v4),
@@ -304,6 +300,21 @@ pub fn client_of(peer: Option<std::net::IpAddr>, xff: Option<&str>) -> std::net:
         },
         v4 => v4,
     }
+}
+
+/// The whole address behind [`client_of`], for a person to read.
+pub fn address_of(peer: Option<std::net::IpAddr>, xff: Option<&str>) -> Option<std::net::IpAddr> {
+    let p = peer?;
+    Some(
+        match p.is_loopback() {
+            true => xff
+                .and_then(|v| v.rsplit(',').next())
+                .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok())
+                .unwrap_or(p),
+            false => p,
+        }
+        .to_canonical(),
+    )
 }
 
 /// Counts held requests per client, per server; a [`Slot`] gives its place
@@ -356,6 +367,7 @@ pub mod client {
 
     /// Prints the final answer as JSON and returns the exit code: 0 on a
     /// change, [`super::EXIT_TIMEOUT`] when `timeout_s` passes without one.
+    #[allow(clippy::too_many_arguments)] // the command's own arguments
     pub async fn run(
         base: &str,
         repo: &str,
@@ -364,6 +376,7 @@ pub mod client {
         mut since: Option<String>,
         timeout_s: u64,
         ca_cert: Option<&std::path::Path>,
+        bearer: Option<&str>,
     ) -> anyhow::Result<i32> {
         let mut http = crate::tls::http();
         if let Some(p) = ca_cert {
@@ -379,6 +392,7 @@ pub mod client {
         }
         let http = http.build()?;
         let deadline = Instant::now() + Duration::from_secs(timeout_s);
+        let mut said = false;
         loop {
             let left = deadline.saturating_duration_since(Instant::now()).as_secs();
             let hold = left.min(super::MAX_HOLD_S);
@@ -393,18 +407,24 @@ pub mod client {
             if let Some(c) = &since {
                 query.push(("since", c.clone()));
             }
-            let resp = http
+            let mut req = http
                 .get(format!("{base}/api/watch"))
                 .query(&query)
-                .timeout(Duration::from_secs(hold + 30))
-                .send()
-                .await?;
+                .timeout(Duration::from_secs(hold + 30));
+            if let Some(t) = bearer {
+                req = req.bearer_auth(t);
+            }
+            let resp = req.send().await?;
             let status = resp.status();
             let body = resp.text().await?;
             if !status.is_success() {
                 anyhow::bail!("{base}/api/watch: {status}: {}", body.trim());
             }
             let v: serde_json::Value = serde_json::from_str(&body)?;
+            if let Some(why) = crate::auth::not_accepted(bearer.is_some(), &v).filter(|_| !said) {
+                said = true;
+                eprintln!("warte watch: {why}");
+            }
             let changed = v["changed"].as_bool().unwrap_or(false);
             if changed || hold == 0 || Instant::now() >= deadline {
                 println!("{}", serde_json::to_string(&v)?);
