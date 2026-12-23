@@ -2103,7 +2103,7 @@ fn the_tab_counter_writes_only_changes_and_done_waits_ten_seconds_for_undo() {
     assert!(html.contains("outcome: outcome, hold: true"));
     assert!(html.contains(r#"undo.textContent = "Undo""#) && html.contains(r#"post("undo""#));
     assert!(
-        html.contains(r#"post("done", {id: li.dataset.id, held: true}"#)
+        html.contains(r#"post("done", {id: li.dataset.id, held: true, seq: seq}"#)
             && html.contains(r#""Not done.""#)
     );
     assert!(html.contains("if (li.dataset.held) countdown("));

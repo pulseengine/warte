@@ -313,12 +313,15 @@ pub struct Check {
     /// Why the last one failed.
     #[serde(default)]
     pub why: Option<String>,
+    /// The last one had no run to test with, so it checked nothing.
+    #[serde(default)]
+    pub idle: bool,
 }
 
 impl Check {
-    /// Due daily; an hour after one that failed.
+    /// Due daily; an hour after one that failed or had nothing to test with.
     pub fn due(&self, now: i64) -> bool {
-        let wait = if self.why.is_some() {
+        let wait = if self.why.is_some() || self.idle {
             3600
         } else {
             super::DAY_S
@@ -326,24 +329,34 @@ impl Check {
         self.tried_at.is_none_or(|t| now - t >= wait)
     }
     /// Why a red main might not be noticed now, or `None`. It also says so
-    /// when the pass itself no longer runs.
+    /// when the pass itself no longer runs, or had nothing to test with for
+    /// as long.
     pub fn broken(&self, now: i64) -> Option<String> {
         if let Some(w) = &self.why {
-            return Some(w.clone());
+            return Some(format!("the planted red main did not arrive: {w}"));
         }
         let last = self.ok_at.unwrap_or(self.watched_since);
-        (last > 0 && now - last >= CHECK_STALE_S)
-            .then(|| "the daily check has not run for over a day".to_string())
+        (last > 0 && now - last >= CHECK_STALE_S).then(|| {
+            if self.idle {
+                "the daily test has not passed for over a day: it found no passing push to a default branch to test with"
+            } else {
+                "the daily test has not run for over a day"
+            }
+            .to_string()
+        })
     }
 }
 
-/// Real pushes to plant the test red from, newest first: every job finished
-/// and one passed, exactly as the collector delivered them, so a field the
-/// collector leaves out is missing here too: a branch that was looked up
-/// (`known`) is taken off again. (repository, run, its records).
+/// Real pushes to plant the test red from: every job finished and one passed,
+/// exactly as the collector delivered them, so a field the collector leaves
+/// out is missing here too: a branch that was looked up (`known`) is taken
+/// off again. Runs known to be on the default branch come first, then those
+/// without a known branch, each newest first; a run known to be on another
+/// branch is left out. (repository, run, its records).
 pub fn templates(
     recs: &[JobRecord],
     public: &BTreeSet<String>,
+    defaults: &BTreeMap<String, String>,
     known: &Branches,
     since: i64,
 ) -> Vec<(String, u64, Vec<JobRecord>)> {
@@ -354,9 +367,23 @@ pub fn templates(
     {
         runs.entry(r.run).or_default().push(r);
     }
-    runs.into_iter()
-        .rev()
-        .filter(|(_, v)| v.iter().any(|r| r.r == "success"))
+    let (mut on_default, mut unknown) = (vec![], vec![]);
+    for (run, v) in runs.into_iter().rev() {
+        let Some(default) = defaults.get(&v[0].repo) else {
+            continue;
+        };
+        if !v.iter().any(|r| r.r == "success") {
+            continue;
+        }
+        match known.get(&run).or(v[0].br.as_ref()) {
+            Some(b) if b == default => on_default.push((run, v)),
+            Some(_) => {}
+            None => unknown.push((run, v)),
+        }
+    }
+    on_default
+        .into_iter()
+        .chain(unknown)
         .take(10)
         .map(|(run, v)| {
             let mut v: Vec<JobRecord> = v.into_iter().cloned().collect();
@@ -469,12 +496,7 @@ pub fn coordinator_inbox(
     }
     if let Some(why) = s.check.broken(now) {
         let since = s.check.ok_at.unwrap_or(s.check.watched_since);
-        out.push(own(
-            "ci-red-self-test",
-            format!("the planted red main did not arrive: {why}"),
-            "self-test",
-            since,
-        ));
+        out.push(own("ci-red-self-test", why, "self-test", since));
     }
     out
 }
@@ -724,11 +746,11 @@ mod tests {
             rec("CI", 2, "push", "failure", None),
             rec("CI", 3, "schedule", "success", None),
         ];
-        let (p, _) = world();
+        let (p, d) = world();
         let mut recs = recs;
         let known: Branches = [(1, "main".to_string())].into();
         fill(&mut recs, &known);
-        let t = templates(&recs, &p, &known, 0);
+        let t = templates(&recs, &p, &d, &known, 0);
         assert_eq!(t.len(), 1);
         assert_eq!((t[0].0.as_str(), t[0].1), ("jig", 1));
         let planted = plant(&t[0].2);
@@ -747,7 +769,7 @@ mod tests {
         assert!(!c.due(200 + day - 1) && c.due(200 + day));
         assert!(c.broken(200 + day).is_none());
         c.why = Some("no token".into());
-        assert_eq!(c.broken(300).as_deref(), Some("no token"));
+        assert!(c.broken(300).unwrap().ends_with("did not arrive: no token"));
         assert!(c.due(200 + 3600), "tried again within the hour");
         let s = State {
             check: c,
@@ -755,5 +777,23 @@ mod tests {
         };
         let v = coordinator_inbox(&s, &BTreeMap::new(), &BTreeSet::new(), "o", &[], 300);
         assert_eq!(v[0]["id"], "ci-red-self-test");
+        // nothing to test with is no fault at once, and said as what it is
+        let idle = Check {
+            ok_at: Some(200),
+            tried_at: Some(200 + day),
+            idle: true,
+            ..Default::default()
+        };
+        assert!(idle.broken(200 + day).is_none());
+        let why = idle.broken(200 + CHECK_STALE_S).unwrap();
+        assert!(why.contains("to test with"), "{why}");
+        // ten newer runs on other branches do not hide one on the default one
+        let mut recs: Vec<JobRecord> = (10..30)
+            .map(|n| rec("CI", n, "push", "success", Some("feat/x")))
+            .collect();
+        recs.push(rec("CI", 5, "push", "success", Some("main")));
+        recs.push(rec("CI", 40, "push", "success", None));
+        let t = templates(&recs, &p, &d, &Branches::new(), 0);
+        assert_eq!(t.iter().map(|x| x.1).collect::<Vec<_>>(), [5, 40]);
     }
 }

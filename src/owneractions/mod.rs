@@ -821,9 +821,9 @@ pub fn ranked_view(
       var body = {{id: li.dataset.id, outcome: outcome, hold: true}};
       if (text.trim()) body.note = text;
       post("done", body, function (t) {{
-        var n = 10;
-        try {{ n = Number(JSON.parse(t).hold_s) || 10; }} catch (e) {{}}
-        countdown(outcome, n, !!text.trim());
+        var n = 10, seq = 0;
+        try {{ var r = JSON.parse(t); n = Number(r.hold_s) || 10; seq = Number(r.seq) || 0; }} catch (e) {{}}
+        countdown(outcome, n, !!text.trim(), seq);
       }});
       }}
     }});
@@ -834,7 +834,7 @@ pub fn ranked_view(
         .then(function (r) {{ return r.text().then(function (t) {{ if (r.ok) ok(t); else fail(t); }}); }})
         .catch(function () {{ if (lost) lost(); else fail("Could not reach warte."); }});
     }}
-    function countdown(outcome, left, noted) {{
+    function countdown(outcome, left, noted, seq) {{
       var what = outcome === "failed" ? "Didn't work" : "Done";
       li.classList.add("held");
       li.classList.toggle("failed", outcome === "failed");
@@ -847,20 +847,23 @@ pub fn ranked_view(
       function show() {{ word.data = (outcome === "failed" ? "✗ " : "✓ ") + what + " · the agent is told in " + Math.max(0, Math.ceil((end - Date.now()) / 1000)) + " s "; }}
       show();
       var tick = setInterval(function () {{
+        // a refresh replaced this card: the new one counts down, and warte
+        // passes it on without any page
+        if (!li.isConnected) {{ clearInterval(tick); return; }}
         if (Date.now() < end) {{ show(); return; }}
         clearInterval(tick); undo.disabled = true;
         // REQ-OWNERACT-022: pinned before the Undo button goes, so the card
         // never shrinks from here on
         var h = li.getBoundingClientRect().height;
         li.style.boxSizing = "border-box"; li.style.minHeight = h + "px";
-        post("done", {{id: li.dataset.id, held: true}}, function () {{ stub(outcome, noted, h); }}, function () {{
+        post("done", {{id: li.dataset.id, held: true, seq: seq}}, function () {{ stub(outcome, noted, h); }}, function () {{
           // warte holds it and passes it on without this page
           s.textContent = "Can't reach warte right now. It has your answer and passes it on by itself.";
         }});
       }}, 1000);
       undo.addEventListener("click", function () {{
         clearInterval(tick); undo.disabled = true;
-        post("undo", {{id: li.dataset.id}}, function () {{ li.classList.remove("held", "failed"); s.className = "status"; s.textContent = "Not done."; enable(true); }});
+        post("undo", {{id: li.dataset.id, seq: seq}}, function () {{ li.classList.remove("held", "failed"); s.className = "status"; s.textContent = "Not done."; enable(true); }});
       }});
     }}
     // REQ-OWNERACT-022: the card keeps its place and height as a stub, never
@@ -875,7 +878,7 @@ pub fn ranked_view(
       p.textContent = (outcome === "failed" ? "✗ Didn't work" : "✓ Done") + (noted ? " · note sent to the agent" : "") + " · it leaves the list on the next reload";
       li.appendChild(p);
     }}
-    if (li.dataset.held) countdown(li.dataset.outcome, Number(li.dataset.held), false);
+    if (li.dataset.held) countdown(li.dataset.outcome, Number(li.dataset.held), false, Number(li.dataset.seq));
 {lane_js}  }});
   root.querySelectorAll("li.owner-action-closed button[data-reopen]").forEach(function (b) {{
     var li = b.closest("li"), s = li.querySelector(".status");

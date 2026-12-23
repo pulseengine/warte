@@ -103,11 +103,13 @@ carries `"test": true` and shows in no view. If it does not arrive, or no test
 ran for 26 hours, the coordinator's inbox gets `ci-red-self-test` with the
 reason, and the attention strip says that warte may miss a red main.
 
-A passed test is shown nowhere, and it does not prove that a notice can be
-sent: when the test run already carries its branch, warte needs no GitHub
-token for it, so a token that stopped working goes unnoticed. The test can
-also report a problem when there is none: when no successful push of the last
-7 days, or none of the ten newest, was on a default branch.
+The test always reads its run from GitHub, so a pass also shows that warte's
+GitHub token works. A passed test is shown nowhere. When it
+finds no passing push to a default branch in the last 7 days, it has nothing to
+test with and tries again every hour; 26 hours after the last pass,
+`ci-red-self-test` says so. It asks about up to ten runs each time, and a
+refused read counts as a failure only when no other run completes the test. If
+GitHub knows none of them, the test fails too.
 
 ## On the agent: `warte agent inbox` and `warte agent ack`
 
