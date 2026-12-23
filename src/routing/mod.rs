@@ -337,6 +337,23 @@ pub fn step(
     out
 }
 
+/// Log each contested repository with the agent row ids that contest it, once
+/// per change of the set, not on every routing pass and inbox read: the same
+/// warning 27 times in 13 hours named no row and so told nobody which to fix.
+fn warn_contested(now: BTreeMap<String, Vec<String>>) {
+    static LAST: std::sync::Mutex<BTreeMap<String, Vec<String>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let Ok(mut last) = LAST.lock() else {
+        return;
+    };
+    for (repo, ids) in &now {
+        if last.get(repo) != Some(ids) {
+            tracing::warn!(repo = %repo, agents = ids.len(), ids = %ids.join(","), "routing: several agents claim the repository; none owns it");
+        }
+    }
+    *last = now;
+}
+
 /// The repository's owning agent: the agent whose `repo` is it, else the one
 /// named after it. Returns repository -> agent row id.
 ///
@@ -373,13 +390,17 @@ pub fn owners(agents: &[crate::agent::Agent], org: &str) -> BTreeMap<String, Str
         }
     }
     let mut out = BTreeMap::new();
+    let mut contested = BTreeMap::new();
     for (repo, ids) in &claims {
         if let [id] = ids.as_slice() {
             out.insert(repo.clone(), id.clone());
         } else {
-            tracing::warn!(repo = %repo, agents = ids.len(), "routing: several agents claim the repository; none owns it");
+            let mut ids = ids.clone();
+            ids.sort();
+            contested.insert(repo.clone(), ids);
         }
     }
+    warn_contested(contested);
     for a in agents {
         if !claims.contains_key(&a.name) {
             out.entry(a.name.clone()).or_insert_with(|| a.id.clone());

@@ -2,6 +2,10 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
+## Unreleased
+
+- **Registering one name at the same time no longer makes several agents** (REQ-API-008). Registration looked for the name and then inserted a row as two statements, so registrations that arrived together (session-start hooks firing at once) each inserted one. The row is now created by one statement that checks for the name, and every concurrent caller gets the same row. Rows duplicated by older releases stay until the operator merges them: `warte agents merge <from-id> --into <into-id> --reason ...`, run on the ground station host, moves every data row of the duplicate to the other row and then removes the duplicate's agent row. No data row is deleted. It refuses rows of different names, and a duplicate that holds access policies, and logs to agents-removed.jsonl. The routing warning for a contested repository now names the agent row ids and is logged when the set changes, not on every routing pass and inbox read.
+
 ## v1.6.87 — 2026-12-23
 
 v1.6.86 was not released. Two database migrations (027 displays, 028 token withdrawals): an older warte does not start on the database afterwards, so back it up before the update. Memory: `warte serve` release build on a loopback test instance over plain HTTP, 3 runs each, after 4000 traced admissions and 400 reads: 28891 KB (v1.6.85) and 31728 KB (v1.6.87) mean resident set when loaded, 28603 and 31483 KB idle.

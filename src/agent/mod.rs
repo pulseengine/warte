@@ -146,83 +146,131 @@ impl AgentRegistry {
     /// changes at every start), with a fresh certificate and
     /// the request's repo, identity type and key: registering twice never
     /// makes a second agent.
+    ///
+    /// The row is created by one INSERT that checks for the name in the same
+    /// statement, so concurrent registrations of a new name make one row, not
+    /// one each (REQ-API-008); a SELECT followed by an INSERT made three
+    /// rows of one name within a minute.
     pub async fn register(&self, req: RegisterRequest) -> anyhow::Result<RegisterResponse> {
-        let existing: Option<(String, String)> = sqlx::query_as(
+        let now = Utc::now();
+        // SQLite runs a single statement under the write lock: of several
+        // concurrent calls, only the first finds the name absent.
+        sqlx::query(
+            r#"
+            INSERT INTO agents (id, name, repo, identity_type, public_key,
+                                access_rights, health_status, instance_id, created_at, updated_at)
+            SELECT ?, ?, ?, ?, ?, '[]', 'unknown', ?, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM agents WHERE name = ?)
+            "#,
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(&req.name)
+        .bind(&req.repo)
+        .bind(&req.identity_type)
+        .bind(req.public_key.as_bytes())
+        .bind(&self.instance_id)
+        .bind(now.to_rfc3339())
+        .bind(now.to_rfc3339())
+        .bind(&req.name)
+        .execute(&self.pool)
+        .await?;
+        let (agent_id, rights): (String, String) = sqlx::query_as(
             "SELECT id, access_rights FROM agents WHERE name = ? ORDER BY created_at DESC LIMIT 1",
         )
         .bind(&req.name)
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
-        let (agent_id, access_rights) = match &existing {
-            Some((id, rights)) => (
-                id.clone(),
-                serde_json::from_str::<Vec<String>>(rights).unwrap_or_default(),
-            ),
-            None => (Uuid::now_v7().to_string(), vec![]),
-        };
-        let now = Utc::now();
-        let cert_expires = now + Duration::hours(24);
+        let access_rights = serde_json::from_str::<Vec<String>>(&rights).unwrap_or_default();
 
         // Issue mTLS certificate if CA is available
         let (cert_pem, cert_expires_at) = if let Some(ref ca) = self.ca {
             let (bundle, expires) = ca.issue_agent_cert(&agent_id, &req.name).await?;
             (Some(bundle), Some(expires))
         } else {
-            (None, Some(cert_expires))
+            (None, Some(now + Duration::hours(24)))
         };
-
-        if existing.is_some() {
-            sqlx::query(
-                r#"
-                UPDATE agents
-                SET repo = ?, identity_type = ?, public_key = ?, cert_pem = ?,
-                    cert_expires_at = ?, updated_at = ?
-                WHERE id = ?
-                "#,
-            )
-            .bind(&req.repo)
-            .bind(&req.identity_type)
-            .bind(req.public_key.as_bytes())
-            .bind(cert_pem.as_ref().map(|s| s.as_bytes()))
-            .bind(cert_expires_at.map(|d| d.to_rfc3339()))
-            .bind(now.to_rfc3339())
-            .bind(&agent_id)
-            .execute(&self.pool)
-            .await?;
-            return Ok(RegisterResponse {
-                agent_id,
-                cert_pem,
-                cert_expires_at,
-                access_rights,
-            });
-        }
 
         sqlx::query(
             r#"
-            INSERT INTO agents (id, name, repo, identity_type, public_key, cert_pem, cert_expires_at,
-                                access_rights, health_status, instance_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 'unknown', ?, ?, ?)
+            UPDATE agents
+            SET repo = ?, identity_type = ?, public_key = ?, cert_pem = ?,
+                cert_expires_at = ?, updated_at = ?
+            WHERE id = ?
             "#,
         )
-        .bind(&agent_id)
-        .bind(&req.name)
         .bind(&req.repo)
         .bind(&req.identity_type)
         .bind(req.public_key.as_bytes())
         .bind(cert_pem.as_ref().map(|s| s.as_bytes()))
         .bind(cert_expires_at.map(|d| d.to_rfc3339()))
-        .bind(&self.instance_id)
         .bind(now.to_rfc3339())
-        .bind(now.to_rfc3339())
+        .bind(&agent_id)
         .execute(&self.pool)
         .await?;
-
         Ok(RegisterResponse {
             agent_id,
             cert_pem,
             cert_expires_at,
-            access_rights: vec![],
+            access_rights,
         })
+    }
+
+    /// Fold one agent row into another of the same name, run by the operator
+    /// on the host (REQ-API-008, `warte agents merge`): every data row of
+    /// `from` moves to `into` and `from` is removed, in one transaction, so no
+    /// history is lost. Refused for an unknown id, for `from == into`, for
+    /// rows with different names, and while `from` holds access policies
+    /// (revoke them first, as for `remove`). Returns the name and how many
+    /// data rows moved.
+    pub async fn merge(&self, from: &str, into: &str) -> Result<(String, u64), String> {
+        let db = |e: sqlx::Error| format!("database error: {e}");
+        if from == into {
+            return Err("an agent cannot be merged into itself".into());
+        }
+        let name_of = |id: String| {
+            let pool = self.pool.clone();
+            async move {
+                let row: Option<(String,)> = sqlx::query_as("SELECT name FROM agents WHERE id = ?")
+                    .bind(&id)
+                    .fetch_optional(&pool)
+                    .await
+                    .map_err(db)?;
+                row.map(|(n,)| n).ok_or(format!("no agent {id}"))
+            }
+        };
+        let from_name = name_of(from.to_string()).await?;
+        let into_name = name_of(into.to_string()).await?;
+        if from_name != into_name {
+            return Err(format!(
+                "agent {from} is named {from_name:?} and {into} {into_name:?}: only rows of one name merge"
+            ));
+        }
+        let (policies,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM access_policies WHERE agent_id = ?")
+                .bind(from)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db)?;
+        if policies > 0 {
+            return Err(format!(
+                "agent {from} holds {policies} access polic(ies): revoke them first"
+            ));
+        }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let moved = sqlx::query("UPDATE agent_data SET agent_id = ? WHERE agent_id = ?")
+            .bind(into)
+            .bind(from)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        sqlx::query("DELETE FROM agents WHERE id = ?")
+            .bind(from)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok((from_name, moved))
     }
 
     /// Remove one agent row, run by the operator on the host (REQ-API-006,
@@ -411,6 +459,64 @@ pub async fn rm_cli(
         }
         Err(e) => {
             eprintln!("warte agents rm: {e}");
+            1
+        }
+    }
+}
+
+/// `warte agents merge <from> --into <into> --reason ...` on the host, never
+/// over HTTP (REQ-API-008). Exit 0 merged, 1 refused or failed (the reason on
+/// stderr). The log line goes to agents-removed.jsonl beside the database,
+/// with `merged_into` and the number of data rows moved.
+pub async fn merge_cli(
+    config_path: Option<&std::path::Path>,
+    from: &str,
+    into: &str,
+    reason: &str,
+) -> i32 {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.chars().count() > 200 || reason.chars().any(char::is_control) {
+        eprintln!(
+            "warte agents merge: --reason must be 1 to 200 characters, no control characters"
+        );
+        return 1;
+    }
+    let run = async {
+        let config = crate::config::Config::load_at(config_path).map_err(|e| e.to_string())?;
+        if !config.db_path.exists() {
+            return Err(format!("no database at {}", config.db_path.display()));
+        }
+        let db = crate::db::Database::connect(&config.db_path)
+            .await
+            .map_err(|e| e.to_string())?;
+        let reg = AgentRegistry::new(db.pool().clone(), config.instance_id());
+        let (name, moved) = reg.merge(from, into).await?;
+        let log = config
+            .db_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join("agents-removed.jsonl");
+        let line = serde_json::json!({
+            "at": Utc::now().to_rfc3339(),
+            "id": from,
+            "name": name,
+            "merged_into": into,
+            "data_rows_moved": moved,
+            "reason": reason,
+        });
+        crate::jsonl::append_line(&log, &line.to_string())
+            .map_err(|e| format!("merged, but the log {} failed: {e}", log.display()))?;
+        Ok::<_, String>(format!(
+            "merged agent {from} ({name}) into {into}: {moved} data row(s) moved, agent row {from} removed"
+        ))
+    };
+    match run.await {
+        Ok(msg) => {
+            println!("{msg}");
+            0
+        }
+        Err(e) => {
+            eprintln!("warte agents merge: {e}");
             1
         }
     }
