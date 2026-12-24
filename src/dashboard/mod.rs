@@ -56,13 +56,37 @@ pub async fn idle_js() -> Response {
         .into_response()
 }
 
+/// One part of a page whose source cannot be read (REQ-OWNERACT-032); the
+/// rest of the page stays.
+fn unread_line(what: &str) -> String {
+    format!(r#"<p class="empty">{what} can't be read right now.</p>"#)
+}
+
+/// What was read, and the line for its part of the page when it was not.
+fn or_line<T: Default, E: std::fmt::Display>(r: Result<T, E>, what: &str) -> (T, Option<String>) {
+    match r {
+        Ok(v) => (v, None),
+        Err(e) => {
+            tracing::error!(error = %e, "{what} can't be read");
+            (T::default(), Some(unread_line(what)))
+        }
+    }
+}
+
+fn unread_panel(title: &str, what: &str) -> String {
+    format!(
+        r#"<section class="panel"><h3>{title}</h3>{}</section>"#,
+        unread_line(what)
+    )
+}
+
 /// HTMX partial: overview content (auto-refreshes via SSE).
 pub async fn overview_partial(
     State(state): State<crate::server::AppState>,
     names: Names,
 ) -> Response {
     let hub = hub_for(&state, &names);
-    let agents = state.agents.list().await.unwrap_or_default();
+    let (agents, no_agents) = or_line(state.agents.list().await, "The agents");
 
     let healthy = agents
         .iter()
@@ -111,13 +135,24 @@ pub async fn overview_partial(
     // REQ-PREDICT-005: CI health, this week against the week before
     let strip = match &state.hub {
         Some(h) => {
-            strip + &crate::cihealth::panel(&names.health(&*state.ci_health.get(h, now).await))
+            strip
+                + &match state.ci_health.get(h, now).await {
+                    Ok(c) => crate::cihealth::panel(&names.health(&c)),
+                    Err(e) => {
+                        tracing::error!(error = %e, "CI health");
+                        unread_panel("CI health", "The CI ledger")
+                    }
+                }
         }
         None => strip,
     };
     // REQ-CI-005: one cause failing jobs in several repositories
-    let strip = match state.incidents.as_ref().and_then(|i| i.latest()) {
-        Some(r) => strip + &crate::incidents::panel(&names.incidents(&r)),
+    let strip = match &state.incidents {
+        Some(i) if i.unread() => strip + &unread_panel("Shared incidents", "The CI ledger"),
+        Some(i) => match i.latest() {
+            Some(r) => strip + &crate::incidents::panel(&names.incidents(&r)),
+            None => strip,
+        },
         None => strip,
     };
     let html = format!(
@@ -127,7 +162,7 @@ pub async fn overview_partial(
   <section class="panel tower"><h3>Tower</h3><div class="kpis">
     <div class="kpi"><div class="l">Agents</div><div class="v">{}</div><div class="s">{} heard from in the last 15 min</div></div>
     <div class="kpi"><div class="l">Instance</div><div class="v mono">{}</div><div class="s">warte v{}</div></div>
-  </div></section>
+  </div>{}</section>
   <p class="freshness">Rendered {}</p>
 </div>"#,
         strip + &fleet::overview(hub.as_ref()),
@@ -135,6 +170,7 @@ pub async fn overview_partial(
         healthy,
         fleet::esc(short_id(&state.config.instance_id())),
         env!("CARGO_PKG_VERSION"),
+        no_agents.unwrap_or_default(),
         crate::timefmt::html(
             chrono::Utc::now().timestamp(),
             crate::timefmt::Fmt::DateTimeSecs
@@ -359,7 +395,7 @@ pub fn attention(
 pub(crate) async fn red_runs_now(
     state: &crate::server::AppState,
     now: i64,
-) -> Vec<crate::briefing::RedRun> {
+) -> anyhow::Result<Vec<crate::briefing::RedRun>> {
     red_runs_within(state, now, 2).await
 }
 
@@ -370,9 +406,9 @@ pub(crate) async fn red_runs_within(
     state: &crate::server::AppState,
     now: i64,
     days: i64,
-) -> Vec<crate::briefing::RedRun> {
-    let Some(mut w) = red_inputs(state, now, days).await else {
-        return vec![];
+) -> anyhow::Result<Vec<crate::briefing::RedRun>> {
+    let Some(mut w) = try_red_inputs(state, now, days).await? else {
+        return Ok(vec![]);
     };
     // the branches routing looked up (REQ-ROUTE-008)
     let known = state
@@ -381,7 +417,7 @@ pub(crate) async fn red_runs_within(
         .and_then(|r| r.lock().ok().map(|s| s.branches.clone()))
         .unwrap_or_default();
     crate::routing::place::fill(&mut w.recs, &known);
-    crate::briefing::red_runs(&w.recs, &w.public, &w.defaults).0
+    Ok(crate::briefing::red_runs(&w.recs, &w.public, &w.defaults).0)
 }
 
 /// What the red-run rule reads: the ledger's records, the public
@@ -392,28 +428,51 @@ pub(crate) struct RedInputs {
     pub defaults: std::collections::BTreeMap<String, String>,
 }
 
-/// `None` without a ground station or a briefing: nothing to say.
+/// [`try_red_inputs`]; `None` also when the ledger or the briefing could
+/// not be read.
 pub(crate) async fn red_inputs(
     state: &crate::server::AppState,
     now: i64,
     days: i64,
 ) -> Option<RedInputs> {
-    let hub = state.hub.clone()?;
-    let b = state.briefing.as_ref().and_then(|s| s.latest())?;
+    try_red_inputs(state, now, days).await.unwrap_or_else(|e| {
+        tracing::error!(error = %e, "red default branches cannot be read");
+        None
+    })
+}
+
+/// `None` without a ground station or a briefing: nothing to say.
+async fn try_red_inputs(
+    state: &crate::server::AppState,
+    now: i64,
+    days: i64,
+) -> anyhow::Result<Option<RedInputs>> {
+    let Some(hub) = state.hub.clone() else {
+        return Ok(None);
+    };
+    let Some(store) = state.briefing.as_ref() else {
+        return Ok(None);
+    };
+    let Some(b) = store.latest() else {
+        // it names the public repositories and their default branches
+        anyhow::ensure!(
+            store.try_periods()?.is_empty(),
+            "the latest briefing cannot be read"
+        );
+        return Ok(None);
+    };
     let day = |t: i64| {
         chrono::DateTime::from_timestamp(t, 0)
             .map(|d| d.format("%Y-%m-%d").to_string())
             .unwrap_or_default()
     };
     let (from, until) = (day(now - days * 86_400), day(now));
-    let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
-        .await
-        .unwrap_or_default();
-    Some(RedInputs {
+    let recs = hub.read_ledger(from, until).await?;
+    Ok(Some(RedInputs {
         recs,
         public: b.facts.known_repos.iter().cloned().collect(),
         defaults: b.facts.default_branches.clone(),
-    })
+    }))
 }
 
 /// REQ-DASH-019: what the grouped menu needs: the views to hide while empty
@@ -456,9 +515,22 @@ pub async fn nav_state(State(state): State<crate::server::AppState>, names: Name
         .as_ref()
         .and_then(|r| r.lock().ok().map(|s| s.entries.values().cloned().collect()))
         .unwrap_or_default();
-    let mut red = red_runs_now(&state, now).await;
+    let read = red_runs_now(&state, now).await;
+    // unread is not "no red main" (REQ-OWNERACT-032)
+    let unread = read.is_err();
+    let mut red = read.unwrap_or_else(|e| {
+        tracing::error!(error = %e, "red default branches cannot be read");
+        vec![]
+    });
     names.red(&mut red, &mut escalated);
     let mut attention = attention(&findings, &red, &escalated, now);
+    if unread {
+        attention.push(serde_json::json!({
+            "kind": "red-main-unread",
+            "text": "whether a main is red can't be read right now",
+            "view": "ci-history",
+        }));
+    }
     // REQ-ROUTE-011: a red main might go unnoticed; why is for the coordinator
     let blind = state.routing.as_ref().is_some_and(|r| {
         r.lock()
@@ -565,7 +637,13 @@ pub async fn costs_partial(State(state): State<crate::server::AppState>) -> Resp
     // with [lanes]: what the adversarial lanes cost and found (REQ-LANE-006)
     if let Some(c) = &state.config.lanes {
         let s = crate::lanes::store::Store::new(state.db.pool().clone(), c.shadow_lanes);
-        html.push_str(&crate::lanes::views::costs(&s.repo_stats().await));
+        let (stats, unread) = or_line(s.repo_stats().await, "What the lanes cost and found");
+        html.push_str(&match unread {
+            Some(line) => format!(
+                r#"<div class="overview" id="lane-costs"><h2>Adversarial lanes</h2>{line}</div>"#
+            ),
+            None => crate::lanes::views::costs(&stats),
+        });
     }
     Html(html).into_response()
 }
@@ -581,14 +659,15 @@ pub async fn agents_partial(
     who: crate::server::api::Reader,
     names: Names,
 ) -> Response {
-    let mut agents = state.agents.list().await.unwrap_or_default();
+    let (mut agents, no_agents) = or_line(state.agents.list().await, "The agents");
     let all = agents.len();
     agents.retain(|a| names.shows_agent(&a.name, a.repo.as_deref()));
     let left = all - agents.len();
     let now = crate::hub::now();
     let owner = state.login.is_some() && crate::server::api::owner_reads(&state, &who);
     // cards that did not arrive, and sessions nobody hears (REQ-AGENT-WATCH-001)
-    let watch = if owner {
+    let mut ledger_note = String::new();
+    let watch = if owner && no_agents.is_none() {
         let unheard = match state.hub.clone() {
             Some(hub) => {
                 let day = |t: i64| {
@@ -597,17 +676,22 @@ pub async fn agents_partial(
                         .unwrap_or_default()
                 };
                 let (from, until) = (day(now - crate::agent::watch::ACTIVE_S), day(now));
-                let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
-                    .await
-                    .unwrap_or_default();
-                crate::agent::watch::unheard(&agents, &recs, now)
+                match hub.read_ledger(from, until).await {
+                    Ok(recs) => crate::agent::watch::unheard(&agents, &recs, now),
+                    Err(e) => {
+                        tracing::error!(error = %e, "sessions at work cannot be read");
+                        ledger_note = unread_line("The CI ledger");
+                        Default::default()
+                    }
+                }
             }
             None => crate::agent::watch::Unheard {
                 no_data: true,
                 ..Default::default()
             },
         };
-        crate::agent::watch::view(&state.unsent_cards.waiting(&agents, now), &unheard, now)
+        ledger_note
+            + &crate::agent::watch::view(&state.unsent_cards.waiting(&agents, now), &unheard, now)
     } else {
         String::new()
     };
@@ -639,7 +723,9 @@ pub async fn agents_partial(
         .collect();
 
     let note = crate::names::left_out(left);
-    let body = if agents.is_empty() && left > 0 {
+    let body = if let Some(line) = no_agents {
+        line
+    } else if agents.is_empty() && left > 0 {
         String::new()
     } else if agents.is_empty() {
         r#"<p class="empty">No agents registered with warte yet. An agent registers with <code>POST /api/agents/register</code> and sends heartbeats (<code>warte docs agent-registration</code>). Agent sessions on each machine (Claude Code, Copilot CLI, Codex) will come from <code>warte probe</code>; try <code>warte probe report</code> on a machine.</p>"#.to_string()
@@ -786,13 +872,8 @@ pub async fn queue_partial(
         .as_ref()
         .map(|h| crate::requeue::view(&h.plan(), owner_csrf.as_deref()))
         .unwrap_or_default();
-    // alert triage (REQ-ALERT-006): agent reasons are free text, so only a
-    // signed-in user sees the panel; only the owner marks alerts
-    let signed_in = state
-        .login
-        .as_ref()
-        .is_some_and(|l| l.identity_of(&headers, crate::hub::now()).is_some());
-    let alert_triage = if signed_in {
+    // alert triage (REQ-ALERT-006) is the owner's (REQ-AUTH-008)
+    let alert_triage = if owner_csrf.is_some() {
         let store = crate::alerttriage::Store::new(state.db.pool().clone());
         let now = crate::hub::now();
         let mode = state
@@ -801,19 +882,21 @@ pub async fn queue_partial(
             .as_ref()
             .map(|t| t.mode)
             .unwrap_or_default();
-        crate::alerttriage::view(
-            &store.rows(now - 14 * 86_400).await,
-            mode,
-            store.last_poll().await,
-            now,
-            owner_csrf.as_deref(),
-        )
+        match (store.rows(now - 14 * 86_400).await, store.last_poll().await) {
+            (Ok(rows), Ok(poll)) => {
+                crate::alerttriage::view(&rows, mode, poll, now, owner_csrf.as_deref())
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                tracing::error!(error = %e, "alert triage");
+                unread_panel("Alert triage", "The alerts of the last 14 days")
+            }
+        }
     } else {
         String::new()
     };
 
     // Get hardware catalog (all known boards) and claims
-    let hw_catalog: Vec<(String,)> = sqlx::query_as(
+    let read: Result<Vec<(String,)>, _> = sqlx::query_as(
         r#"
         SELECT DISTINCT content FROM agent_data
         WHERE data_type = 'hardware-catalog'
@@ -821,10 +904,10 @@ pub async fn queue_partial(
         "#,
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default();
+    .await;
+    let (hw_catalog, no_catalog) = or_line(read, "The hardware catalog");
 
-    let hw_claims: Vec<(String, String, String)> = sqlx::query_as(
+    let read: Result<Vec<(String, String, String)>, _> = sqlx::query_as(
         r#"
         SELECT agent_id, content, captured_at FROM agent_data
         WHERE data_type = 'hardware-claim'
@@ -833,8 +916,9 @@ pub async fn queue_partial(
         "#,
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default();
+    .await;
+    // a board would look free without its claim
+    let (hw_claims, no_claims) = or_line(read, "The hardware claims");
 
     // Build a map of claimed boards
     let claimed: std::collections::HashMap<String, (String, String)> = hw_claims
@@ -844,7 +928,9 @@ pub async fn queue_partial(
         })
         .collect();
 
-    let hw_table: String = if hw_catalog.is_empty() && hw_claims.is_empty() {
+    let hw_table: String = if let Some(line) = no_claims.or(no_catalog) {
+        line
+    } else if hw_catalog.is_empty() && hw_claims.is_empty() {
         r#"<p class="empty">No hardware catalog or claims. Agents can report boards via agent_data with data_type='hardware-catalog' or 'hardware-claim'.</p>"#.to_string()
     } else if !matches!(names, Names::All) {
         // boards and claims are agents' own words
@@ -932,14 +1018,14 @@ pub async fn resources_partial(
     State(state): State<crate::server::AppState>,
     names: Names,
 ) -> Response {
-    let mut agents = state.agents.list().await.unwrap_or_default();
+    let (mut agents, no_agents) = or_line(state.agents.list().await, "The agents");
     let all = agents.len();
     // an agent is named after its project, so both have to be on the list
     agents.retain(|a| names.shows(&a.name) && a.repo.as_deref().is_none_or(|r| names.shows(r)));
     let others = all - agents.len();
 
     // Get hardware claims from agent_data
-    let claims: Vec<(String, String, String)> = sqlx::query_as(
+    let read: Result<Vec<(String, String, String)>, _> = sqlx::query_as(
         r#"
         SELECT agent_id, content, captured_at FROM agent_data
         WHERE data_type = 'hardware-claim'
@@ -948,8 +1034,8 @@ pub async fn resources_partial(
         "#,
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default();
+    .await;
+    let (claims, no_claims) = or_line(read, "The hardware claims");
 
     let agent_cards: String = agents
         .iter()
@@ -978,7 +1064,9 @@ pub async fn resources_partial(
         }))
         .collect();
 
-    let claims_table: String = if claims.is_empty() {
+    let claims_table: String = if let Some(line) = no_claims {
+        line
+    } else if claims.is_empty() {
         r#"<p class="empty">No hardware claims.</p>"#.to_string()
     } else if !matches!(names, crate::names::Names::All) {
         // a claim is free text and can hold any name
@@ -1011,12 +1099,13 @@ pub async fn resources_partial(
         r#"<div class="overview">
   <h2>Resources</h2>
   <h3>Agents</h3>
-  <div class="stat-cards">{}</div>
+  <div class="stat-cards">{}</div>{}
   <h3>Hardware Claims</h3>
   {}
   <p class="freshness">Rendered {}</p>
 </div>"#,
         agent_cards,
+        no_agents.unwrap_or_default(),
         claims_table,
         crate::timefmt::html(
             chrono::Utc::now().timestamp(),
@@ -1033,16 +1122,18 @@ pub async fn outages_partial(
     names: Names,
 ) -> Response {
     let hub = hub_for(&state, &names);
-    let agents = state.agents.list().await.unwrap_or_default();
+    let (agents, no_agents) = or_line(state.agents.list().await, "The agents");
     let heard = agents
         .iter()
         .filter(|a| a.health_status == crate::agent::HealthStatus::Healthy)
         .count();
     // an idle session is no outage: a count, never an incident
-    let agents_line = format!(
-        r#"<p class="empty">{heard} of {} registered agent(s) heard from in the last 15 minutes.</p>"#,
-        agents.len()
-    );
+    let agents_line = no_agents.unwrap_or_else(|| {
+        format!(
+            r#"<p class="empty">{heard} of {} registered agent(s) heard from in the last 15 minutes.</p>"#,
+            agents.len()
+        )
+    });
     let gh = state.status.get_status().await.map_err(|e| e.to_string());
     Html(look::prepend(
         format!(
@@ -1053,7 +1144,10 @@ pub async fn outages_partial(
   <section class="panel"><h3>Registered agents</h3>{agents_line}</section>
 </div>"#,
             fleet::incidents(hub.as_ref(), &state.config.disk_levels())
-                + &fleet::host_incidents(&fleet::host_detected(&state, &names, crate::hub::now())),
+                + &fleet::host_incidents(
+                    &fleet::host_detected(&state, &names, crate::hub::now()),
+                    state.incidents.as_ref().is_some_and(|i| i.unread()),
+                ),
             fleet::github_status(gh.as_ref().map_err(Clone::clone)),
         ),
         &look::outages(&state, &names, crate::hub::now()),
@@ -1063,7 +1157,7 @@ pub async fn outages_partial(
 
 /// HTMX partial: friction view (tool errors, workarounds).
 pub async fn friction_partial(State(state): State<crate::server::AppState>) -> Response {
-    let friction: Vec<(String, String, String)> = sqlx::query_as(
+    let read: Result<Vec<(String, String, String)>, _> = sqlx::query_as(
         r#"
         SELECT agent_id, content, captured_at FROM agent_data
         WHERE data_type = 'friction'
@@ -1072,10 +1166,12 @@ pub async fn friction_partial(State(state): State<crate::server::AppState>) -> R
         "#,
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default();
+    .await;
+    let (friction, unread) = or_line(read, "The friction reports");
 
-    let table: String = if friction.is_empty() {
+    let table: String = if let Some(line) = unread {
+        line
+    } else if friction.is_empty() {
         r#"<p class="empty">No friction reports. Tools are working well.</p>"#.to_string()
     } else {
         let rows: String = friction
@@ -1119,7 +1215,7 @@ pub async fn schedule_partial(
     State(state): State<crate::server::AppState>,
     names: Names,
 ) -> Response {
-    let schedules: Vec<(String, String, String)> = sqlx::query_as(
+    let read: Result<Vec<(String, String, String)>, _> = sqlx::query_as(
         r#"
         SELECT agent_id, content, captured_at FROM agent_data
         WHERE data_type = 'schedule'
@@ -1128,10 +1224,12 @@ pub async fn schedule_partial(
         "#,
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default();
+    .await;
+    let (schedules, unread) = or_line(read, "The schedules");
 
-    let table: String = if !schedules.is_empty() && !matches!(names, Names::All) {
+    let table: String = if let Some(line) = unread {
+        line
+    } else if !schedules.is_empty() && !matches!(names, Names::All) {
         // agents write these in their own words, about any repository
         format!(
             r#"<p class="empty">{} recorded; the owner reads them.</p>"#,
@@ -1183,8 +1281,8 @@ pub async fn health_partial(
     headers: axum::http::HeaderMap,
 ) -> Response {
     let hub = hub_for(&state, &names);
-    // re-runs name repositories and agents' reasons, so only for a signed-in
-    // viewer (REQ-OWNERACT-015; moved here from My actions)
+    // re-runs name repositories and agents' reasons, so only behind [auth]
+    // (REQ-OWNERACT-015; moved here from My actions)
     let signed_in = state
         .login
         .as_ref()
@@ -1200,7 +1298,7 @@ pub async fn health_partial(
             .map(|a| (a.id, a.name))
             .collect();
         // each row names a repository and an agent (REQ-NAMES-002)
-        let mut rows = crate::rerun::load(&state).await;
+        let (mut rows, unread) = or_line(crate::rerun::load(&state).await, "The re-runs by agents");
         rows.retain(|(a, v)| {
             let agent = agents.get(a).unwrap_or(a);
             names.shows_agent(agent, Some(v["repo"].as_str().unwrap_or_default()))
@@ -1208,7 +1306,8 @@ pub async fn health_partial(
         let mut trace = state.trace.summary(crate::hub::now());
         let all = trace.len();
         trace.retain(|repo, _| names.shows(repo));
-        crate::rerun::view(&rows, &agents, crate::hub::now())
+        unread.unwrap_or_default()
+            + &crate::rerun::view(&rows, &agents, crate::hub::now())
             + &crate::admission::trace::view(
                 &trace,
                 &state.config.admission.trace_blocking,
@@ -1217,7 +1316,7 @@ pub async fn health_partial(
     } else {
         String::new()
     };
-    let agents = state.agents.list().await.unwrap_or_default();
+    let (agents, no_agents) = or_line(state.agents.list().await, "The agents");
     let healthy = agents
         .iter()
         .filter(|a| a.health_status == crate::agent::HealthStatus::Healthy)
@@ -1235,7 +1334,7 @@ pub async fn health_partial(
       <span class="stat-detail">{} heard from in the last 15 min</span>
     </div>
     {}
-  </div>
+  </div>{}
   {}
   {reruns}
   <p class="freshness">Rendered {}</p>
@@ -1248,6 +1347,7 @@ pub async fn health_partial(
         total,
         healthy,
         fleet::health_cards(hub.as_ref()),
+        no_agents.unwrap_or_default(),
         fleet::health_view(hub.as_ref()),
         crate::timefmt::html(
             chrono::Utc::now().timestamp(),
@@ -1273,7 +1373,16 @@ pub async fn attention_partial(
     else {
         return Html(crate::login::sign_in_panel()).into_response();
     };
-    let doc = state.attention.get(&who.sub).await.ok().flatten();
+    // no form then: saving it would replace the schedule that is stored
+    let doc = match or_line(state.attention.get(&who.sub).await, "Your schedule") {
+        (doc, None) => doc,
+        (_, Some(line)) => {
+            return Html(format!(
+                r#"<div class="overview my-hours"><h2>My hours</h2>{line}</div>"#
+            ))
+            .into_response()
+        }
+    };
     let set = doc.is_some();
     let body = doc.unwrap_or_else(|| {
         serde_json::json!({
@@ -1315,9 +1424,8 @@ pub async fn attention_partial(
 }
 
 /// HTMX partial: the architecture view (REQ-ARCHVIEW-001). It shows where
-/// every credential lives, so it renders data only to a signed-in user; the
-/// login gate classes it signed-in. Without `[auth]` it says so and shows
-/// nothing.
+/// every credential lives, so it renders data only to the owner, as the login
+/// gate decides. Without `[auth]` it says so and shows nothing.
 pub async fn architecture_partial(State(state): State<crate::server::AppState>) -> Response {
     if state.login.is_none() {
         return Html(r#"<div class="overview"><h2>Architecture</h2><p class="empty">The architecture view shows where credentials live, so it needs a login: configure <code>[auth]</code>. A script can read <code>GET /api/architecture</code> with a token holding <code>architecture:read</code>.</p></div>"#.to_string()).into_response();

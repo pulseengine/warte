@@ -65,7 +65,7 @@ warte --format json news --since 2026-11-01   # the API's JSON as is
 `since` is `YYYY-MM-DD` (that day, 00:00 UTC) or RFC 3339; `grep` matches
 title or excerpt ignoring case. An unknown parameter or state is a 400.
 
-With `[auth]`, both read routes need a login or a token with `news:write`
+With `[auth]`, both read routes need the owner's login or a token with `news:write`
 (`warte news --token`, or `WARTE_TOKEN`), since notes can hold a team's
 decisions. Without `[auth]` the sources are open, and the items only on a warte
 bound to loopback or with a token holding `news:write` (REQ-NAMES-002).

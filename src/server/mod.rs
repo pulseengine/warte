@@ -393,6 +393,7 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
                 w.clone(),
                 crate::wfchange::store::Store::new(db.pool().clone()),
                 dir,
+                config.github_app.clone(),
             ));
             crate::wfchange::service::spawn(s.clone());
             Some(s)

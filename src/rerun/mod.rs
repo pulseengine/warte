@@ -71,17 +71,17 @@ pub fn count(rows: &[(String, Value)], repo: &str, run: u64) -> usize {
 }
 
 /// Every stored re-run row, newest first, (agents row id, content).
-pub async fn load(state: &crate::server::AppState) -> Vec<(String, Value)> {
-    sqlx::query_as::<_, (String, String)>(
+pub async fn load(state: &crate::server::AppState) -> Result<Vec<(String, Value)>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String)>(
         "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at DESC LIMIT 5000",
     )
     .bind(KIND)
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
-    .collect()
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
+        .collect())
 }
 
 /// `warte agent rerun`: exit 0 when warte re-ran the run, 1 when it refused

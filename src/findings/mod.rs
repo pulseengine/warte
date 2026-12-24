@@ -156,7 +156,7 @@ impl Store {
     }
 
     /// Open findings (not in the baseline), highest severity, then newest first.
-    pub async fn open(&self) -> Vec<Open> {
+    pub async fn open(&self) -> Result<Vec<Open>, sqlx::Error> {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT f.host, f.source, f.rule, f.subject, f.severity, f.first_seen, f.last_seen, f.count
              FROM security_findings f LEFT JOIN security_baseline b
@@ -164,8 +164,7 @@ impl Store {
              WHERE b.host IS NULL",
         )
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let mut out: Vec<Open> = rows
             .into_iter()
             .filter_map(
@@ -189,21 +188,18 @@ impl Store {
             (b.finding.severity, &b.finding.last_seen)
                 .cmp(&(a.finding.severity, &a.finding.last_seen))
         });
-        out
+        Ok(out)
     }
 
     /// Hosts whose detector went silent: last report older than [`SILENT_S`].
-    pub async fn silent(&self, now: i64) -> Vec<String> {
-        sqlx::query_as::<_, (String,)>(
+    pub async fn silent(&self, now: i64) -> Result<Vec<String>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, (String,)>(
             "SELECT host FROM security_reports WHERE received_at < ? ORDER BY host",
         )
         .bind(now - SILENT_S)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(h,)| h)
-        .collect()
+        .await?;
+        Ok(rows.into_iter().map(|(h,)| h).collect())
     }
 
     /// Accept one finding into the host's baseline; false if it is not open.

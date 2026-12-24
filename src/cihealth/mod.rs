@@ -354,22 +354,19 @@ pub fn panel(h: &Health) -> String {
 pub struct Cache(Mutex<Option<Arc<Health>>>);
 
 impl Cache {
-    pub async fn get(&self, hub: &crate::hub::Hub, now: i64) -> Arc<Health> {
+    pub async fn get(&self, hub: &crate::hub::Hub, now: i64) -> anyhow::Result<Arc<Health>> {
         if let Some(h) = self.0.lock().ok().and_then(|g| g.clone()) {
             if now - h.generated_at < CACHE_S {
-                return h;
+                return Ok(h);
             }
         }
-        let hub = hub.clone();
         let from = crate::hub::report::day_of(now - 2 * WEEK_S - 86_400);
         let until = crate::hub::report::day_of(now + 86_400);
-        let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
-            .await
-            .unwrap_or_default();
+        let recs = hub.read_ledger(from, until).await?;
         let h = Arc::new(health(&recs, now));
         if let Ok(mut g) = self.0.lock() {
             *g = Some(h.clone());
         }
-        h
+        Ok(h)
     }
 }

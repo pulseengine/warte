@@ -786,3 +786,69 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-18T23:10:00Z
+
+  - id: REQ-OWNERACT-032
+    type: requirement
+    title: A database that cannot be read never looks like nothing waits for the owner
+    status: verified
+    release: v1.6.88
+    description: "When warte cannot read what a view lists, My actions, Decisions and Security findings SHALL say so in place of the lists, with the words that something may be waiting, and SHALL try again every 30 seconds; a page already open keeps what it shows. For My actions this covers the decisions, the owner's steps and their states, critical security findings, workflow changes and lane findings; whether a briefing waits is one line there, and that line SHALL say that it cannot be read. GET /api/owner-actions, GET /api/glance, the glance page, GET /api/lanes and the workflow changes page SHALL answer 503 instead of an empty list. An agent that posts, lists or withdraws steps, waits for answers, asks for its weekly questions, lists its lane findings or lists, submits, claims or reports a workflow change SHALL get 503 when the rows this needs cannot be read. Answering a decision and approving a workflow change then give 503 too, and nothing is answered or approved. A push report that is not stored SHALL get 503. A pass over the steps that cannot read them, their conditions or their states SHALL leave the stored states and their times as they are. A day file of the CI ledger that exists and cannot be read SHALL be an error, never a day without jobs: the header and My actions SHALL then say that it can't be read whether a main is red, each part that shows ledger data SHALL say that the ledger can't be read, their APIs SHALL answer 503, no red main SHALL count as fixed, and no notice that depends on one SHALL be recorded as sent. The alert triage panel SHALL say when the alerts cannot be read, and its API SHALL answer 503. The Outages page SHALL say, in place of all clear, that a shared incident may be missing while the ledger cannot be read. An unreadable briefings folder SHALL NOT read as no main being red. The Seams view SHALL say when its report cannot be read, and the review runner's GET /api/lanes/pending SHALL answer 503 instead of an empty queue. What decides something SHALL be refused while it cannot be read or stored: a re-run while the earlier ones cannot be counted, a recorded decision while the ones before cannot be compared, a submitted workflow change while its assignment is unread, each with 503; a claim SHALL read everything it needs before a token is made. A refusal, an approval or a push report that could not be stored SHALL get 503, and a refusal then says whether the change is still approved. A push report's log and the change's state SHALL be stored together or not at all, and the same report SHALL be taken again; the push helper SHALL try again after a pause and SHALL NOT report a change as refused because warte could not read. The notice that steps are ready SHALL be neither sent twice nor lost, and no red main SHALL count as unowned or unanswered, because a read failed. What only informs (the agents and when they were last heard, what they picked up, re-runs, friction reports, schedules, hardware, what the lanes cost, the owner's own hours) SHALL say in its own place that it can't be read, while the rest of the page stays. Why: the owner decides by these pages, and a wrong all-clear is worse than an error. Memory: none."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-002
+      - type: refines
+        target: REQ-GLANCE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T16:00:00Z
+
+  - id: TEST-OWNERACT-032
+    type: verification
+    title: With the tables away, the pages say that warte cannot read, and no list looks empty
+    status: verified
+    release: v1.6.88
+    description: "tests/auth.rs, through the real routes. As the signed-in owner, a_database_that_cannot_be_read_does_not_look_like_nothing_waits: every view and answer is as usual first; then each table by itself is taken away (states, agent data, security findings, security reports, workflow changes, lane findings, lanes, agents, briefings, the seam report), and each view that reads it says so, asks again by itself and has no line that nothing waits, while the API, the glance and the workflow changes page answer 503; with the table back, My actions has the same revision as before. an_answer_to_a_decision_warte_cannot_read_is_refused_and_not_stored: 503, no answer stored, and the same answer is taken afterwards. an_agent_is_told_that_warte_cannot_read_not_that_nothing_is_there: the agent routes and the push helper's, and a push report while a trigger refuses the write. nothing_is_approved_or_decided_on_what_warte_cannot_read: approving with the challenges, the change or the signature counter unread. tests/owner_actions.rs a_pass_that_cannot_read_keeps_every_state_as_it_was. For the ledger, with a directory in the place of each day file: a_ledger_that_cannot_be_read_does_not_look_like_no_red_main; tests/red_main_path.rs a_pass_that_cannot_read_takes_no_main_as_fixed and a_notice_for_a_red_main_is_kept_until_the_ledger_can_be_read; tests/incidents.rs the_api_overview_and_alerts_show_a_shared_incident; src/hub/belt.rs a_day_file_that_cannot_be_read_is_an_error_also_after_a_restart. For the alerts: alerts_that_cannot_be_read_do_not_look_like_no_alerts. For each part that only informs: a_part_that_cannot_be_read_says_so_and_the_rest_of_the_page_stays. For the notice: tests/red_main_path.rs a_notice_that_could_not_be_checked_is_sent_once_by_a_later_pass. For workflow changes, tests/workflow_change.rs: a_report_that_was_not_stored_is_taken_again_with_the_same_log, the_helper_gets_503_and_no_token_while_warte_cannot_read, the_helper_refuses_nothing_because_warte_cannot_read_and_repeats_its_report, an_approval_that_could_not_be_stored_is_none. tests/lanes.rs a_review_queue_that_cannot_be_read_is_not_an_empty_one: the lanes and the findings are away in turn, the runner gets 503, and a lane that cannot be read is not answered as missing. tests/incidents.rs: the Outages page names what may be missing and is not all clear."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-032
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T16:00:00Z
+
+  - id: REQ-OWNERACT-033
+    type: requirement
+    title: A Done that could not be stored stays visible as not saved
+    status: verified
+    release: v1.6.88
+    description: "When warte cannot store a held Done or Didn't work, because the steps cannot be read or the write fails, it SHALL NOT treat the step as closed and SHALL NOT drop the answer without a word. The page's end of the countdown SHALL be answered with 503. The owner's card SHALL say that the answer is not saved and to press Done again, on every load until the next press, for up to 7 days, and SHALL keep the note for that press. warte SHALL NOT store it later by itself, because the page has said that it is not saved. A press while the steps cannot be read SHALL get 503 and hold nothing, and so SHALL Reopen and an agent that posts, lists or withdraws steps, instead of an answer made from an empty list. The mark is in memory: after a restart the step is open without it. Memory: one entry per answer that was not saved, dropped 7 days later or at the next press."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-027
+      - type: refines
+        target: REQ-OWNERACT-032
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T17:00:00Z
+
+  - id: TEST-OWNERACT-033
+    type: verification
+    title: Unread steps and a refused write both leave the card marked, with its note
+    status: verified
+    release: v1.6.88
+    description: "tests/auth.rs a_done_is_not_dropped_because_the_steps_could_not_be_read: the table of the steps' states is away when the countdown ends, the answer is 503, warte's own timer stores nothing afterwards, and the page carries the mark and the note. a_done_that_could_not_be_stored_never_counts_as_stored: the same after a refused write whose page had left, and a new press clears the mark and is stored once. src/owneractions/held.rs: a marked one is not taken again and another item's press leaves the mark. tests/playwright/my-actions.spec.ts, an answer that was not saved says so after a reload and keeps the note."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-033
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T17:00:00Z

@@ -84,9 +84,13 @@ pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> Respo
     s.polled(now).await;
     s.sweep(&c, now).await;
     let mut lanes = vec![];
-    if s.running().await.is_none() {
+    let (running, queued) = match (s.running().await, s.queued().await) {
+        (Ok(r), Ok(q)) => (r, q),
+        (Err(e), _) | (_, Err(e)) => return crate::server::api::unread(&e),
+    };
+    if running.is_none() {
         let fleet = crate::server::api::fleet(state.hub.as_ref()).ok();
-        for l in s.queued().await {
+        for l in queued {
             if c.skips(&l.repo) {
                 continue;
             }
@@ -99,9 +103,11 @@ pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> Respo
             if !open {
                 continue;
             }
-            let recheck: Vec<serde_json::Value> = s
-                .fixed_since_last_lane(&l.repo, l.id)
-                .await
+            let fixed = match s.fixed_since_last_lane(&l.repo, l.id).await {
+                Ok(f) => f,
+                Err(e) => return crate::server::api::unread(&e),
+            };
+            let recheck: Vec<serde_json::Value> = fixed
                 .iter()
                 .map(|f| {
                     // a confidential finding's text stays with the agents of
@@ -280,8 +286,9 @@ async fn mark_fixed(state: &AppState, s: &Store, f: &Finding, e: &Evidence, by: 
         );
     };
     let default_branch = match s.get(f.lane_id).await {
-        Some(l) => l.base_ref,
-        None => {
+        Err(e) => return crate::server::api::unread(&e),
+        Ok(Some(l)) => l.base_ref,
+        Ok(None) => {
             return plain(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the finding's lane is gone",
@@ -355,7 +362,10 @@ fn lane_repos(a: Option<crate::ghtoken::Assignment>) -> Vec<String> {
 /// names nothing.
 async fn assigned(state: &AppState, s: &Store, name: &str, id: i64) -> Result<Finding, Response> {
     let not_found = || plain(StatusCode::NOT_FOUND, "no such finding");
-    let f = s.finding(id).await.ok_or_else(not_found)?;
+    let f = s.finding(id).await.map_err(|r| match r {
+        Refused::NotFound => not_found(),
+        r => refused(r),
+    })?;
     let a = crate::ghtoken::Store::new(state.db.pool().clone())
         .get(name)
         .await
@@ -384,7 +394,10 @@ pub async fn agent_list(State(state): State<AppState>, Path(name): Path<String>)
     let findings: Vec<Finding> = if repos.is_empty() {
         vec![]
     } else {
-        store(&state, &c).findings(Some(&repos), 1000).await
+        match store(&state, &c).findings(Some(&repos), 1000).await {
+            Ok(f) => f,
+            Err(e) => return crate::server::api::unread(&e),
+        }
     };
     Json(json!({"schema": super::SCHEMA, "findings": findings})).into_response()
 }
@@ -496,14 +509,15 @@ pub async fn owner_fixed(
         Err(r) => return r,
     };
     let s = store(&state, &c);
-    let Some(f) = s.finding(id).await else {
-        return refused(Refused::NotFound);
+    let f = match s.finding(id).await {
+        Ok(f) => f,
+        Err(r) => return refused(r),
     };
     mark_fixed(&state, &s, &f, &e, &format!("owner {who}")).await
 }
 
-/// `GET /api/lanes`: the lanes and findings, signed in only. A confidential
-/// finding's text only for the owner.
+/// `GET /api/lanes`: the lanes and findings, the owner only. Without
+/// `[auth]`, on loopback, a confidential finding stays without its text.
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let c = match cfg(&state) {
         Ok(c) => c.clone(),
@@ -522,9 +536,16 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response
         .and_then(|l| l.identity_of(&headers, now))
         .is_some_and(|(_, w)| w.role == crate::login::Role::Owner);
     let s = store(&state, &c);
-    let findings: Vec<serde_json::Value> = s
-        .findings(None, 500)
-        .await
+    let read = (
+        s.findings(None, 500).await,
+        s.lanes(200).await,
+        s.last_poll().await,
+    );
+    let (findings, lanes, last_poll) = match read {
+        (Ok(f), Ok(l), Ok(p)) => (f, l, p),
+        (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return crate::server::api::unread(&e),
+    };
+    let findings: Vec<serde_json::Value> = findings
         .iter()
         .map(|f| {
             if owner {
@@ -537,8 +558,8 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response
     let reopened: i64 = findings.iter().filter_map(|f| f["reopened"].as_i64()).sum();
     Json(json!({
         "schema": super::SCHEMA,
-        "runner_last_poll": s.last_poll().await,
-        "lanes": s.lanes(200).await,
+        "runner_last_poll": last_poll,
+        "lanes": lanes,
         "findings": findings,
         "reopened_after_fixed": reopened,
     }))

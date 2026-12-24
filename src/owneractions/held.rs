@@ -2,7 +2,8 @@
 //! at once and waits here, so a reload shows the countdown again and closing
 //! the page loses nothing. It is passed on exactly once, by the page when its
 //! countdown ends or by warte's own timer shortly after. In memory only: a
-//! restart within those seconds leaves the item open.
+//! restart within those seconds leaves the item open. One that could not be
+//! stored stays marked on its card until it is pressed again (REQ-OWNERACT-033).
 
 use super::Done;
 use std::collections::BTreeMap;
@@ -14,11 +15,18 @@ pub const HOLD_S: i64 = 10;
 pub const GRACE_S: i64 = 2;
 /// How long a passed-on Done is remembered, so a late page is told it worked.
 const KEEP_S: i64 = 3600;
+/// How long one that could not be stored stays marked.
+const UNSAVED_S: i64 = 7 * 86400;
+/// What the owner reads about it.
+pub const UNSAVED: &str =
+    "Not saved: warte could not write your answer down. This is still open. Press Done again.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     Held,
     Sent,
+    /// Storing failed; the item is still open.
+    Unsaved,
 }
 
 struct Entry {
@@ -35,6 +43,8 @@ pub enum Take {
     Store(String, Done),
     /// Already passed on.
     Sent(Done),
+    /// Storing it failed; only a new press counts.
+    Unsaved,
     /// Another press than the one named counts.
     Other,
     /// Nothing is held for this id.
@@ -60,7 +70,13 @@ impl Book {
     /// None when it was already passed on.
     pub fn hold(&self, agent_row: String, done: Done, now: i64) -> Option<u64> {
         let mut g = self.lock();
-        g.1.retain(|_, e| now - e.due < KEEP_S);
+        g.1.retain(|_, e| {
+            let keep = match e.state {
+                State::Unsaved => UNSAVED_S,
+                _ => KEEP_S,
+            };
+            now - e.due < keep
+        });
         if g.1.get(&done.id).is_some_and(|e| e.state == State::Sent) {
             return None;
         }
@@ -89,12 +105,31 @@ impl Book {
                 e.state = State::Sent;
                 Take::Store(e.agent_row.clone(), e.done.clone())
             }
+            Some(e) if e.state == State::Unsaved => Take::Unsaved,
             Some(e) => Take::Sent(e.done.clone()),
             None => Take::None,
         }
     }
 
-    /// Storing failed, or the item was no longer open: nothing is held.
+    /// Storing failed: the card says so until the next press, which is a new
+    /// one. Retrying alone would store an answer the page called not saved.
+    pub fn unsaved(&self, id: &str) {
+        if let Some(e) = self.lock().1.get_mut(id) {
+            e.state = State::Unsaved;
+        }
+    }
+
+    /// The ones that could not be stored: id and the note, for the next press.
+    pub fn not_saved(&self) -> Vec<(String, String)> {
+        let g = self.lock();
+        let of = |(id, e): (&String, &Entry)| {
+            let note = e.done.note.clone().unwrap_or_default();
+            (e.state == State::Unsaved).then(|| (id.clone(), note))
+        };
+        g.1.iter().filter_map(of).collect()
+    }
+
+    /// The item was no longer open: nothing is held.
     pub fn forget(&self, id: &str) {
         self.lock().1.remove(id);
     }
@@ -147,6 +182,21 @@ pub fn mark(html: &str, held: &[(String, i64, bool, u64)]) -> String {
         })
 }
 
+/// The same with each answer that could not be stored: its card says so and
+/// keeps the note. For the owner's page only.
+pub fn mark_unsaved(html: &str, unsaved: &[(String, String)]) -> String {
+    use crate::dashboard::fleet::{esc, esc_exact};
+    unsaved.iter().fold(html.to_string(), |h, (id, note)| {
+        let at = format!(r#" data-id="{}""#, esc(id));
+        let marked = format!(
+            r#"{at} data-unsaved="{}" data-note="{}""#,
+            esc(UNSAVED),
+            esc_exact(note)
+        );
+        h.replacen(&at, &marked, 1)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,9 +243,17 @@ mod tests {
         assert!(matches!(b.take("i1", Some(second)), Take::Sent(_)));
         assert_eq!(b.undo("i1", Some(second)), Some(false));
         assert!(b.hold("r1".into(), done("i1", false), 116).is_none());
-        // storing failed: it can be pressed again
-        b.forget("i1");
+        // storing failed: it is marked, not retried, and can be pressed again
+        b.unsaved("i1");
+        assert!(matches!(b.take("i1", Some(second)), Take::Unsaved));
+        assert!(b.held(116).is_empty());
+        let kept = vec![("i1".to_string(), "what happened".to_string())];
+        assert_eq!(b.not_saved(), kept);
+        // another item's press an hour later does not clear the mark
+        assert!(b.hold("r1".into(), done("i2", false), 9000).is_some());
+        assert_eq!(b.not_saved(), kept);
         assert!(b.hold("r1".into(), done("i1", false), 117).is_some());
+        assert!(b.not_saved().is_empty());
         // after a restart no new press gets an old number
         let after = Book::default().hold("r1".into(), done("i1", false), 118);
         assert!(after.unwrap() > second);
@@ -210,5 +268,12 @@ mod tests {
             r#"<li class="owner-action p4" data-id="i1"></li><li class="owner-action p4" data-id="i2" data-held="7" data-seq="42" data-outcome="failed"></li>"#
         );
         assert_eq!(mark(html, &[]), html);
+        let page = mark_unsaved(html, &[("i2".into(), r#"a "b" <c>"#.into())]);
+        assert!(page.starts_with(r#"<li class="owner-action p4" data-id="i1"></li>"#));
+        assert!(
+            page.contains(r#"data-id="i2" data-unsaved="Not saved: "#),
+            "{page}"
+        );
+        assert!(!page.contains("<c>") && !page.contains(r#""b""#), "{page}");
     }
 }

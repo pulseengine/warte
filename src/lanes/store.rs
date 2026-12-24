@@ -68,7 +68,7 @@ macro_rules! finding_cols {
 }
 
 impl Finding {
-    /// The finding as anyone signed in but the owner may see it: a
+    /// The finding as anyone but the signed-in owner may see it: a
     /// confidential one keeps its id, repository, severity and state only.
     pub fn public_view(&self) -> Value {
         if self.confidential {
@@ -115,15 +115,13 @@ impl Store {
     // ---------- candidates ----------
 
     /// Whether warte has read this head's files already.
-    pub async fn head_checked(&self, repo: &str, head: &str) -> bool {
+    pub async fn head_checked(&self, repo: &str, head: &str) -> Result<bool, sqlx::Error> {
         sqlx::query_as::<_, (i64,)>("SELECT 1 FROM lane_heads WHERE repo = ? AND head_sha = ?")
             .bind(repo)
             .bind(head)
             .fetch_optional(&self.pool)
             .await
-            .ok()
-            .flatten()
-            .is_some()
+            .map(|r| r.is_some())
     }
 
     /// File checks made in the hour before `now`, fleet-wide.
@@ -196,7 +194,7 @@ impl Store {
     }
 
     /// The lanes of one pull request, newest first.
-    pub async fn lanes_of_pr(&self, repo: &str, pr: i64) -> Vec<Lane> {
+    pub async fn lanes_of_pr(&self, repo: &str, pr: i64) -> Result<Vec<Lane>, sqlx::Error> {
         sqlx::query_as::<_, Lane>(concat!(
             "SELECT ",
             lane_cols!(),
@@ -206,38 +204,34 @@ impl Store {
         .bind(pr)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default()
     }
 
     /// The candidates skipped in a row since the repository's last lane that
     /// was queued or ran.
-    pub async fn skipped_since_run(&self, repo: &str) -> u32 {
+    pub async fn skipped_since_run(&self, repo: &str) -> Result<u32, sqlx::Error> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT status FROM lanes WHERE repo = ? AND status != 'withdrawn' ORDER BY id DESC",
         )
         .bind(repo)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        rows.iter().take_while(|(s,)| s == "skipped").count() as u32
+        .await?;
+        Ok(rows.iter().take_while(|(s,)| s == "skipped").count() as u32)
     }
 
     /// The repository's clean streak (see [`super::clean_streak`]).
-    pub async fn streak(&self, repo: &str) -> u32 {
+    pub async fn streak(&self, repo: &str) -> Result<u32, sqlx::Error> {
         let rows: Vec<(i64, String, i64)> = sqlx::query_as(
             "SELECT id, status, ended_at FROM lanes WHERE repo = ? AND status IN ('done', 'capped', 'read-only') AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC",
         )
         .bind(repo)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let accepted: Vec<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
             "SELECT lane_id, reopened_lane, accepted_at FROM lane_findings WHERE repo = ? AND accepted_at IS NOT NULL",
         )
         .bind(repo)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let last_accept = accepted.iter().filter_map(|a| a.2).max();
         let ended: Vec<Ended> = rows
             .iter()
@@ -249,7 +243,7 @@ impl Store {
                 })
             })
             .collect();
-        clean_streak(&ended, last_accept)
+        Ok(clean_streak(&ended, last_accept))
     }
 
     /// A new lane for a candidate, queued or skipped by the cadence; its id.
@@ -306,16 +300,14 @@ impl Store {
 
     // ---------- the runner ----------
 
-    pub async fn get(&self, id: i64) -> Option<Lane> {
+    pub async fn get(&self, id: i64) -> Result<Option<Lane>, sqlx::Error> {
         sqlx::query_as::<_, Lane>(concat!("SELECT ", lane_cols!(), " FROM lanes WHERE id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
-            .ok()
-            .flatten()
     }
 
-    pub async fn running(&self) -> Option<Lane> {
+    pub async fn running(&self) -> Result<Option<Lane>, sqlx::Error> {
         sqlx::query_as::<_, Lane>(concat!(
             "SELECT ",
             lane_cols!(),
@@ -323,12 +315,10 @@ impl Store {
         ))
         .fetch_optional(&self.pool)
         .await
-        .ok()
-        .flatten()
     }
 
     /// Queued lanes, oldest first.
-    pub async fn queued(&self) -> Vec<Lane> {
+    pub async fn queued(&self) -> Result<Vec<Lane>, sqlx::Error> {
         sqlx::query_as::<_, Lane>(concat!(
             "SELECT ",
             lane_cols!(),
@@ -336,7 +326,6 @@ impl Store {
         ))
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default()
     }
 
     /// Lanes running past `max_minutes` + 5 become capped; how many.
@@ -362,25 +351,22 @@ impl Store {
         .await;
     }
 
-    pub async fn last_poll(&self) -> Option<i64> {
-        sqlx::query_as::<_, (i64,)>("SELECT last_poll FROM lanes_runner WHERE id = 1")
+    pub async fn last_poll(&self) -> Result<Option<i64>, sqlx::Error> {
+        sqlx::query_scalar("SELECT last_poll FROM lanes_runner WHERE id = 1")
             .fetch_optional(&self.pool)
             .await
-            .ok()
-            .flatten()
-            .map(|(t,)| t)
     }
 
     /// Mark a queued lane running; refused while another runs.
     pub async fn start(&self, id: i64, now: i64) -> Result<Lane, Refused> {
-        let l = self.get(id).await.ok_or(Refused::NotFound)?;
+        let l = self.get(id).await.map_err(db)?.ok_or(Refused::NotFound)?;
         if l.status != "queued" {
             return Err(Refused::Conflict(format!(
                 "the lane is {}, not queued",
                 l.status
             )));
         }
-        if let Some(r) = self.running().await {
+        if let Some(r) = self.running().await.map_err(db)? {
             return Err(Refused::Conflict(format!("lane {} is running", r.id)));
         }
         let r = sqlx::query(
@@ -394,21 +380,23 @@ impl Store {
         if r.rows_affected() != 1 {
             return Err(Refused::Conflict("the lane changed meanwhile".into()));
         }
-        self.get(id).await.ok_or(Refused::NotFound)
+        self.get(id).await.map_err(db)?.ok_or(Refused::NotFound)
     }
 
     /// The repository's findings marked fixed since its last started lane
     /// (other than `except`), for the next lane to probe again.
-    pub async fn fixed_since_last_lane(&self, repo: &str, except: i64) -> Vec<Finding> {
+    pub async fn fixed_since_last_lane(
+        &self,
+        repo: &str,
+        except: i64,
+    ) -> Result<Vec<Finding>, sqlx::Error> {
         let last: Option<(Option<i64>,)> = sqlx::query_as(
             "SELECT MAX(started_at) FROM lanes WHERE repo = ? AND id != ? AND started_at IS NOT NULL",
         )
         .bind(repo)
         .bind(except)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
+        .await?;
         let since = last.and_then(|(t,)| t).unwrap_or(i64::MIN);
         sqlx::query_as::<_, Finding>(concat!(
             "SELECT ",
@@ -419,7 +407,6 @@ impl Store {
         .bind(since)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default()
     }
 
     /// End a running lane with its report, once. A lane warte capped for
@@ -435,7 +422,7 @@ impl Store {
         // capped the lane in between, it is read again and stays capped.
         let mut attempt = 0;
         let (l, status, mut tx) = loop {
-            let l = self.get(id).await.ok_or(Refused::NotFound)?;
+            let l = self.get(id).await.map_err(db)?.ok_or(Refused::NotFound)?;
             let reported: (i64,) = sqlx::query_as("SELECT reported FROM lanes WHERE id = ?")
                 .bind(id)
                 .fetch_one(&self.pool)
@@ -532,7 +519,7 @@ impl Store {
 
     // ---------- findings ----------
 
-    pub async fn finding(&self, id: i64) -> Option<Finding> {
+    pub async fn finding(&self, id: i64) -> Result<Finding, Refused> {
         let f = sqlx::query_as::<_, Finding>(concat!(
             "SELECT ",
             finding_cols!(),
@@ -541,49 +528,50 @@ impl Store {
         .bind(id)
         .fetch_optional(&self.pool)
         .await
-        .ok()
-        .flatten()?;
-        let mut v = vec![f];
+        .map_err(db)?
+        .ok_or(Refused::NotFound)?;
+        let mut v = [f];
         self.mark_blocking(&mut v).await;
-        v.pop()
+        let [f] = v;
+        Ok(f)
     }
 
     /// Findings of these repositories (all when None), newest first.
-    pub async fn findings(&self, repos: Option<&[String]>, limit: i64) -> Vec<Finding> {
-        let all: Vec<Finding> = sqlx::query_as::<_, Finding>(concat!(
+    pub async fn findings(
+        &self,
+        repos: Option<&[String]>,
+        limit: i64,
+    ) -> Result<Vec<Finding>, sqlx::Error> {
+        let mut all: Vec<Finding> = sqlx::query_as::<_, Finding>(concat!(
             "SELECT ",
             finding_cols!(),
             " FROM lane_findings ORDER BY id DESC LIMIT ?"
         ))
         .bind(limit)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default()
+        .await?
         .into_iter()
         .filter(|f| repos.is_none_or(|rs| rs.contains(&f.repo)))
         .collect();
-        let mut all = all;
         self.mark_blocking(&mut all).await;
-        all
+        Ok(all)
     }
 
     /// Per repository, what its lanes cost and found (REQ-LANE-006): lanes
     /// run (ended done, capped or read-only), the tokens they reported,
     /// findings accepted (and not rejected since), reopened after fixed, and
     /// the clean streak. Sorted by repository.
-    pub async fn repo_stats(&self) -> Vec<super::views::RepoStats> {
+    pub async fn repo_stats(&self) -> Result<Vec<super::views::RepoStats>, sqlx::Error> {
         let lanes: Vec<(String, i64, i64)> = sqlx::query_as(
             "SELECT repo, COUNT(*), COALESCE(SUM(tokens), 0) FROM lanes WHERE status IN ('done', 'capped', 'read-only') GROUP BY repo ORDER BY repo",
         )
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let found: Vec<(String, i64, i64)> = sqlx::query_as(
             "SELECT repo, SUM(CASE WHEN accepted_at IS NOT NULL AND status != 'rejected' THEN 1 ELSE 0 END), COALESCE(SUM(reopened), 0) FROM lane_findings GROUP BY repo",
         )
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let mut out = vec![];
         for (repo, n, tokens) in lanes {
             let (accepted, reopened) = found
@@ -591,7 +579,7 @@ impl Store {
                 .find(|f| f.0 == repo)
                 .map(|f| (f.1, f.2))
                 .unwrap_or((0, 0));
-            let streak = self.streak(&repo).await;
+            let streak = self.streak(&repo).await?;
             out.push(super::views::RepoStats {
                 repo,
                 lanes: n,
@@ -601,7 +589,7 @@ impl Store {
                 streak,
             });
         }
-        out
+        Ok(out)
     }
 
     /// The fleet's numbers for the 4-week kill criteria (REQ-LANE-007).
@@ -657,7 +645,7 @@ impl Store {
     }
 
     /// The lanes, newest first.
-    pub async fn lanes(&self, limit: i64) -> Vec<Lane> {
+    pub async fn lanes(&self, limit: i64) -> Result<Vec<Lane>, sqlx::Error> {
         sqlx::query_as::<_, Lane>(concat!(
             "SELECT ",
             lane_cols!(),
@@ -666,7 +654,6 @@ impl Store {
         .bind(limit)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default()
     }
 
     /// The shadow lanes of `repo`.
@@ -753,7 +740,7 @@ impl Store {
         evidence: Option<&super::Evidence>,
         now: i64,
     ) -> Result<Finding, Refused> {
-        let f = self.finding(id).await.ok_or(Refused::NotFound)?;
+        let f = self.finding(id).await?;
         let from = FindingStatus::parse(&f.status).ok_or(Refused::Db)?;
         let to = action
             .next(from)
@@ -792,18 +779,17 @@ impl Store {
         }
         event(&mut tx, id, from.as_str(), to.as_str(), by, now).await?;
         tx.commit().await.map_err(db)?;
-        self.finding(id).await.ok_or(Refused::NotFound)
+        self.finding(id).await
     }
 
     /// Every change of one finding, oldest first: (at, from, to, by).
-    pub async fn events(&self, id: i64) -> Vec<(i64, String, String, String)> {
+    pub async fn events(&self, id: i64) -> Result<Vec<(i64, String, String, String)>, sqlx::Error> {
         sqlx::query_as(
             "SELECT at, from_status, to_status, by FROM lane_finding_events WHERE finding_id = ? ORDER BY rowid",
         )
         .bind(id)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default()
     }
 }
 

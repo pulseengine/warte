@@ -88,6 +88,12 @@ fn age(s: i64) -> String {
 pub fn text(items: &[Value]) -> String {
     let mut out = String::new();
     for i in items {
+        if i["kind"] == crate::daynote::INBOX_KIND {
+            out.push_str(
+                "questions: the weekly questions wait for your answer: warte agent week-answer --help\n",
+            );
+            continue;
+        }
         // REQ-ROUTE-007: no answer; it leaves when a runner takes the jobs
         if i["kind"] == super::stuck::KIND {
             out.push_str(&format!(
@@ -169,7 +175,7 @@ pub fn text(items: &[Value]) -> String {
 
 pub async fn inbox(conn: AgentConn, kinds: Vec<String>, format: &str) -> i32 {
     let body = if kinds.is_empty() {
-        serde_json::json!({})
+        serde_json::json!({ "kinds": super::INBOX_KINDS })
     } else {
         serde_json::json!({ "kinds": kinds })
     };

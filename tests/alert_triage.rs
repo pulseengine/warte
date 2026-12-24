@@ -251,7 +251,7 @@ async fn a_verdict_is_taken_once_and_unknown_alerts_are_refused() {
     let s = store().await;
     let a = opened("queue:x", 1);
     let id = record(&s, &a).await;
-    assert_eq!(s.pending(T).await.len(), 1);
+    assert_eq!(s.pending(T).await.unwrap().len(), 1);
     assert!(s.verdict(&id, Verdict::Real, "r", "m", T).await.is_ok());
     assert_eq!(
         s.verdict(&id, Verdict::Noise, "r", "m", T).await,
@@ -261,10 +261,10 @@ async fn a_verdict_is_taken_once_and_unknown_alerts_are_refused() {
         s.verdict("nope", Verdict::Noise, "r", "m", T).await,
         Err(warte::alerttriage::VerdictError::NotFound)
     );
-    assert!(s.pending(T).await.is_empty());
+    assert!(s.pending(T).await.unwrap().is_empty());
     // the owner may change their mind
-    assert!(s.owner(&id, Verdict::Noise, "u1", T).await);
-    assert!(s.owner(&id, Verdict::Real, "u1", T).await);
-    assert!(!s.owner("nope", Verdict::Real, "u1", T).await);
-    assert_eq!(s.rows(T - 1).await[0].owner, Some(Verdict::Real));
+    assert!(s.owner(&id, Verdict::Noise, "u1", T).await.unwrap());
+    assert!(s.owner(&id, Verdict::Real, "u1", T).await.unwrap());
+    assert!(!s.owner("nope", Verdict::Real, "u1", T).await.unwrap());
+    assert_eq!(s.rows(T - 1).await.unwrap()[0].owner, Some(Verdict::Real));
 }

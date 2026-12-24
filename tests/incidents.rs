@@ -404,7 +404,7 @@ async fn the_api_overview_and_alerts_show_a_shared_incident() {
             .any(|d| d.key == "shared-incident:resolver:archive.ubuntu.com"),
         "{found:?}"
     );
-    let app = warte::server::build_router(state);
+    let app = warte::server::build_router(state.clone());
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -426,4 +426,51 @@ async fn the_api_overview_and_alerts_show_a_shared_incident() {
         .await
         .unwrap();
     assert!(ov.contains("<h3>Shared incidents</h3>"), "{ov}");
+
+    // the ledger's day files cannot be read: a directory is in their place.
+    // The page and the API say so, and no alert closes (REQ-OWNERACT-032)
+    let ledger = hub_dir.join("ledger");
+    let kept = dir.path().join("kept");
+    std::fs::rename(&ledger, &kept).unwrap();
+    for f in std::fs::read_dir(&kept).unwrap() {
+        std::fs::create_dir_all(ledger.join(f.unwrap().file_name())).unwrap();
+    }
+    let read = |path: &str| {
+        let url = format!("{base}{path}");
+        async move {
+            let r = warte::tls::get(url).await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let again = || async {
+        let i = state.incidents.as_ref().unwrap();
+        i.refresh(state.hub.as_ref().unwrap(), now).await;
+        warte::dashboard::fleet::host_detected(&state, &warte::names::Names::All, now)
+            .iter()
+            .any(|d| d.key == "shared-incident:resolver:archive.ubuntu.com")
+    };
+    assert!(again().await, "the alert stays");
+    let (code, b) = read("/api/incidents").await;
+    assert!(code == 503 && b.contains("can't be read"), "{code} {b}");
+    let ov = read("/api/dashboard/overview-partial").await.1;
+    assert!(
+        ov.contains(r#"<h3>Shared incidents</h3><p class="empty">The CI ledger can't be read"#),
+        "{ov}"
+    );
+    // Outages: the incident may be missing, also after a restart without one
+    const MISSING: &str = "an incident that several repositories share may be missing here";
+    const OUTAGES: &str = "/api/dashboard/outages-partial";
+    assert!(read(OUTAGES).await.1.contains(MISSING));
+    let none = warte::dashboard::fleet::host_incidents(&[], true);
+    assert!(
+        none.contains(MISSING) && !none.contains("all clear"),
+        "{none}"
+    );
+    let clear = warte::dashboard::fleet::host_incidents(&[], false);
+    assert!(clear.contains("all clear") && !clear.contains(MISSING));
+    std::fs::remove_dir_all(&ledger).unwrap();
+    std::fs::rename(&kept, &ledger).unwrap();
+    assert!(again().await);
+    assert_eq!(read("/api/incidents").await.0, 200);
+    assert!(!read(OUTAGES).await.1.contains(MISSING));
 }

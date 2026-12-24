@@ -48,9 +48,9 @@ pub struct AuthConfig {
     /// Extra PEM roots for the provider's TLS, e.g. a LAN CA.
     #[serde(default)]
     pub ca_bundle: Option<std::path::PathBuf>,
-    /// Everything that needs a login needs the owner role (REQ-AUTH-006).
-    /// Off by default: every login with a warte role reads the signed-in
-    /// views.
+    /// Close to other logins what [`OPEN_TO_LOGINS`] opens to them, so that
+    /// everything that needs a login needs the owner role (REQ-AUTH-006). Off
+    /// by default.
     #[serde(default)]
     pub owner_only: bool,
 }
@@ -605,15 +605,16 @@ impl Login {
 pub enum Class {
     /// Fleet status: anyone on the LAN.
     Public,
-    /// Personal or team data: a login.
+    /// The owner's login, or any login where [`OPEN_TO_LOGINS`] says so.
     SignedIn,
-    /// A login, or a warte agent token carrying this right (a scheduled job
+    /// The same, or a warte agent token carrying this right (a scheduled job
     /// that reads what it writes back).
     SignedInOrRight(&'static str),
 }
 
-/// Read routes (GET) a login is needed for. Every other GET route is public;
-/// tests/auth.rs fails when a route is in neither list.
+/// Read routes (GET) a login is needed for: the owner's, unless
+/// [`OPEN_TO_LOGINS`] names them (REQ-AUTH-008). tests/auth.rs fails when a
+/// route is in no list; until it is in one it is the owner's too.
 pub const SIGNED_IN: &[&str] = &[
     "/api/costs",
     "/api/operator",
@@ -626,6 +627,7 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/dashboard/attention-partial",
     "/api/dashboard/owner-actions-partial",
     "/api/dashboard/decisions-partial",
+    "/api/dashboard/day-note-partial",
     "/api/dashboard/seams-partial",
     "/api/dashboard/reviews-partial",
     "/api/dashboard/outside-partial",
@@ -650,19 +652,17 @@ pub const SIGNED_IN: &[&str] = &[
     "/api/dashboard/friction-partial",
     "/api/dashboard/health-partial",
     "/workflow-changes",
-    // adversarial lanes and findings; confidential text for the owner only
+    // adversarial lanes and findings
     "/api/lanes",
     "/workflow-changes/enrol",
 ];
 
-/// Signed-in routes that only the owner role reads, whatever `owner_only`
-/// says (REQ-PRREVIEW-006).
-pub const OWNER: &[&str] = &[
-    "/api/reviews",
-    "/api/dashboard/reviews-partial",
-    "/api/outside",
-    "/api/dashboard/outside-partial",
-];
+/// Pages are for the owner only unless opened by name: the routes of
+/// [`SIGNED_IN`] and [`SIGNED_IN_OR_RIGHT`] that a login without the owner
+/// role reads too, each with the reason (REQ-AUTH-008). With `owner_only` it
+/// opens nothing. Empty: such a login signs in and out and reads what
+/// [`PUBLIC`] opens to everybody.
+pub const OPEN_TO_LOGINS: &[(&str, &str)] = &[];
 
 /// Signed-in routes that show free text or every repository, so the name
 /// rule cannot sort them (REQ-NAMES-002). Without `[auth]` only a warte bound
@@ -710,62 +710,80 @@ pub const SIGNED_IN_OR_RIGHT: &[(&str, &str)] = &[
     ("/api/news/sources", "news:write"),
 ];
 
-/// Read routes that stay open with `[auth]` (fleet status).
-pub const PUBLIC: &[&str] = &[
-    "/",
-    "/dashboard.css",
-    "/htmx.min.js",
-    "/idle.js",
-    "/airport.js",
-    // REQ-DISPLAY-001: the wall display's page; it holds no data
-    "/display",
-    "/auth/login",
-    "/auth/callback",
-    "/auth/logout",
-    "/api/me",
-    "/api/health",
-    "/api/admission",
-    "/api/eta",
-    "/api/queue",
+/// Read routes that are open to everybody with `[auth]`, and why.
+pub const PUBLIC: &[(&str, &str)] = &[
+    ("/", "the page's shell, without data"),
+    ("/dashboard.css", "a static file"),
+    ("/htmx.min.js", "a static file"),
+    ("/idle.js", "a static file"),
+    ("/airport.js", "a static file"),
+    // REQ-DISPLAY-001
+    ("/display", "the wall display's page, without data"),
+    ("/auth/login", "to sign in"),
+    ("/auth/callback", "to sign in"),
+    ("/auth/logout", "to sign out"),
+    ("/api/me", "who is signed in: the caller alone"),
+    ("/api/health", "whether warte runs"),
+    ("/api/admission", "agents ask before a pull request"),
+    ("/api/eta", "agents ask when CI is done"),
+    ("/api/queue", "fleet status: the queue"),
     // REQ-QUEUE-004: repo, PR number, head SHA, run id, attempt, pool and time
-    "/api/requeue",
-    "/api/watch",
-    "/api/status.md",
-    "/api/report",
-    "/api/report.md",
-    "/api/pressure",
-    "/api/forecast",
-    "/api/canaries",
-    "/api/expiry",
-    "/api/ci-health",
-    "/api/runner-usage",
-    "/api/incidents",
-    "/api/fleet",
-    "/api/jobs",
-    "/api/machines",
-    "/api/history/fleet",
-    "/api/history/machines",
-    "/api/history/machines/{host}/metrics",
-    "/api/history/machines/{host}/series",
-    "/api/openapi.json",
-    "/api/compliance",
-    "/api/north-star",
-    "/api/dashboard/overview",
-    "/api/dashboard/overview-partial",
-    "/api/dashboard/machines-partial",
-    "/api/dashboard/machine-history-partial",
-    "/api/dashboard/jobs-partial",
-    "/api/dashboard/compliance-partial",
-    // REQ-DASH-019: counts and view names only, of public views
-    "/api/dashboard/nav-state",
-    // REQ-NS-005: public, like the North Star and /api/north-star
-    "/api/dashboard/north-star-partial",
-    "/api/dashboard/queue-partial",
-    "/api/dashboard/ci-history-partial",
-    "/api/dashboard/critical-path-partial",
-    "/api/dashboard/resources-partial",
-    "/api/dashboard/outages-partial",
-    "/api/dashboard/schedule-partial",
+    ("/api/requeue", "agents ask whether to queue again"),
+    ("/api/watch", "agents wait for their CI"),
+    ("/api/status.md", "fleet status as text"),
+    ("/api/report", "fleet status: the month's jobs"),
+    ("/api/report.md", "fleet status: the month's jobs"),
+    ("/api/pressure", "agents ask before heavy work"),
+    ("/api/forecast", "fleet status: what reaches its limit"),
+    ("/api/canaries", "fleet status: the canary jobs"),
+    ("/api/expiry", "fleet status: what ends soon"),
+    ("/api/ci-health", "fleet status: CI this week"),
+    ("/api/runner-usage", "fleet status: the runners' hours"),
+    ("/api/incidents", "fleet status: one cause in several jobs"),
+    ("/api/fleet", "fleet status: the configured machines"),
+    ("/api/jobs", "fleet status: the scheduled jobs"),
+    ("/api/machines", "fleet status: the machines"),
+    ("/api/history/fleet", "fleet status over time"),
+    ("/api/history/machines", "fleet status over time"),
+    (
+        "/api/history/machines/{host}/metrics",
+        "fleet status over time",
+    ),
+    (
+        "/api/history/machines/{host}/series",
+        "fleet status over time",
+    ),
+    ("/api/openapi.json", "the API's description"),
+    ("/api/compliance", "fleet status: the repositories' rules"),
+    ("/api/north-star", "published on the website too"),
+    ("/api/dashboard/overview", "fleet status: counts"),
+    ("/api/dashboard/overview-partial", "fleet status"),
+    ("/api/dashboard/machines-partial", "as /api/machines"),
+    (
+        "/api/dashboard/machine-history-partial",
+        "as /api/history/machines",
+    ),
+    ("/api/dashboard/jobs-partial", "as /api/jobs"),
+    ("/api/dashboard/compliance-partial", "as /api/compliance"),
+    // REQ-DASH-019
+    (
+        "/api/dashboard/nav-state",
+        "the menu: view names and counts of open views",
+    ),
+    // REQ-NS-005
+    ("/api/dashboard/north-star-partial", "as /api/north-star"),
+    ("/api/dashboard/queue-partial", "as /api/queue"),
+    ("/api/dashboard/ci-history-partial", "as /api/report"),
+    ("/api/dashboard/critical-path-partial", "as /api/queue"),
+    (
+        "/api/dashboard/resources-partial",
+        "fleet status: the boards",
+    ),
+    ("/api/dashboard/outages-partial", "fleet status: outages"),
+    (
+        "/api/dashboard/schedule-partial",
+        "fleet status: the schedule",
+    ),
 ];
 
 fn matches(pattern: &str, path: &str) -> bool {
@@ -777,10 +795,10 @@ fn matches(pattern: &str, path: &str) -> bool {
             .all(|(p, s)| (p.starts_with('{') && p.ends_with('}') && !s.is_empty()) || p == s)
 }
 
-/// The class of a GET path. Unknown paths are signed-in: a route added
+/// The class of a GET path. Unknown paths are the owner's: a route added
 /// without a class fails closed (and the test names it).
 pub fn class_of(path: &str) -> Class {
-    if PUBLIC.iter().any(|p| matches(p, path)) {
+    if PUBLIC.iter().any(|(p, _)| matches(p, path)) {
         return Class::Public;
     }
     if let Some((_, r)) = SIGNED_IN_OR_RIGHT.iter().find(|(p, _)| matches(p, path)) {
@@ -841,9 +859,15 @@ fn deny(path: &str, code: StatusCode) -> Response {
         .into_response()
 }
 
+/// Whether the owner role alone reads this route, of those that need a login:
+/// yes, unless it is opened by name.
+pub fn owner_alone(path: &str, owner_only: bool) -> bool {
+    owner_only || !OPEN_TO_LOGINS.iter().any(|(p, _)| matches(p, path))
+}
+
 /// The refusal for a person without the owner role, where one is needed.
 fn owner_needed(l: &Login, path: &str, who: &Identity) -> Option<Response> {
-    if who.role == Role::Owner || !(l.cfg.owner_only || OWNER.contains(&path)) {
+    if who.role == Role::Owner || !owner_alone(path, l.cfg.owner_only) {
         return None;
     }
     let says = "Only the owner sees this.";

@@ -373,6 +373,18 @@ test.describe("A Done that warte still holds", () => {
     await expect(card.locator(".oa-form textarea")).toHaveValue("stale info");
   });
 
+  test("an answer that was not saved says so after a reload and keeps the note", async ({ page }) => {
+    const sent = posts(page);
+    const mark = ` data-id="${id}" data-unsaved="Not saved. Press Done again." data-note="stale info"`;
+    await open(page, PAGE.replace(` data-id="${id}"`, mark));
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    const card = page.locator(`li.owner-action[data-id="${id}"]`);
+    await expect(card.locator(".status.err")).toHaveText("Not saved. Press Done again.");
+    await card.locator("button[data-done]").click();
+    await expect(card.locator(".oa-form textarea")).toHaveValue("stale info");
+    expect(sent).toEqual([]);
+  });
+
   test("a countdown whose card left the page sends nothing", async ({ page }) => {
     const sent = posts(page);
     await page.clock.install();

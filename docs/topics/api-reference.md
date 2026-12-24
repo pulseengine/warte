@@ -63,7 +63,8 @@ A token carries the default agent rights (`agents:register`, `agents:data`,
   `[auth]`, `GET /api/agents/{id}/data` and `GET /api/access/list/{agent}` need a
   warte token holding `agents:read`: `401` without a valid token, `403` without the
   right. Data and access lists answer only for the token's own agent unless
-  it also holds `agents:any`. With `[auth]` a login opens them as before.
+  it also holds `agents:any`. With `[auth]` the owner's login opens them too; another login
+  gets `403`.
 - `--valid-hours` is 1 to 8760; the default is 24.
 - The signing seed is a file, `token-seed` next to the CA key
   (`<state-dir>/token-seed`) unless `token_seed_path` in `warte.toml` or
@@ -181,12 +182,25 @@ revision replaced by a newer one.
 POST /api/agents/{name}/owner-actions        # right owner_actions:write (or agents:data); owner-action.v1, v2 or v3
 POST /api/agents/{name}/owner-actions/list   # right owner_actions:write (or agents:data); its own items, stale ones included
 POST /api/agents/{name}/owner-actions/withdraw  {"id", "reason"}  # same rights; its own item only (REQ-OWNERACT-019)
-GET  /api/owner-actions                      # signed-in; open items with state and waiting_on, stale ones left out
+GET  /api/owner-actions                      # the owner; open items with state and waiting_on, stale ones left out
 POST /api/owner-actions/done  {"id": "...", "outcome"?: "done"|"failed", "note"?: "..."}  # the owner, this origin, the session's CSRF token
 ```
 
 The agent routes are bound to the token's own agent name. See
 `warte docs owner-actions` for the shapes, the conditions and the states.
+When warte can't read its database, `GET /api/owner-actions`, `GET /api/glance`,
+`/glance`, `GET /api/lanes` and `/workflow-changes` answer 503, never an empty
+list (REQ-OWNERACT-032). The agent routes above do the same, and so do
+`answers/wait`, `findings`, `workflow-changes`, `workflow-push/claim`,
+`workflow-push/report` and `inbox`. A push
+report, an approval or a refusal warte can't store gets 503 too, and so do
+`rerun`, `decisions/recorded` and `workflow-push/bundle` when a read they need
+fails.
+
+When a day file of the CI ledger can't be read, `GET /api/owner-actions`,
+`/api/glance`, `/api/ci-health`, `/api/ci-flaky`, `/api/runner-usage`,
+`/api/incidents` and `/api/report` answer 503. `GET /api/queue` still answers,
+with `"not_acquired_unread": true` beside the empty `not_acquired`.
 
 ## Waiting for an answer (REQ-DECIDE-011)
 
@@ -264,9 +278,8 @@ commits were pushed after that review, and done when approved, green and
 mergeable. Order: re-reviews first, then the longest waiting, done ones last.
 A failed scan keeps the last list and says why, never with the token.
 
-PR titles and authors are private work data: with `[auth]` only a signed-in
-user reads them; without it, only a warte bound to loopback (`401`
-otherwise). The CI menu shows them as My queue.
+PR titles and authors are private work data: with `[auth]` only the owner
+reads them; without it, only a warte bound to loopback (`401` otherwise). The CI menu shows them as My queue.
 
 ### Several hosts, assignments and mentions (REQ-PRREVIEW-002)
 
@@ -393,7 +406,7 @@ else. warte checks the schema string and the fields it renders, at most
 2 MiB, and keeps the latest; `422` names the broken field. The views render
 only what was posted and compute nothing: Compliance, Seams shows every seam
 with its status, provider, consumers, violations, warnings and open
-questions, violations first, stale after 8 days. Signed-in only, because the
+questions, violations first, stale after 8 days. The owner only, because the
 reports cover private repositories; without `[auth]` the view shows nothing.
 
 ## Night glance (REQ-GLANCE-001)
@@ -404,7 +417,8 @@ GET /glance
 ```
 
 Whether anything needs the owner now, as JSON or one phone-sized page.
-Signed-in only, since it reads notices; without `[auth]` both are `401`.
+The owner only, since it reads notices (`403` for another login); without
+`[auth]` both are `401`.
 `verdict` is `needs-you` when `items` holds anything, one per: an open
 `needs-decision` notice tagged with an always-open kind (default `security`
 and `red-main`, set with `[glance] always_open` to mirror the notice client's
@@ -431,7 +445,7 @@ GET /api/dashboard/nav-state        # the menu: views hidden while empty, counts
 ```
 
 The menu (v1.6.41, REQ-DASH-019) has five groups: Now (North Star, Overview,
-Outages, Briefing), CI (Queue, Airport, CI history, Critical Path, Jobs,
+Outages, Briefing, Automatic report), CI (Queue, Airport, CI history, Critical Path, Jobs,
 Resources, Schedule, Ask), Machines (Machines, Health), Agents (Agents, Costs,
 Skills, Friction, Artifacts) and Compliance. The open group's views form the
 second row; a group opens on its first view, and the page with no view in the
@@ -624,9 +638,8 @@ GET /api/architecture
 The `[architecture] file`, checked against `architecture.v1`: `architecture`
 (the document), `crossings` (connection id to whether it crosses a trust
 zone) and `findings` (zone crossings without authentication or encryption).
-With a login it needs a signed-in user; without one, a warte token holding
-`architecture:read`; otherwise `401`, and `403` for a token without the
-right. `404` without `[architecture]`, `422` with `errors` when the file does
+It needs the owner's login or a warte token holding `architecture:read`;
+otherwise `401`, and `403` for another login or a token without the right. `404` without `[architecture]`, `422` with `errors` when the file does
 not check out. The contract and the checks: `warte docs architecture-view`.
 
 ## Attention schedule (REQ-ATTN-001)
@@ -642,14 +655,14 @@ the shape of pulseengine.eu's `attention.schema.json` (schema_version 1),
 which the notice client reads before its cached copy, its local file and its
 defaults.
 
-- `GET`: a signed-in user reads their own. A warte token holding
+- `GET`: the owner reads their own. A warte token holding
   `agents:read` reads the schedule of the person its agent works for, named
   at mint time with `warte token mint <agent> --right agents:read --owner
   <subject>` (the subject is shown in the app under My hours). `404` when no
   schedule is set or the token names no owner, so the client keeps its local
-  file; `401` with neither a login nor a token; `403` for a token without
-  `agents:read`.
-- `PUT`: only a signed-in user, for their own schedule, from this server's
+  file; `401` with neither a login nor a token; `403` for a login without the
+  owner role or a token without `agents:read`.
+- `PUT`: only a login with the owner role, for its own schedule, from this server's
   origin with the session's CSRF token in `X-Warte-CSRF` (the My hours panel
   sends both); otherwise `403`. A token never writes a schedule. The body is
   validated before anything is stored: HH:MM spans, `from` different from
@@ -813,7 +826,7 @@ POST /api/agents/{name}/workflow-push/report    {"item": N, ...}      # right pu
 The owner's writes need a login, this origin and the session's CSRF token:
 `POST /api/workflow-changes/challenge`, `/approve` (a WebAuthn assertion),
 `/refuse` and `/enrol` (shows configuration lines, stores nothing). The pages
-are `/workflow-changes` and `/workflow-changes/enrol`.
+are `/workflow-changes` and `/workflow-changes/enrol`, for the owner only.
 
 ## Adversarial review lanes (REQ-LANE-001..005)
 
@@ -828,7 +841,7 @@ POST /api/lanes/{id}/report                      # right lanes:run; once (409 af
 POST /api/agents/{name}/findings                 # right lanes:findings; its repositories' findings, confidential included
 POST /api/agents/{name}/findings/accept  {"id"}  # right lanes:findings; the repository assigned to the agent
 POST /api/agents/{name}/findings/fixed   {"id", "commit", "test", "red_run", "green_run"}
-GET  /api/lanes                                  # signed in; a confidential finding's text for the owner only
+GET  /api/lanes                                  # the owner
 ```
 
 The owner's writes need a login, this origin and the session's CSRF token:
@@ -874,3 +887,27 @@ whole snapshot carries raw log lines; the telemetry link and the timers are on t
 Health view. `warte hub`, the standalone ground station, still serves the old API
 on its own port (`warte docs ground-station`).
 
+## The briefing (REQ-DAYNOTE-001 to 004)
+
+| Route | Right | What it does |
+|---|---|---|
+| `POST /api/agents/{id}/day-note` | `day_note:write` | writes the day's lines: `{"lines": ["..."], "valid_h": 36}`, 1 to 5 lines of at most 200 characters; 429 after 20 a day |
+| `POST /api/agents/{id}/day-note/goal` | `day_note:write` | proposes the shared goal: `{"text": "..."}`; only the owner confirms it; 429 after 20 a day |
+| `POST /api/agents/{id}/day-note/ask` | `day_note:write` | asks the weekly questions; 409 unless `without_ok` is on |
+| `POST /api/agents/{id}/day-note/read` | `agents:data` | the confirmed goal, the newest sent note, the open questions, and whether the next release is wanted. With `{"goal_seen": <version>}` it records that the agent printed that goal; 409 when it is not in force |
+| `POST /api/agents/{id}/next-release` | `agents:data` | `{"release", "ready", "total", "goal", "goal_reached"}`, as rivet has them, the goal itself not counted; `goal` and `goal_reached` are optional; 429 after 20 changes a day |
+| `POST /api/agents/{id}/week-answer` | `agents:data` | `{"closer", "next", "stop", "wrong"}`, at most 600 characters each, at most 10 versions a week |
+| `POST /api/agents/{id}/week-answers/read` | `week_answers:read` | the newest round with each agent's newest answers, and under `agents` each agent's goal version, next release and answer state |
+| `POST /api/day-note` | the owner's sign-in | write, confirm, refuse or ask, from the Briefing page |
+
+Nothing an agent writes goes out without the owner unless the configuration
+says so, and then only the daily lines and the weekly questions:
+
+```toml
+[day_note]
+without_ok = true   # default: false
+```
+
+A note goes to every agent, so it must not name a private repository. warte
+marks the ones it knows before the owner says yes, and refuses none: a refusal
+would tell the writer which names exist. With `without_ok` nobody looks first.

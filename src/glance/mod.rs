@@ -181,30 +181,44 @@ pub fn glance(i: &Inputs) -> Glance {
 type RunsOf = BTreeMap<(u64, u32), (i64, bool)>;
 
 /// (repository, tag) whose latest release run failed: workflows named
-/// release, run on a pushed tag, judged by the newest run per tag (a rerun
-/// that went green clears it).
-pub fn failed_releases(recs: &[crate::hub::model::JobRecord]) -> Vec<(String, String)> {
-    // (repo, tag) -> run -> (created, failed?)
-    let mut runs: BTreeMap<(&str, &str), RunsOf> = BTreeMap::new();
+/// release, run on a pushed tag, judged by the newest run per workflow and
+/// tag (a rerun that went green clears it, another workflow does not).
+///
+/// `known` holds the tags routing looked up for records that came without one
+/// (REQ-ROUTE-012). GitHub names a branch and a tag in the same field, so a
+/// run on the repository's default branch is left out: that is a red main.
+pub fn failed_releases(
+    recs: &[crate::hub::model::JobRecord],
+    known: &crate::routing::place::Branches,
+    defaults: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    // (repo, tag, workflow) -> run -> (created, failed?)
+    let mut runs: BTreeMap<(&str, &str, &str), RunsOf> = BTreeMap::new();
     for r in recs {
-        let Some(tag) = r.br.as_deref() else { continue };
+        let tag = r.br.as_deref().or(known.get(&r.run).map(String::as_str));
+        // an empty name is a run GitHub no longer has
+        let main = defaults.get(&r.repo).map_or("main", String::as_str);
+        let Some(tag) = tag.filter(|t| !t.is_empty() && *t != main) else {
+            continue;
+        };
         if !r.wf.to_ascii_lowercase().contains("release") || r.ev != "push" {
             continue;
         }
         let e = runs
-            .entry((r.repo.as_str(), tag))
+            .entry((r.repo.as_str(), tag, r.wf.as_str()))
             .or_default()
             .entry((r.run, r.att))
             .or_insert((r.c, false));
         e.0 = e.0.max(r.c);
         e.1 |= matches!(r.r.as_str(), "failure" | "timed_out" | "startup_failure");
     }
-    runs.into_iter()
-        .filter_map(|((repo, tag), by_run)| {
-            let latest = by_run.values().max_by_key(|(c, _)| *c)?;
-            latest.1.then(|| (repo.to_string(), tag.to_string()))
-        })
-        .collect()
+    let failed = runs.into_iter().filter_map(|((repo, tag, _), by_run)| {
+        let latest = by_run.values().max_by_key(|(c, _)| *c)?;
+        latest.1.then(|| (repo.to_string(), tag.to_string()))
+    });
+    // two workflows of one tag are one failed release
+    let once: std::collections::BTreeSet<_> = failed.collect();
+    once.into_iter().collect()
 }
 
 /// The glance as one phone-sized page.

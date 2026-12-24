@@ -45,12 +45,23 @@ impl HubLedger {
             ids: HashSet::new(),
             stored: BTreeMap::new(),
         };
-        for e in fs::read_dir(&h.dir).into_iter().flatten().flatten() {
+        let files = fs::read_dir(&h.dir).map_err(|e| format!("{}: {e}", h.dir.display()))?;
+        for e in files.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Some(day) = name.strip_suffix(".jsonl") else {
                 continue;
             };
-            for r in read_day(&h.dir, day) {
+            let recs = match read_day(&h.dir, day) {
+                Ok(r) => r,
+                Err(e) => {
+                    // listed all the same, so a later read of this day fails
+                    // instead of leaving the day out
+                    tracing::error!(day, error = %e, "a ledger day cannot be read");
+                    h.stored.entry(day.to_string()).or_default();
+                    continue;
+                }
+            };
+            for r in recs {
                 if h.ids.insert(r.id) {
                     let s = h.stored.entry(day.to_string()).or_default();
                     s.0 += 1;
@@ -98,12 +109,9 @@ impl HubLedger {
         n
     }
 
-    pub fn month(&self, month: &str) -> Vec<JobRecord> {
-        self.stored
-            .keys()
-            .filter(|d| d.starts_with(month))
-            .flat_map(|d| read_day(&self.dir, d))
-            .collect()
+    pub fn month(&self, month: &str) -> std::io::Result<Vec<JobRecord>> {
+        let days = self.stored.keys().filter(|d| d.starts_with(month));
+        read_days(&self.dir, days)
     }
 
     /// The ledger directory and the stored days in `from..=until`
@@ -122,14 +130,31 @@ impl HubLedger {
     }
 }
 
-/// The records of one ledger day file.
-pub fn read_day(dir: &std::path::Path, day: &str) -> Vec<JobRecord> {
-    fs::read_to_string(dir.join(format!("{day}.jsonl")))
-        .unwrap_or_default()
+/// The records of one ledger day file. A line that does not parse is left
+/// out and a day without a file is empty; a file that cannot be read is an
+/// error, never a day without jobs (REQ-OWNERACT-032).
+pub fn read_day(dir: &std::path::Path, day: &str) -> std::io::Result<Vec<JobRecord>> {
+    let b = match fs::read(dir.join(format!("{day}.jsonl"))) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        r => r?,
+    };
+    Ok(String::from_utf8_lossy(&b)
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .filter(plausible)
-        .collect()
+        .collect())
+}
+
+/// The records of these day files; an error when one cannot be read.
+pub fn read_days<'a>(
+    dir: &std::path::Path,
+    days: impl IntoIterator<Item = &'a String>,
+) -> std::io::Result<Vec<JobRecord>> {
+    let mut out = vec![];
+    for d in days {
+        out.extend(read_day(dir, d)?);
+    }
+    Ok(out)
 }
 
 /// warte addition (not in the original hub): ledger records arrive over UDP whose
@@ -1027,7 +1052,7 @@ mod tests {
         assert_eq!(h.stored["2026-10-21"], (2, 1 ^ 2));
         let again = HubLedger::open(dir.to_str().unwrap()).unwrap();
         assert_eq!(again.stored["2026-10-21"], (2, 1 ^ 2), "survives a restart");
-        assert_eq!(again.month("2026-10").len(), 2);
+        assert_eq!(again.month("2026-10").unwrap().len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1061,12 +1086,40 @@ mod tests {
         assert_eq!(got, ["2026-10-31", "2026-11-15", "2026-12-01"]);
         let read: Vec<u64> = got
             .iter()
-            .flat_map(|x| read_day(&d, x))
+            .flat_map(|x| read_day(&d, x).unwrap())
             .map(|r| r.id)
             .collect();
         assert_eq!(read, [2, 3, 4]);
         assert!(h.days_between("2026-12-02", "2026-10-30").1.is_empty());
         assert_eq!(h.days_between("2026-12-02", "2026-12-02").1, ["2026-12-02"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // rivet: verifies REQ-OWNERACT-032
+    #[test]
+    fn a_day_file_that_cannot_be_read_is_an_error_also_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("warte-belt-unread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut h = HubLedger::open(dir.to_str().unwrap()).unwrap();
+        assert_eq!(h.ingest(vec![on("2026-10-30", 1), on("2026-10-31", 2)]), 2);
+        assert_eq!(h.month("2026-10").unwrap().len(), 2);
+        // a broken line, bytes that are no text included, is left out alone
+        let file = dir.join("ledger/2026-10-30.jsonl");
+        let mut b = fs::read(&file).unwrap();
+        b.extend(b"\xff\xfe{\n");
+        fs::write(&file, &b).unwrap();
+        assert_eq!(h.month("2026-10").unwrap().len(), 2);
+        // a directory in the file's place cannot be read, by any user
+        fs::rename(&file, dir.join("kept")).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(h.month("2026-10").is_err());
+        let again = HubLedger::open(dir.to_str().unwrap()).unwrap();
+        assert!(again.month("2026-10").is_err(), "the day is not left out");
+        let (d, days) = again.days_between("2026-10-30", "2026-10-31");
+        assert_eq!(days, ["2026-10-30", "2026-10-31"]);
+        assert!(read_days(&d, &days).is_err());
+        assert_eq!(read_day(&d, "2026-10-31").unwrap().len(), 1);
+        assert!(read_day(&d, "2026-10-29").unwrap().is_empty(), "no file");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1092,13 +1145,14 @@ mod tests {
         let t = std::time::Instant::now();
         let month: Vec<_> = h
             .month("2026-11")
+            .unwrap()
             .into_iter()
             .filter(|r| r.d == "2026-11-30")
             .collect();
         let old = t.elapsed();
         let t = std::time::Instant::now();
         let (d, days) = h.days_between("2026-11-30", "2026-11-30");
-        let range: Vec<_> = days.iter().flat_map(|x| read_day(&d, x)).collect();
+        let range = read_days(&d, &days).unwrap();
         let new = t.elapsed();
         assert_eq!(month.len(), range.len());
         println!(

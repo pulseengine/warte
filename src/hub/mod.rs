@@ -776,6 +776,7 @@ impl Hub {
         match month_report_blocking(self.clone(), query).await {
             Ok(b) if md => markdown(belt::markdown(&b)),
             Ok(b) => json(&b),
+            Err(e) if e == LEDGER_UNREAD => text(503, e),
             Err(e) => text(400, e),
         }
     }
@@ -783,15 +784,20 @@ impl Hub {
     /// Ledger records of the days `from..=until` (`YYYY-MM-DD`), for the
     /// briefing's CI facts (REQ-BRIEF-001). Reads only the day files in the
     /// range, after the ledger lock is released (REQ-MEM-002); call off the
-    /// async workers for long ranges.
-    pub fn ledger_days(&self, from: &str, until: &str) -> Vec<JobRecord> {
+    /// async workers for long ranges. An error when a day file cannot be
+    /// read: a missing day would read as one without failures.
+    pub fn ledger_days(&self, from: &str, until: &str) -> std::io::Result<Vec<JobRecord>> {
         let (dir, days) = lk(&self.ledger).days_between(from, until);
-        let recs = days
-            .iter()
-            .flat_map(|d| belt::read_day(&dir, d))
-            .filter(|r| r.d.as_str() >= from && r.d.as_str() <= until)
-            .collect();
-        self.names.records(recs)
+        let mut recs = belt::read_days(&dir, &days)?;
+        recs.retain(|r| r.d.as_str() >= from && r.d.as_str() <= until);
+        Ok(self.names.records(recs))
+    }
+
+    /// [`Hub::ledger_days`] off the async workers.
+    pub async fn read_ledger(&self, from: String, until: String) -> anyhow::Result<Vec<JobRecord>> {
+        let hub = self.clone();
+        let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until)).await?;
+        recs.map_err(|e| anyhow::anyhow!("the CI ledger: {e}"))
     }
 
     /// The month's report as data, for the dashboard.
@@ -803,6 +809,9 @@ impl Hub {
 async fn api_eta(State(h): State<Hub>, RawQuery(q): RawQuery) -> Response {
     h.eta_response(&q.unwrap_or_default())
 }
+
+/// Why a report is missing when a day file of the ledger cannot be read.
+pub(crate) const LEDGER_UNREAD: &str = "the CI ledger can't be read right now";
 
 fn month_report(h: &Hub, query: &str) -> Result<belt::BeltReport, &'static str> {
     let month = month_query(query)?;
@@ -833,6 +842,10 @@ fn month_report(h: &Hub, query: &str) -> Result<belt::BeltReport, &'static str> 
         let l = lk(&h.ledger);
         (l.month(&month), l.stored.clone())
     };
+    let recs = recs.map_err(|e| {
+        tracing::error!(error = %e, "the CI ledger cannot be read");
+        LEDGER_UNREAD
+    })?;
     let recs = h.names.records(recs);
     let r = belt::report(&month, &recs, &stored, &manifests, &labels);
     Ok(match h.runners.get() {

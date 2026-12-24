@@ -4,7 +4,7 @@
 //! Tokens stay in memory; errors never carry a token or the key.
 
 use super::config::WorkflowPushConfig;
-use super::merge::{Check, PullState, Required, Verdict};
+use super::merge::{Check, PullState, Verdict};
 use super::store::{self, Store};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -36,6 +36,12 @@ pub struct Service {
     pub scratch: std::path::PathBuf,
     /// (item, step) -> (token, minted_at). Memory only.
     live: Mutex<HashMap<(i64, String), (String, i64)>>,
+    /// The broker App, for read tokens only.
+    reader: Option<crate::ghtoken::GithubAppConfig>,
+    /// account -> (read token, None after a refused mint; minted_at). Memory only.
+    read_tokens: Mutex<HashMap<String, (Option<String>, i64)>>,
+    /// How many passes of the timer have ended.
+    pub passes: std::sync::atomic::AtomicU64,
     /// Serialises submits and claims so the open limits and single use hold.
     pub lock: tokio::sync::Mutex<()>,
 }
@@ -45,7 +51,15 @@ fn api_err(what: &str, status: u16) -> String {
 }
 
 impl Service {
-    pub fn new(cfg: WorkflowPushConfig, store: Store, scratch: std::path::PathBuf) -> Self {
+    pub fn new(
+        cfg: WorkflowPushConfig,
+        store: Store,
+        scratch: std::path::PathBuf,
+        reader: Option<crate::ghtoken::GithubAppConfig>,
+    ) -> Self {
+        // a token stays on the server that gave it
+        let host = |u: &str| u.trim_end_matches('/').to_ascii_lowercase();
+        let reader = reader.filter(|r| host(&r.api_base) == host(&cfg.api_base));
         Service {
             cfg,
             store,
@@ -56,6 +70,9 @@ impl Service {
                 .unwrap_or_default(),
             scratch,
             live: Mutex::new(HashMap::new()),
+            reader,
+            read_tokens: Mutex::new(HashMap::new()),
+            passes: Default::default(),
             lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -84,6 +101,73 @@ impl Service {
         resp.json()
             .await
             .map_err(|_| "GitHub's answer did not parse".to_string())
+    }
+
+    /// A token of the broker App with metadata read and nothing else, kept
+    /// for 50 minutes; a refused mint is tried again after ten. GitHub answers
+    /// reads of public repositories to any App token, at the App's hourly
+    /// limit rather than the 60 an address gets without one.
+    async fn read_token(&self, account: &str) -> Option<String> {
+        let app = self.reader.as_ref()?;
+        let now = crate::hub::now();
+        let kept = |m: &HashMap<String, (Option<String>, i64)>| {
+            let (t, at) = m.get(account)?;
+            let keep = if t.is_some() { 3000 } else { 600 };
+            (now - at < keep).then(|| t.clone())
+        };
+        if let Some(t) = kept(&self.read_tokens.lock().unwrap_or_else(|e| e.into_inner())) {
+            return t;
+        }
+        let perms = BTreeMap::from([("metadata".to_string(), "read".to_string())]);
+        let t = crate::ghtoken::installation_token_with(&self.http, app, account, perms, now).await;
+        if let Err(e) = &t {
+            tracing::warn!(%e, "no read token for workflow changes; read without one");
+        }
+        let t = t.ok();
+        self.read_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(account.to_string(), (t.clone(), now));
+        t
+    }
+
+    /// Read about a public repository: with the read token, and without one
+    /// when there is none or GitHub refuses it.
+    async fn read(&self, repo: &str, path: &str) -> Result<Value, String> {
+        let account = repo.split('/').next().unwrap_or("");
+        if let Some(t) = self.read_token(account).await {
+            if let Ok(v) = self.get(path, Some(&t)).await {
+                return Ok(v);
+            }
+        }
+        self.get(path, None).await
+    }
+
+    /// Every entry of a list. A page that cannot be read, or more than ten
+    /// full ones, is an error, never a shorter list. So is a keyed list whose
+    /// distinct entries do not add up to GitHub's total: one moved between
+    /// two pages while they were read.
+    async fn pages(&self, repo: &str, path: &str, key: Option<&str>) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        for page in 1..=10 {
+            let v = self
+                .read(repo, &format!("{path}?per_page=100&page={page}"))
+                .await?;
+            let list = key.map_or(&v, |k| &v[k]).as_array();
+            let list = list.ok_or("GitHub's answer is not the expected list")?;
+            out.extend(list.iter().cloned());
+            if list.len() < 100 {
+                if key.is_some() {
+                    let ids: std::collections::BTreeSet<i64> =
+                        out.iter().filter_map(|e| e["id"].as_i64()).collect();
+                    if v["total_count"].as_u64() != Some(ids.len() as u64) {
+                        return Err("the list changed while it was read".into());
+                    }
+                }
+                return Ok(out);
+            }
+        }
+        Err("GitHub lists more than warte reads".into())
     }
 
     /// (default branch, its head SHA) of a public repository; refuses a private one.
@@ -149,9 +233,13 @@ impl Service {
             let _ = self.revoke(&token).await;
             return Err("GitHub granted the token more than asked; refused".into());
         }
-        if !self.store.claim(item, step, now).await {
+        let claimed = self.store.try_claim(item, step, now).await;
+        if !matches!(claimed, Ok(true)) {
             let _ = self.revoke(&token).await;
-            return Err("this step was claimed before".into());
+            return Err(match claimed {
+                Ok(_) => "this step was claimed before".into(),
+                Err(_) => "warte could not store the claim".into(),
+            });
         }
         self.live
             .lock()
@@ -236,22 +324,24 @@ impl Service {
             .ok_or_else(|| "no pull request number".to_string())
     }
 
-    /// What GitHub says about the item's pull request, read without a token
-    /// (public repositories only).
+    /// What GitHub says about the item's pull request (public
+    /// repositories only).
     pub async fn pull_state(&self, item: &store::Item) -> Result<(PullState, String), String> {
         let repo = &item.repo;
         let n = item.pr.ok_or("no pull request yet")?;
-        let pr = self.get(&format!("/repos/{repo}/pulls/{n}"), None).await?;
+        let pr = self.read(repo, &format!("/repos/{repo}/pulls/{n}")).await?;
+        if pr["base"]["repo"]["private"].as_bool() != Some(false) {
+            return Err("the repository is not public".into());
+        }
+        let into = pr["base"]["ref"].as_str();
+        let into = into.ok_or("the pull request names no base branch")?;
         let head = pr["head"]["sha"].as_str().unwrap_or("").to_string();
         let node = pr["node_id"].as_str().unwrap_or("").to_string();
         let reviews = self
-            .get(
-                &format!("/repos/{repo}/pulls/{n}/reviews?per_page=100"),
-                None,
-            )
+            .pages(repo, &format!("/repos/{repo}/pulls/{n}/reviews"), None)
             .await?;
         let mut newest: BTreeMap<String, (String, String)> = BTreeMap::new();
-        for r in reviews.as_array().into_iter().flatten() {
+        for r in &reviews {
             let (Some(login), Some(state)) = (r["user"]["login"].as_str(), r["state"].as_str())
             else {
                 continue;
@@ -267,43 +357,24 @@ impl Service {
                 ),
             );
         }
+        let base = crate::owneractions::resolve::enc(&item.base_branch, true);
         let rules = self
-            .get(
-                &format!("/repos/{repo}/rules/branches/{}", item.base_branch),
-                None,
-            )
-            .await
-            .unwrap_or(Value::Null);
-        let mut required = Vec::new();
-        let mut merge_queue = false;
-        for r in rules.as_array().into_iter().flatten() {
-            match r["type"].as_str() {
-                Some("required_status_checks") => {
-                    for c in r["parameters"]["required_status_checks"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let Some(ctx) = c["context"].as_str() {
-                            required.push(Required {
-                                context: ctx.to_string(),
-                                app: c["integration_id"].as_i64().map(|i| i.to_string()),
-                            });
-                        }
-                    }
-                }
-                Some("merge_queue") => merge_queue = true,
-                _ => {}
-            }
-        }
-        let mut checks = Vec::new();
-        let runs = self
-            .get(
-                &format!("/repos/{repo}/commits/{head}/check-runs?per_page=100"),
-                None,
-            )
+            .pages(repo, &format!("/repos/{repo}/rules/branches/{base}"), None)
             .await?;
-        for c in runs["check_runs"].as_array().into_iter().flatten() {
+        let branch = self
+            .read(repo, &format!("/repos/{repo}/branches/{base}"))
+            .await?;
+        let required = super::merge::required_of(&rules, &branch)?;
+        let merge_queue = rules.iter().any(|r| r["type"] == "merge_queue");
+        let mut checks = Vec::new();
+        for c in self
+            .pages(
+                repo,
+                &format!("/repos/{repo}/commits/{head}/check-runs"),
+                Some("check_runs"),
+            )
+            .await?
+        {
             checks.push(Check {
                 name: c["name"].as_str().unwrap_or("").to_string(),
                 app: Some(
@@ -316,10 +387,14 @@ impl Service {
                 conclusion: c["conclusion"].as_str().map(String::from),
             });
         }
-        let st = self
-            .get(&format!("/repos/{repo}/commits/{head}/status"), None)
-            .await?;
-        for s in st["statuses"].as_array().into_iter().flatten() {
+        for s in self
+            .pages(
+                repo,
+                &format!("/repos/{repo}/commits/{head}/status"),
+                Some("statuses"),
+            )
+            .await?
+        {
             checks.push(Check {
                 name: s["context"].as_str().unwrap_or("").to_string(),
                 app: None,
@@ -331,6 +406,10 @@ impl Service {
             PullState {
                 head_sha: head,
                 open: pr["state"] == "open",
+                merged: pr["merged"] == true,
+                merged_by: pr["merged_by"]["login"].as_str().map(String::from),
+                base_changed: into != item.base_branch,
+                conflicts: pr["mergeable_state"] == "dirty",
                 behind: pr["mergeable_state"] == "behind",
                 merge_queue,
                 reviews: newest.into_iter().map(|(l, (s, c))| (l, s, c)).collect(),
@@ -342,16 +421,29 @@ impl Service {
     }
 
     /// Merges or enqueues, pinned to the approved SHA, with a token used for
-    /// this call only.
+    /// this call only. True when it went into the approved branch, false when
+    /// the base changed in between; an error also when the base cannot be
+    /// read afterwards, and the next pass then judges what GitHub shows.
     pub async fn merge(
         &self,
         item: &store::Item,
         how: &Verdict,
         node: &str,
         now: i64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let step = format!("{STEP_MERGE}@{now}");
         let token = self.mint(&item.repo, item.id, &step, now).await?;
+        // the base is read once more directly before the merge
+        let ready = match self.base_is_still(item).await {
+            Ok(true) if self.store.ask_merge(item.id, now).await => Ok(()),
+            Ok(true) => Err("the merge could not be recorded".to_string()),
+            Ok(false) => Err("the base branch changed after the checks were read".into()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = ready {
+            self.drop_token(item.id, &step, "warte", now).await;
+            return Err(e);
+        }
         let r = match how {
             Verdict::Merge => self
                 .http
@@ -361,8 +453,13 @@ impl Service {
                 .json(&serde_json::json!({ "sha": item.head_sha, "merge_method": "squash" }))
                 .send()
                 .await
-                .map(|r| r.status().as_u16() == 200),
-            Verdict::Enqueue => self
+                .map(|r| match r.status().as_u16() {
+                    200 => Some(true),
+                    400..=499 => Some(false),
+                    // it may have merged before it failed to say so
+                    _ => None,
+                }),
+            Verdict::Enqueue => match self
                 .http
                 .post(self.api("/graphql"))
                 .bearer_auth(&token)
@@ -372,13 +469,48 @@ impl Service {
                 }))
                 .send()
                 .await
-                .map(|r| r.status().as_u16() == 200),
-            _ => Ok(false),
+            {
+                // GraphQL refuses with 200 and a list of errors
+                Ok(r) if r.status().as_u16() == 200 => r.json::<Value>().await.map(|v| {
+                    Some(v["errors"].is_null() && v["data"]["enqueuePullRequest"].is_object())
+                }),
+                Ok(r) if r.status().is_client_error() => Ok(Some(false)),
+                Ok(_) => Ok(None),
+                Err(e) => Err(e),
+            },
+            _ => Ok(Some(false)),
         };
         self.drop_token(item.id, &step, "warte", now).await;
         match r {
-            Ok(true) => Ok(()),
-            _ => Err("GitHub refused the merge".into()),
+            Ok(Some(true)) => {
+                // and once after it (REQ-WFPUSH-008)
+                let still = self.base_is_still(item).await;
+                if still != Ok(true) {
+                    let what = format!("{}#{}", item.repo, item.pr.unwrap_or(0));
+                    tracing::error!(item = item.id, ?still, "base after the merge");
+                    let rule = match how {
+                        Verdict::Enqueue => "a queued change's base branch is not confirmed",
+                        _ => "a merged change's base branch is not confirmed",
+                    };
+                    self.store.alarm(rule, &what, now).await;
+                }
+                still
+            }
+            Ok(Some(false)) => {
+                self.store.merge_refused(item.id, now).await;
+                Err("GitHub refused the merge".into())
+            }
+            _ => Err("GitHub's answer to the merge was lost".into()),
+        }
+    }
+
+    /// Whether the pull request still goes into the branch that was approved.
+    async fn base_is_still(&self, item: &store::Item) -> Result<bool, String> {
+        let path = format!("/repos/{}/pulls/{}", item.repo, item.pr.unwrap_or(0));
+        let pr = self.read(&item.repo, &path).await?;
+        match pr["base"]["ref"].as_str() {
+            Some(b) => Ok(b == item.base_branch),
+            None => Err("the pull request names no base branch".into()),
         }
     }
 
@@ -438,7 +570,7 @@ impl Service {
     }
 
     /// Every push by the App inside a live claim's hour must be the approved
-    /// SHA to the item's branch, or the default branch after warte merged.
+    /// SHA to the item's branch, or the commit of a merge warte asked for.
     async fn reconcile(&self, now: i64) {
         let claims = self.store.live_claims(now).await;
         let mut repos: BTreeMap<String, Vec<i64>> = BTreeMap::new();
@@ -450,7 +582,7 @@ impl Service {
         let bot = format!("{}[bot]", self.cfg.app_slug);
         for (repo, items) in repos {
             let Ok(ev) = self
-                .get(&format!("/repos/{repo}/events?per_page=100"), None)
+                .read(&repo, &format!("/repos/{repo}/events?per_page=100"))
                 .await
             else {
                 continue;
@@ -479,10 +611,16 @@ impl Service {
                         let r = e["payload"]["ref"].as_str().unwrap_or("");
                         let head = e["payload"]["head"].as_str().unwrap_or("");
                         items_full.iter().any(|it| {
-                            (r == format!("refs/heads/{}", branch_of(it.id)) && head == it.head_sha)
-                                || (r == format!("refs/heads/{}", it.base_branch)
-                                    && it.state == store::MERGED)
-                        })
+                            r == format!("refs/heads/{}", branch_of(it.id)) && head == it.head_sha
+                        }) || match self.our_merge(&items_full, &e["payload"]).await {
+                            Ok(yes) => yes,
+                            // read again next pass, but not for ever
+                            Err(e) if now - at < 600 => {
+                                tracing::warn!(%repo, %e, "merge not confirmed; read again");
+                                continue;
+                            }
+                            Err(_) => false,
+                        }
                     }
                     "PullRequestEvent" | "PullRequestReviewEvent" => true,
                     "CreateEvent" => {
@@ -512,6 +650,43 @@ impl Service {
         }
     }
 
+    /// Whether `head`, pushed to `r`, is the merge of an approved change that
+    /// warte asked GitHub for. The state in the store is not enough: the
+    /// answer may have been lost, and another push may follow a merge. Nor is
+    /// GitHub's "merged": it also says that of a commit pushed directly on top
+    /// of the approved one. A squash is one commit on the old base, without
+    /// the approved commit in its history.
+    async fn our_merge(&self, items: &[store::Item], push: &Value) -> Result<bool, String> {
+        let text = |k: &str| push[k].as_str().unwrap_or("");
+        let (r, head, before) = (text("ref"), text("head"), text("before"));
+        for it in items {
+            let Some(n) = it.pr else { continue };
+            if r != format!("refs/heads/{}", it.base_branch) || !self.store.asked_merge(it.id).await
+            {
+                continue;
+            }
+            let read = |path: String| async move {
+                let path = format!("/repos/{}{path}", it.repo);
+                self.read(&it.repo, &path).await
+            };
+            let pr = read(format!("/pulls/{n}")).await?;
+            let named = pr["merged"] == true
+                && !head.is_empty()
+                && pr["merge_commit_sha"].as_str() == Some(head)
+                && pr["head"]["sha"].as_str() == Some(it.head_sha.as_str())
+                && pr["base"]["ref"].as_str() == Some(it.base_branch.as_str());
+            if !named {
+                continue;
+            }
+            let commit = read(format!("/commits/{head}")).await?;
+            let since = read(format!("/compare/{}...{head}", it.head_sha)).await?;
+            let parents = commit["parents"].as_array().map(Vec::as_slice);
+            return Ok(since["status"] == "diverged"
+                && matches!(parents, Some([p]) if p["sha"].as_str() == Some(before)));
+        }
+        Ok(false)
+    }
+
     /// Pushed items: open the PR if missing, then merge under the rule.
     async fn advance(&self, now: i64) {
         for it in self.store.in_states(&[store::PUSHED]).await {
@@ -522,19 +697,46 @@ impl Service {
                 }
                 continue;
             }
-            let Ok((pr, node)) = self.pull_state(&it).await else {
-                continue;
+            let (pr, node) = match self.pull_state(&it).await {
+                Ok(x) => x,
+                Err(e) => {
+                    tracing::warn!(item = it.id, %e, "pull request not read; tried again");
+                    continue;
+                }
             };
+            // a merge by the App, or by nobody named, that is not warte's
+            let app = format!("{}[bot]", self.cfg.app_slug);
+            if pr.merged && pr.merged_by.as_deref().is_none_or(|b| b == app) {
+                let approved = pr.head_sha == it.head_sha && !pr.base_changed;
+                if !approved || !self.store.asked_merge(it.id).await {
+                    let what = format!("{}#{}", it.repo, it.pr.unwrap_or(0));
+                    self.store
+                        .alarm("a change was merged without warte asking", &what, now)
+                        .await;
+                }
+            }
             match super::merge::verdict(&it.head_sha, &self.cfg.owner_login, &pr) {
                 v @ (Verdict::Merge | Verdict::Enqueue) => {
                     match self.merge(&it, &v, &node, now).await {
                         // Merged, or queued: the queue merges it or drops it, and
                         // either shows on GitHub, not here.
-                        Ok(()) => {
+                        Ok(true) => {
                             self.store.merged(it.id, now).await;
                         }
-                        Err(e) => tracing::warn!(item = it.id, %e, "merge refused"),
+                        Ok(false) => {
+                            let why = match v {
+                                Verdict::Enqueue => "its base branch changed after it was queued",
+                                _ => "it was merged into another branch than the approved one",
+                            };
+                            self.store
+                                .transition(it.id, store::PUSHED, store::RETURNED, Some(why))
+                                .await;
+                        }
+                        Err(e) => tracing::warn!(item = it.id, %e, "merge not confirmed"),
                     }
+                }
+                Verdict::Merged => {
+                    self.store.merged(it.id, now).await;
                 }
                 Verdict::Return(why) => {
                     self.store
@@ -553,6 +755,7 @@ pub fn spawn(s: std::sync::Arc<Service>) {
         loop {
             t.tick().await;
             s.sweep(crate::hub::now()).await;
+            s.passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     });
 }

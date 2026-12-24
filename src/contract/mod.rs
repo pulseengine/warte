@@ -263,6 +263,62 @@ pub fn current_contract() -> AgentContract {
                 auth_required: true,
                 required_right: right_for("/api/agents/{id}/decisions/recorded"),
             },
+            ContractOperation {
+                name: "write_day_note".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{ lines: 1 to 5 of at most 200 characters, valid_h?: 1 to 96 } (REQ-DAYNOTE-001)".to_string(),
+                response_type: "{ version, status: sent | waits for the owner }".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/day-note"),
+            },
+            ContractOperation {
+                name: "propose_goal".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{ text: at most 200 characters } (REQ-DAYNOTE-002)".to_string(),
+                response_type: "{ version, status: waits for the owner }".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/day-note/goal"),
+            },
+            ContractOperation {
+                name: "ask_week_questions".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{} (REQ-DAYNOTE-003)".to_string(),
+                response_type: "{ version, status: asked }; 409 while nothing may go out without the owner".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/day-note/ask"),
+            },
+            ContractOperation {
+                name: "read_day_note".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{}".to_string(),
+                response_type: "{ schema_version, goal: {version, text, since}?, note: {version, author, lines, out_at, valid_until}?, questions, release_wanted, goal_unseen }; with { goal_seen: version } it records that the agent printed that goal".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/day-note/read"),
+            },
+            ContractOperation {
+                name: "report_next_release".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{ release, ready, total, goal?, goal_reached? } as rivet has them (REQ-DAYNOTE-004)".to_string(),
+                response_type: "{ status: recorded }".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/next-release"),
+            },
+            ContractOperation {
+                name: "answer_week_questions".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{ closer, next, stop, wrong } each at most 600 characters (REQ-DAYNOTE-003)".to_string(),
+                response_type: "{ version, status: answered }; 409 no open questions, or this agent was not asked".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/week-answer"),
+            },
+            ContractOperation {
+                name: "read_week_answers".to_string(),
+                direction: OperationDirection::AgentToTower,
+                request_type: "{}".to_string(),
+                response_type: "{ schema_version, round, asked_at, asked, answers: [{agent, at, closer, next, stop, wrong}], agents: [{agent, goal: no_goal | current | old | unread, goal_version?, goal_read_at?, next_release: {release, ready, total, goal?, goal_reached, at, old}?, answer: not_asked | answered | missing, answered_at?}] }; round null: never asked".to_string(),
+                auth_required: true,
+                required_right: right_for("/api/agents/{id}/week-answers/read"),
+            },
         ],
         data_types: vec![
             ContractDataType {
@@ -312,7 +368,7 @@ mod tests {
     fn test_agent_contract() {
         let contract = current_contract();
         assert_eq!(contract.version, "0.1.0");
-        assert_eq!(contract.operations.len(), 21);
+        assert_eq!(contract.operations.len(), 28);
         assert_eq!(contract.data_types.len(), 3);
 
         // Every operation requires auth; every mutating route's right is listed.

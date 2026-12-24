@@ -789,7 +789,7 @@ pub fn ranked_view(
       var t = li.querySelector("pre.command code").textContent;
       if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () {{ s.textContent = "Copied."; }}, function () {{ s.textContent = "Copy failed; select the text."; }});
     }});
-    var done = li.querySelector("button[data-done]"), kept = "";
+    var done = li.querySelector("button[data-done]"), kept = li.dataset.note || "";
     if (done) done.addEventListener("click", function () {{
       if (li.querySelector(".oa-form")) return;
       var btns = li.querySelectorAll("button");
@@ -878,6 +878,8 @@ pub fn ranked_view(
       p.textContent = (outcome === "failed" ? "✗ Didn't work" : "✓ Done") + (noted ? " · note sent to the agent" : "") + " · it leaves the list on the next reload";
       li.appendChild(p);
     }}
+    // REQ-OWNERACT-033: said again on every load until the next press
+    if (li.dataset.unsaved) fail(li.dataset.unsaved);
     if (li.dataset.held) countdown(li.dataset.outcome, Number(li.dataset.held), false, Number(li.dataset.seq));
 {lane_js}  }});
   root.querySelectorAll("li.owner-action-closed button[data-reopen]").forEach(function (b) {{

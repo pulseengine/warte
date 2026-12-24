@@ -820,6 +820,43 @@ li.owner-action pre.command, #owner-actions pre.command { white-space: pre-wrap;
 /* the order on the page is the order that is copied (REQ-SEC-007) */
 #owner-actions pre.command code { direction: ltr; unicode-bidi: bidi-override; }
 
+/* REQ-DAYNOTE: the briefing */
+.daynote .panel { max-width: 980px; padding: 1.2rem 1.4rem; margin-bottom: 1rem; }
+.daynote h3 { margin: 0 0 .7rem; }
+.daynote h4 { margin: .8rem 0 .4rem; font: 700 1rem var(--sans); color: var(--text); }
+.daynote :is(p, li, dd, summary, label) { font-size: 1.05rem; line-height: 1.55; overflow-wrap: anywhere; }
+.daynote .dim { font-size: .95rem; }
+.dn-goal { font-size: 1.35rem !important; font-weight: 600; }
+.dn-lines { margin: .4rem 0 .8rem; padding-left: 1.3rem; }
+.dn-lines li { margin: .35rem 0; font-size: 1.125rem; }
+.dn-goals { margin: .4rem 0; padding-left: 1.3rem; }
+.dn-goals li { margin: .4rem 0; }
+.dn-wait { margin: .9rem 0 1.2rem; padding: .8rem 1.1rem; background: var(--raise); border: 1px solid var(--amber); border-radius: 8px; }
+.dn-go { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; margin: .9rem 0 .2rem; }
+.dn-go button { font: 600 1rem var(--sans); padding: .6rem 1.2rem; }
+.dn-go .dn-yes { background: var(--accent); color: #001018; border-color: var(--accent); }
+.dn-go button:disabled { opacity: .45; cursor: default; }
+.daynote details > summary { cursor: pointer; padding: .35rem 0; }
+.dn-edit { margin-top: .9rem; }
+.dn-edit label { display: block; color: var(--dim); }
+.dn-edit :is(input, textarea) { display: block; width: 100%; box-sizing: border-box; margin-top: .4rem; padding: .6rem .8rem; font: 1.05rem/1.5 var(--sans); color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.dn-agent { border-top: 1px solid var(--border); }
+.daynote dl { margin: .2rem 0 .8rem; }
+.daynote dt { color: var(--dim); font-size: .95rem; margin-top: .6rem; }
+.daynote dd { margin: 0; white-space: pre-wrap; }
+.daynote .mark { padding: .1rem .5rem; border-radius: 4px; }
+.daynote .mark.amber { background: rgba(255, 184, 77, .14); color: var(--amber); }
+.dn-table td { font-size: 1rem; }
+@media (max-width: 40rem) {
+  .dn-table thead { display: none; }
+  .dn-table :is(tbody, tr, td) { display: block; }
+  .dn-table tr { padding: .6rem 0; border-bottom: 1px solid var(--border); }
+  .dn-table td { padding: .15rem .9rem; border: 0; }
+  .dn-table td:not(:first-child)::before { content: attr(data-label) ": "; color: var(--dim); }
+}
+.dn-missing { color: var(--amber); margin-bottom: .7rem; }
+.dn-hint { margin: 0 0 1rem; padding: .7rem 1rem; border: 1px solid var(--amber); border-radius: 8px; font-size: 1.05rem; }
+
 /* My actions sublevel: one tab per section (owner feedback 2026-12-11).
    Panels hide only once the script runs, so without it all stay visible. */
 .oa-tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1rem; border-bottom: 1px solid var(--border); padding-bottom: .5rem; }

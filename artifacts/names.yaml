@@ -85,10 +85,10 @@ artifacts:
 
   - id: REQ-AUTH-006
     type: requirement
-    title: The operator can keep every signed-in view for the owner
+    title: With owner_only no page is opened to another login
     status: verified
-    release: v1.6.87
-    description: "With `owner_only = true` in `[auth]`, every read that needs a login SHALL be refused to a login without the owner role, in a session and with a provider token alike; the open pages, agent tokens with their rights and wall displays SHALL not be affected. The default SHALL be false and change nothing. My queue and Outside SHALL be for the owner role with either setting. Every read route is in one list: open, signed in, owner, or signed in or a token right; a route in none fails a test."
+    release: v1.6.88
+    description: "With `owner_only = true` in `[auth]`, every read that needs a login SHALL be refused to a login without the owner role, in a session and with a provider token alike; the open pages, agent tokens with their rights and wall displays SHALL not be affected. A part of an open page that is not for everybody SHALL follow the same rule. The default SHALL be false: then a page opened to other logins by name (REQ-AUTH-008) is open to them. Every read route is in one list: open to everybody, behind a login, or behind a login or a token right; a route in none fails a test."
     fields:
       category: security
       priority: must
@@ -97,12 +97,68 @@ artifacts:
       model: claude-opus-5-6
       timestamp: 2026-12-23T02:20:00Z
 
+  - id: REQ-AUTH-007
+    type: requirement
+    title: The texts of alerts are for the owner role
+    status: verified
+    release: v1.6.88
+    description: "The text, the key and the agent's reason of an alert may name any repository, so the Queue view and GET /api/alerts/triage/pending SHALL give them to the owner role only, or to a token holding alerts:triage. The measures and the number of alerts SHALL be for the owner role too. What an agent stored (GET /api/agents/{id}/data, alerts among it) and its access list SHALL be for the owner role and for the agent's own token."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T10:00:00Z
+
+  - id: TEST-AUTH-007
+    type: verification
+    title: An alert that names a repository, read by a member and by the owner
+    status: verified
+    release: v1.6.88
+    description: "tests/auth.rs an_alert_s_text_and_the_numbers_are_for_the_owner: the name in the text, the key and the reason, and the measures; the page and the data route, by session and by provider token. what_an_agent_stored_is_read_by_the_owner_and_the_agent_but_no_other_login: an agent's rows and access list, by session and by provider token, with an encoded id, without a login, as the owner and as the agent itself."
+    links:
+      - type: verifies
+        target: REQ-AUTH-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T10:00:00Z
+
+  - id: REQ-AUTH-008
+    type: requirement
+    title: Pages are for the owner only unless opened by name
+    status: verified
+    release: v1.6.88
+    description: "With `[auth]`, a read route or page SHALL be for the owner role only unless a list names it as open, with a plain reason: open to everybody, or open to every login. A route on no list SHALL be the owner's. Another login SHALL get 403, or in the page 'Only the owner sees this.', SHALL change nothing, and SHALL still sign in, sign out and read what is open to everybody. Where another requirement gives a page to a signed-in person, that person SHALL have the owner role unless the page is opened by name. A private field that warte stores or holds SHALL be shown to the owner only; every token or wall display that gets one SHALL be on a list with the route, the field and the reason, and what tokens and wall displays read SHALL not depend on this rule."
+    fields:
+      category: security
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T17:30:00Z
+
+  - id: TEST-AUTH-008
+    type: verification
+    title: Every route as everybody, with a marked word in every private field
+    status: verified
+    release: v1.6.88
+    description: "tests/marked, run with tests/auth.rs. a_private_field_is_shown_to_the_owner_only: a marked word of its own in every private field, every route called without a login, as a member by session and by provider token, as a wall display, with one token per right and as the owner; a new column, kind of row or right is part of it or fails it. with_owner_only_no_login_but_the_owner_reads_a_private_field: the same with owner_only on. tokens_and_displays_read_what_the_table_says: each status and each marked field that a request without a login, a wall display and a token of each right get, against tests/fixtures/tokens_and_displays.txt. tests/auth.rs pages_are_for_the_owner_only_unless_opened_by_name_and_with_owner_only_none_is: each route behind a login as a member, by session and by provider token, and as the owner; a route on no list; the page, its menu and signing out as a member."
+    links:
+      - type: verifies
+        target: REQ-AUTH-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T17:30:00Z
+
   - id: TEST-AUTH-006
     type: verification
-    title: Every signed-in route against a member, with the setting and without
+    title: Every route behind a login against a member, with the setting and without
     status: verified
-    release: v1.6.87
-    description: "tests/auth.rs with_owner_only_every_signed_in_view_is_the_owner_s_and_without_it_nothing_changes: every route that needs a login, as a member by session and by provider token and as the owner, with the setting on and off; the queue, /api/me and an agent token's read stay."
+    release: v1.6.88
+    description: "tests/auth.rs pages_are_for_the_owner_only_unless_opened_by_name_and_with_owner_only_none_is: every route that needs a login, as a member by session and by provider token and as the owner, with the setting on and off; the queue, /api/me and an agent token's read stay. an_open_address_shows_a_member_more_only_where_listed: every open route as nobody and as a member; both get the same answer but for /api/me, which says who is signed in."
     links:
       - type: verifies
         target: REQ-AUTH-006
@@ -116,7 +172,7 @@ artifacts:
     title: Lists of agents and a warte without a login keep to the name rule
     status: verified
     release: v1.6.87
-    description: "The list of agents, an agent's row, the admission trace, the flaky jobs, the red runs and agents' re-runs SHALL show a reader without the owner role only public repositories, and an agent its own row; `agents:any` SHALL see every agent and every trace. A list of agents, a trace, a list of flaky jobs or of red runs that leaves rows out SHALL say how many, without names, and nothing a reader without the owner role asks SHALL change that number for a name it may not see. A warte without `[auth]` that is not bound to loopback SHALL follow the same rule on every read route, and SHALL refuse the routes that cannot be sorted by name: costs, skill usage, friction reports, owner actions, briefings, the triage queue and news. A token holding the right a job needs for one route SHALL still open that route, since the job works on the repositories it names."
+    description: "The list of agents, an agent's row, the admission trace, the flaky jobs, the red runs and agents' re-runs SHALL show a reader without the owner role only public repositories, and an agent its own row; `agents:any` SHALL see every agent and every trace, and a token holding `week_answers:read` the name, next release and answers of every agent (REQ-DAYNOTE-004). A list of agents, a trace, a list of flaky jobs or of red runs that leaves rows out SHALL say how many, without names, and nothing a reader without the owner role asks SHALL change that number for a name it may not see. A warte without `[auth]` that is not bound to loopback SHALL follow the same rule on every read route, and SHALL refuse the routes that cannot be sorted by name: costs, skill usage, friction reports, owner actions, briefings, the triage queue and news. A token holding the right a job needs for one route SHALL still open that route, since the job works on the repositories it names."
     fields:
       category: security
       priority: must
@@ -130,7 +186,7 @@ artifacts:
     title: A planted name on every route of a warte without a login, and in the agent list
     status: verified
     release: v1.6.87
-    description: "tests/names_open_pages.rs: every read route of the route lists on a warte without a login whose config binds a network address, as nobody, as another agent and with a wrong token, against the same data on loopback; the agent list and the trace for the repository's own agent, another agent and agents:any, with the number left out; asking admission for a hidden and an unknown name leaves that number as it was. tests/auth.rs: a member and the owner on each list, with planted flips, red runs, traces and re-runs. tests/agent_token.rs: registering a name again returns the same agent, and another agent's token gets the same refusal for a known and an unknown name."
+    description: "tests/names_open_pages.rs: every read route of the route lists on a warte without a login whose config binds a network address, as nobody, as another agent and with a wrong token, against the same data on loopback; the agent list and the trace for the repository's own agent, another agent and agents:any, with the number left out; asking admission for a hidden and an unknown name leaves that number as it was. tests/auth.rs: the owner on each list, with planted flips, red runs, traces and re-runs, and a member refused on each. tests/agent_token.rs: registering a name again returns the same agent, and another agent's token gets the same refusal for a known and an unknown name."
     links:
       - type: verifies
         target: REQ-NAMES-002

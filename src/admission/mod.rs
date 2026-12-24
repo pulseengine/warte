@@ -66,6 +66,9 @@ pub struct QueueView {
     /// Hosted jobs GitHub never gave a runner, per pool and UTC day, over
     /// the last 7 days (REQ-QUEUE-003); filled by the API from the ledger.
     pub not_acquired: Vec<crate::requeue::PoolDay>,
+    /// The ledger could not be read: `not_acquired` is empty, not zero.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_acquired_unread: bool,
     pub as_of: AsOf,
 }
 
@@ -171,6 +174,7 @@ pub fn queue(s: &Snapshot, received_at: i64, now: i64, repo: Option<&str>) -> Qu
         hosted,
         repo: repo.map(|r| repo_queue(s, r)),
         not_acquired: vec![],
+        not_acquired_unread: false,
         as_of: AsOf {
             taken_at: s.taken_at,
             age_s: age,

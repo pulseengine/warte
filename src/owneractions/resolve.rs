@@ -25,8 +25,10 @@ pub const CHECKS_PER_HOUR: usize = 120;
 /// Of those, the most one agent's items may use an hour.
 pub const AGENT_CHECKS_PER_HOUR: usize = 40;
 
+type Rows = Vec<(String, Value)>;
+
 /// Every stored action and resolution, (agents row id, content).
-pub async fn load(state: &AppState) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+async fn try_load(state: &AppState) -> Result<(Rows, Rows), sqlx::Error> {
     let q = |kind: &'static str| {
         sqlx::query_as::<_, (String, String)>(
             "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at DESC LIMIT 5000",
@@ -39,10 +41,7 @@ pub async fn load(state: &AppState) -> (Vec<(String, Value)>, Vec<(String, Value
             .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
             .collect::<Vec<_>>()
     };
-    (
-        parse(q(KIND).await.unwrap_or_default()),
-        parse(q(DONE_KIND).await.unwrap_or_default()),
-    )
+    Ok((parse(q(KIND).await?), parse(q(DONE_KIND).await?)))
 }
 
 /// Store one row on an agents row.
@@ -653,42 +652,60 @@ fn done_row(id: &str) -> Value {
 }
 
 /// The stored answers, by condition key.
-async fn conditions(state: &AppState) -> BTreeMap<String, Option<bool>> {
-    sqlx::query_as::<_, (String, Option<i64>)>("SELECT cond, holds FROM owner_action_conditions")
-        .fetch_all(state.db.pool())
-        .await
-        .unwrap_or_default()
+async fn conditions(state: &AppState) -> Result<BTreeMap<String, Option<bool>>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, Option<i64>)>(
+        "SELECT cond, holds FROM owner_action_conditions",
+    )
+    .fetch_all(state.db.pool())
+    .await?;
+    Ok(rows
         .into_iter()
         .map(|(k, h)| (k, h.map(|h| h != 0)))
-        .collect()
+        .collect())
 }
 
 /// The stored state of each open item: id → (state, waiting_on).
-pub async fn load_states(state: &AppState) -> BTreeMap<String, (String, Option<String>)> {
-    sqlx::query_as::<_, (String, String, Option<String>)>(
+async fn try_load_states(
+    state: &AppState,
+) -> Result<BTreeMap<String, (String, Option<String>)>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
         "SELECT id, state, waiting_on FROM owner_action_state",
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|(i, s, w)| (i, (s, w)))
-    .collect()
+    .await?;
+    Ok(rows.into_iter().map(|(i, s, w)| (i, (s, w))).collect())
 }
 
 /// Every stored item folded, with each open item's stored state.
-pub async fn folded(state: &AppState) -> Folded {
-    let (rows, dones) = load(state).await;
+pub async fn try_folded(state: &AppState) -> Result<Folded, sqlx::Error> {
+    let (rows, dones) = try_load(state).await?;
     let ghe = super::ghe_host(state.config.github.as_ref().map(|g| g.api_url.as_str()));
     let mut f = fold(&rows, &dones, ghe.as_deref(), crate::hub::now());
-    super::apply_states(&mut f, &load_states(state).await);
-    f
+    super::apply_states(&mut f, &try_load_states(state).await?);
+    Ok(f)
 }
 
 /// Store the answers read and every open item's state. A full pass touches
-/// every row; intake and a refresh write only what changed.
-async fn store(state: &AppState, p: &Pass<'_>, out: &Outcome, now: i64, full: bool) {
+/// every row; intake and a refresh write only what changed. When the states
+/// before cannot be read nothing is written: every item would count as newly
+/// in its state.
+async fn store(
+    state: &AppState,
+    p: &Pass<'_>,
+    out: &Outcome,
+    now: i64,
+    full: bool,
+) -> Result<(), sqlx::Error> {
     let pool = state.db.pool();
+    type Old = (String, Option<String>, i64);
+    let old: BTreeMap<String, Old> = sqlx::query_as::<_, (String, String, Option<String>, i64)>(
+        "SELECT id, state, waiting_on, since FROM owner_action_state",
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|(i, s, w, t)| (i, (s, w, t)))
+    .collect();
     for (k, v) in &p.checked {
         let _ = sqlx::query(
             "INSERT INTO owner_action_conditions (cond, holds, checked_at) VALUES (?, ?, ?)
@@ -700,16 +717,6 @@ async fn store(state: &AppState, p: &Pass<'_>, out: &Outcome, now: i64, full: bo
         .execute(pool)
         .await;
     }
-    type Old = (String, Option<String>, i64);
-    let old: BTreeMap<String, Old> = sqlx::query_as::<_, (String, String, Option<String>, i64)>(
-        "SELECT id, state, waiting_on, since FROM owner_action_state",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|(i, s, w, t)| (i, (s, w, t)))
-    .collect();
     for (id, (st, w)) in &out.states {
         let since = match old.get(id) {
             Some((s, ow, t)) if s == st => {
@@ -739,6 +746,7 @@ async fn store(state: &AppState, p: &Pass<'_>, out: &Outcome, now: i64, full: bo
             .execute(pool)
             .await;
     }
+    Ok(())
 }
 
 /// Which items a run reads on GitHub.
@@ -750,10 +758,22 @@ enum Reads<'a> {
 
 /// One pass: resolve, compute and store every open item's state. `reads`
 /// limits the reads (intake: the new item; a refresh: none); the rest keep
-/// the stored answers.
+/// the stored answers. A pass that cannot read the database is skipped: the
+/// stored states stay as they are (REQ-OWNERACT-032).
 async fn run(state: &AppState, reads: Reads<'_>) -> Outcome {
+    match try_run(state, reads).await {
+        Ok(out) => out,
+        Err(e) => {
+            tracing::error!(error = %e, "owner actions: pass skipped, the database cannot be read");
+            Outcome::default()
+        }
+    }
+}
+
+async fn try_run(state: &AppState, reads: Reads<'_>) -> Result<Outcome, sqlx::Error> {
     let now = crate::hub::now();
-    let (rows, dones) = load(state).await;
+    let (rows, dones) = try_load(state).await?;
+    let cached = conditions(state).await?;
     let ghe = super::ghe_host(state.config.github.as_ref().map(|g| g.api_url.as_str()));
     let f = fold(&rows, &dones, ghe.as_deref(), now);
     let account = super::resolver_account(&state.config).unwrap_or_default();
@@ -763,8 +783,8 @@ async fn run(state: &AppState, reads: Reads<'_>) -> Outcome {
         Some(r) => r,
         None => &mut none,
     };
-    let mut p = Pass::new(gh, &account, now, budget().clone(), conditions(state).await)
-        .with_agents(agent_budgets().clone());
+    let mut p =
+        Pass::new(gh, &account, now, budget().clone(), cached).with_agents(agent_budgets().clone());
     let full = matches!(reads, Reads::All);
     let out = evaluate(&mut p, &f.open, &f.resolved, |i| match reads {
         Reads::All => true,
@@ -775,8 +795,10 @@ async fn run(state: &AppState, reads: Reads<'_>) -> Outcome {
     for (row, id) in &out.resolved {
         put(state, row, DONE_KIND, &done_row(id)).await;
     }
-    store(state, &p, &out, now, full).await;
-    out
+    if let Err(e) = store(state, &p, &out, now, full).await {
+        tracing::error!(error = %e, "owner actions: states not stored, those before cannot be read");
+    }
+    Ok(out)
 }
 
 /// At intake: resolve the new item at once when its condition already

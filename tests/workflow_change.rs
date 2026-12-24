@@ -439,6 +439,10 @@ mod merging {
         PullState {
             head_sha: SHA.into(),
             open: true,
+            merged: false,
+            merged_by: None,
+            base_changed: false,
+            conflicts: false,
             behind: false,
             merge_queue: false,
             reviews: vec![(OWNER.into(), "APPROVED".into(), SHA.into())],
@@ -526,6 +530,14 @@ mod merging {
         let mut p = green();
         p.open = false;
         assert!(returned(verdict(SHA, OWNER, &p), "closed"));
+        // merged already: recorded, but only for the approved commit and base
+        p.merged = true;
+        assert_eq!(verdict(SHA, OWNER, &p), Verdict::Merged);
+        p.base_changed = true;
+        assert!(returned(verdict(SHA, OWNER, &p), "not as approved"));
+        p.base_changed = false;
+        p.head_sha = "f".repeat(40);
+        assert!(returned(verdict(SHA, OWNER, &p), "not as approved"));
 
         // The owner's GitHub review: missing, on another commit, by someone else,
         // or changes requested.
@@ -877,6 +889,16 @@ mod flow {
         asked: Vec<Value>,
         revoked: Vec<String>,
         minted: u32,
+        /// Every other read: path and page -> the answer; anything else is 500.
+        pages: std::collections::HashMap<String, Value>,
+        /// The token each of those reads carried.
+        carried: Vec<Option<String>>,
+        /// Each merge warte asked for: a merge call, or the queue's.
+        merges: Vec<String>,
+        /// What a read answers once a merge was asked for.
+        after_merge: Option<(String, Value)>,
+        /// GitHub refuses those reads when they carry a token.
+        refuse_token: bool,
     }
 
     #[derive(Clone)]
@@ -889,7 +911,7 @@ mod flow {
         (
             StatusCode::CREATED,
             Json(
-                json!({"token": format!("ghs_wf{}", g.minted), "permissions": body["permissions"]}),
+                json!({"token": format!("ghs_wf{}", g.minted), "expires_at": "2099-01-01T00:00:00Z", "permissions": body["permissions"]}),
             ),
         )
             .into_response()
@@ -907,6 +929,75 @@ mod flow {
 
     async fn repo(Path((_o, n)): Path<(String, String)>) -> Response {
         Json(json!({"private": n == "secret", "default_branch": "main"})).into_response()
+    }
+
+    async fn other(State(m): State<Mock>, h: HeaderMap, uri: axum::http::Uri) -> Response {
+        let mut g = m.0.lock().unwrap();
+        let token = h
+            .get("authorization")
+            .map(|v| v.to_str().unwrap().to_string());
+        g.carried.push(token.clone());
+        if uri.path().ends_with("/merge") || uri.path() == "/graphql" {
+            g.merges.push(uri.path().to_string());
+            if let Some((k, v)) = g.after_merge.take() {
+                g.pages.insert(k, v);
+            }
+        }
+        if g.refuse_token && token.is_some() {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let page = uri
+            .query()
+            .unwrap_or("")
+            .split('&')
+            .find_map(|q| q.strip_prefix("page="))
+            .unwrap_or("1");
+        let key = format!("{} {page}", uri.path());
+        match g.pages.get(&key) {
+            // {"answers": 409}: GitHub says no with that status
+            Some(v) if v["answers"].is_u64() => {
+                StatusCode::from_u16(v["answers"].as_u64().unwrap() as u16)
+                    .unwrap()
+                    .into_response()
+            }
+            Some(v) => Json(numbered(v.clone(), &g.pages, uri.path(), page)).into_response(),
+            None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+
+    /// As GitHub answers a keyed list: an id on each entry and the total over
+    /// all pages, unless the test set them.
+    fn numbered(
+        mut v: Value,
+        all: &std::collections::HashMap<String, Value>,
+        path: &str,
+        page: &str,
+    ) -> Value {
+        for k in ["check_runs", "statuses"] {
+            if !v[k].is_array() {
+                continue;
+            }
+            let total: usize = (1..=10)
+                .filter_map(|p| all.get(&format!("{path} {p}"))?[k].as_array())
+                .map(Vec::len)
+                .sum();
+            for (i, e) in v[k].as_array_mut().unwrap().iter_mut().enumerate() {
+                if e["id"].is_null() {
+                    e["id"] = json!(page.parse::<usize>().unwrap() * 1000 + i);
+                }
+            }
+            if v["total_count"].is_null() {
+                v["total_count"] = json!(total);
+            }
+        }
+        v
+    }
+
+    /// The events a test lists for the repository; none unless it does.
+    async fn events(State(m): State<Mock>, uri: axum::http::Uri) -> Response {
+        let key = format!("{} 1", uri.path());
+        let listed = m.0.lock().unwrap().pages.get(&key).cloned();
+        Json(listed.unwrap_or_else(|| json!([]))).into_response()
     }
 
     async fn head_ref() -> Response {
@@ -951,7 +1042,8 @@ mod flow {
             .route("/installation/token", delete(revoke))
             .route("/repos/{o}/{n}", get(repo))
             .route("/repos/{o}/{n}/git/ref/heads/main", get(head_ref))
-            .route("/repos/{o}/{n}/events", get(|| async { Json(json!([])) }))
+            .route("/repos/{o}/{n}/events", get(events))
+            .fallback(other)
             .with_state(Mock(gh.clone()));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
@@ -962,10 +1054,11 @@ mod flow {
             "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
             STANDARD.encode(PK8)
         );
-        std::fs::write(&key, pem).unwrap();
-        {
+        let broker_key = dir.path().join("broker-app.pem");
+        for k in [&key, &broker_key] {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::write(k, &pem).unwrap();
+            std::fs::set_permissions(k, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let signers = dir.path().join("allowed_signers");
         std::fs::write(&signers, "").unwrap();
@@ -983,6 +1076,13 @@ mod flow {
             ca_cert_path: dir.path().join("ca.pem"),
             ca_key_path: dir.path().join("ca-key.pem"),
             workflow_push: Some(w),
+            github_app: Some(
+                toml::from_str(&format!(
+                    "app_id = 98\ninstallation_id = 4\naccount = \"example-org\"\nkey_path = {:?}\napi_base = {api:?}\n",
+                    broker_key.display().to_string()
+                ))
+                .unwrap(),
+            ),
             ..Default::default()
         };
         let db = warte::db::Database::connect(&config.db_path).await.unwrap();
@@ -1009,6 +1109,15 @@ mod flow {
         let state = warte::server::build_state(config.clone(), db).unwrap();
         let svc = state.workflow_push.clone().expect("service built");
         let app = warte::server::build_router(state);
+        // the timer's first pass comes at once and must not meet the test's own
+        let ended = || svc.passes.load(std::sync::atomic::Ordering::Relaxed);
+        for _ in 0..1000 {
+            if ended() > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(ended(), 1, "the first pass has ended");
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -1254,7 +1363,1012 @@ mod flow {
         .await;
         assert_eq!(r.status().as_u16(), 204);
         assert_eq!(t.svc.store.get(id).await.unwrap().state, store::PUSHED);
-        assert_eq!(t.svc.store.log_head().await, chain(&h1, "pushed"));
+        assert_eq!(t.svc.store.log_head().await.unwrap(), chain(&h1, "pushed"));
+    }
+
+    // rivet: verifies REQ-WFPUSH-007
+    #[tokio::test]
+    async fn required_checks_count_from_rulesets_and_classic_protection_and_unread_is_not_none() {
+        use warte::wfchange::merge::{verdict, Verdict};
+        let t = start().await;
+        let now = warte::hub::now();
+        let new = NewItem {
+            agent: "agent-1",
+            repo: "example-org/tool",
+            base_branch: "main",
+            base_sha: BASE,
+            head_sha: HEAD,
+            bundle: b"bundle",
+            paths: "[]",
+            delta: "[]",
+            diff: "",
+        };
+        let id = t.svc.store.insert(&new, now).await.unwrap();
+        t.svc.store.set_pr(id, 7).await;
+        let it = t.svc.store.get(id).await.unwrap();
+
+        const R: &str = "/repos/example-org/tool";
+        let pull = format!("{R}/pulls/7 1");
+        let reviews = format!("{R}/pulls/7/reviews 1");
+        let rules = format!("{R}/rules/branches/main 1");
+        let branch = format!("{R}/branches/main 1");
+        let runs = |page: u32| format!("{R}/commits/{HEAD}/check-runs {page}");
+        let statuses = format!("{R}/commits/{HEAD}/status 1");
+        let run = |name: &str, how: &str| json!({"name": name, "app": {"id": 15368}, "status": "completed", "conclusion": how});
+        let ruleset = |name: &str| {
+            json!([{"type": "required_status_checks", "parameters":
+                {"required_status_checks": [{"context": name, "integration_id": 15368}]}}])
+        };
+        let classic = |names: &[&str]| {
+            json!({"protected": true, "protection": {"required_status_checks": {"contexts": names,
+                "checks": names.iter().map(|n| json!({"context": n, "app_id": 15368})).collect::<Vec<_>>()}}})
+        };
+        let put = |k: &str, v: Value| {
+            t.gh.lock().unwrap().pages.insert(k.to_string(), v);
+        };
+        let judge = || async {
+            let (p, _) = t.svc.pull_state(&it).await?;
+            Ok::<_, String>(verdict(HEAD, "example-user", &p))
+        };
+        let waits = |v: &Result<Verdict, String>, part: &str| matches!(v, Ok(Verdict::Wait(w)) if w.contains(part));
+
+        put(
+            &pull,
+            json!({"state": "open", "head": {"sha": HEAD}, "node_id": "n", "mergeable_state": "clean", "base": {"ref": "main", "repo": {"private": false}}}),
+        );
+        put(
+            &reviews,
+            json!([{"user": {"login": "example-user"}, "state": "APPROVED", "commit_id": HEAD}]),
+        );
+        put(&runs(1), json!({"check_runs": [run("Test", "success")]}));
+        put(&statuses, json!({"statuses": []}));
+
+        // classic protection only
+        put(&rules, json!([]));
+        put(&branch, classic(&["Test"]));
+        assert_eq!(judge().await, Ok(Verdict::Merge), "classic");
+        put(&branch, classic(&["Test", "Proofs"]));
+        assert!(waits(&judge().await, "Proofs has not reported"), "classic");
+        // a ruleset only
+        put(&rules, ruleset("Test"));
+        put(&branch, classic(&[]));
+        assert_eq!(judge().await, Ok(Verdict::Merge), "ruleset");
+        // both: each side counts
+        put(&branch, classic(&["Proofs"]));
+        assert!(waits(&judge().await, "Proofs has not reported"), "both");
+        put(&rules, ruleset("Lint"));
+        put(&branch, classic(&["Test"]));
+        assert!(waits(&judge().await, "Lint has not reported"), "both");
+        // neither: read, and nothing is required
+        put(&rules, json!([]));
+        put(&branch, classic(&[]));
+        assert!(
+            matches!(judge().await, Ok(Verdict::Return(w)) if w.contains("requires no checks"))
+        );
+        // one of the two could not be read: unknown, never "none required"
+        for lost in [&rules, &branch] {
+            put(&rules, ruleset("Test"));
+            put(&branch, classic(&["Test"]));
+            t.gh.lock().unwrap().pages.remove(lost);
+            let v = judge().await;
+            assert!(v.is_err(), "{lost}: {v:?}");
+        }
+        put(&rules, ruleset("Test"));
+        put(&branch, json!({"protected": true}));
+        assert!(judge().await.is_err(), "an answer without the protection");
+        put(&branch, classic(&["Test"]));
+        // a failure beyond the first hundred check runs is seen
+        let mut first = vec![run("Test", "success")];
+        first.extend((1..100).map(|i| run(&format!("job {i}"), "success")));
+        put(&runs(1), json!({ "check_runs": first }));
+        assert!(judge().await.is_err(), "the second page could not be read");
+        put(&runs(2), json!({"check_runs": [run("Late", "failure")]}));
+        assert!(matches!(judge().await, Ok(Verdict::Return(w)) if w.contains("Late did not pass")));
+
+        // one pass, seven reads: each carries the same token of the broker
+        // App with metadata read only, so GitHub's limit for reads without a
+        // token does not apply
+        t.gh.lock().unwrap().carried.clear();
+        judge().await.unwrap();
+        {
+            let g = t.gh.lock().unwrap();
+            assert_eq!(g.carried, vec![Some("Bearer ghs_wf1".to_string()); 7]);
+            assert_eq!(g.asked, [json!({"permissions": {"metadata": "read"}})]);
+        }
+        // refused with the token: read without it, as before
+        t.gh.lock().unwrap().refuse_token = true;
+        t.gh.lock().unwrap().carried.clear();
+        assert!(matches!(judge().await, Ok(Verdict::Return(w)) if w.contains("Late did not pass")));
+        let carried = t.gh.lock().unwrap().carried.clone();
+        assert!(carried.iter().any(Option::is_none), "{carried:?}");
+    }
+
+    const TOOL: &str = "/repos/example-org/tool";
+
+    fn put(t: &T, path: &str, page: u32, v: Value) {
+        let key = format!("{TOOL}{path} {page}");
+        t.gh.lock().unwrap().pages.insert(key, v);
+    }
+
+    fn check(name: &str, how: &str) -> Value {
+        json!({"name": name, "app": {"id": 15368}, "status": "completed", "conclusion": how})
+    }
+
+    fn required(app: i64) -> Value {
+        json!([{"type": "required_status_checks", "parameters":
+            {"required_status_checks": [{"context": "Test", "integration_id": app}]}}])
+    }
+
+    fn approval(state: &str) -> Value {
+        json!({"user": {"login": "example-user"}, "state": state, "commit_id": HEAD})
+    }
+
+    /// A pushed change whose pull request may merge.
+    async fn mergeable(t: &T) -> store::Item {
+        let new = NewItem {
+            agent: "agent-1",
+            repo: "example-org/tool",
+            base_branch: "main",
+            base_sha: BASE,
+            head_sha: HEAD,
+            bundle: b"bundle",
+            paths: "[]",
+            delta: "[]",
+            diff: "",
+        };
+        let id = t.svc.store.insert(&new, warte::hub::now()).await.unwrap();
+        t.svc.store.set_pr(id, 7).await;
+        let pr = json!({"state": "open", "head": {"sha": HEAD}, "node_id": "n",
+            "mergeable_state": "clean", "base": {"ref": "main", "repo": {"private": false}}});
+        put(t, "/pulls/7", 1, pr);
+        put(t, "/pulls/7/reviews", 1, json!([approval("APPROVED")]));
+        put(t, "/rules/branches/main", 1, required(15368));
+        let none = json!({"contexts": [], "checks": []});
+        let branch = json!({"protected": true, "protection": {"required_status_checks": none}});
+        put(t, "/branches/main", 1, branch);
+        let runs = json!({"check_runs": [check("Test", "success")]});
+        put(t, &format!("/commits/{HEAD}/check-runs"), 1, runs);
+        put(
+            t,
+            &format!("/commits/{HEAD}/status"),
+            1,
+            json!({"statuses": []}),
+        );
+        t.svc.store.get(id).await.unwrap()
+    }
+
+    async fn verdict_of(
+        svc: &warte::wfchange::service::Service,
+        it: &store::Item,
+    ) -> Result<warte::wfchange::merge::Verdict, String> {
+        let (p, _) = svc.pull_state(it).await?;
+        Ok(warte::wfchange::merge::verdict(HEAD, "example-user", &p))
+    }
+
+    // rivet: verifies REQ-WFPUSH-007
+    #[tokio::test]
+    async fn the_read_token_never_goes_to_another_server_and_no_token_still_reads() {
+        use warte::wfchange::merge::Verdict;
+        let t = start().await;
+        let it = mergeable(&t).await;
+        // the same stand-in under another name counts as another server
+        let mut other = t.config.github_app.clone().unwrap();
+        other.api_base = other.api_base.replace("127.0.0.1", "localhost");
+        for reader in [Some(other), None] {
+            let svc = warte::wfchange::service::Service::new(
+                t.svc.cfg.clone(),
+                t.svc.store.clone(),
+                t.dir.path().join("other"),
+                reader,
+            );
+            t.gh.lock().unwrap().carried.clear();
+            assert_eq!(verdict_of(&svc, &it).await, Ok(Verdict::Merge));
+            let g = t.gh.lock().unwrap();
+            assert_eq!(g.carried, vec![None; 6]);
+            assert!(g.asked.is_empty(), "{:?}", g.asked);
+        }
+    }
+
+    // rivet: verifies REQ-WFPUSH-007
+    #[tokio::test]
+    async fn a_list_that_changed_while_it_was_read_is_not_judged() {
+        use warte::wfchange::merge::Verdict;
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let path = format!("/commits/{HEAD}/check-runs");
+        let mut first = vec![check("Test", "success")];
+        first.extend((1..100).map(|i| check(&format!("job {i}"), "success")));
+        put(
+            &t,
+            &path,
+            1,
+            json!({"check_runs": first, "total_count": 101}),
+        );
+        // page 2 repeats an entry of page 1: one run moved and was not seen
+        let mut again = check("job 99", "success");
+        again["id"] = json!(1099);
+        put(
+            &t,
+            &path,
+            2,
+            json!({"check_runs": [again], "total_count": 101}),
+        );
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(v.is_err(), "{v:?}");
+        let last = json!({"check_runs": [check("job 100", "success")], "total_count": 101});
+        put(&t, &path, 2, last);
+        assert_eq!(verdict_of(&t.svc, &it).await, Ok(Verdict::Merge));
+    }
+
+    // rivet: verifies REQ-WFPUSH-007
+    #[tokio::test]
+    async fn a_repository_that_is_not_public_any_more_is_not_judged() {
+        let t = start().await;
+        let it = mergeable(&t).await;
+        for base in [
+            json!({"ref": "main", "repo": {"private": true}}),
+            json!({"ref": "main", "repo": {}}),
+        ] {
+            let pr = json!({"state": "open", "head": {"sha": HEAD}, "node_id": "n",
+                "mergeable_state": "clean", "base": base});
+            put(&t, "/pulls/7", 1, pr);
+            let v = verdict_of(&t.svc, &it).await;
+            assert!(v.is_err(), "{v:?}");
+        }
+    }
+
+    // rivet: verifies REQ-WFPUSH-007
+    #[tokio::test]
+    async fn the_app_and_every_page_count_and_an_unread_answer_leaves_the_change_open() {
+        use warte::wfchange::merge::Verdict;
+        let t = start().await;
+        let it = mergeable(&t).await;
+        assert_eq!(verdict_of(&t.svc, &it).await, Ok(Verdict::Merge));
+        // required from another App, by the ruleset or by classic protection
+        put(&t, "/rules/branches/main", 1, required(42));
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(matches!(v, Ok(Verdict::Wait(_))), "{v:?}");
+        put(&t, "/rules/branches/main", 1, json!([]));
+        let classic = |app: i64| {
+            json!({"protected": true, "protection": {"required_status_checks":
+                {"contexts": ["Test"], "checks": [{"context": "Test", "app_id": app}]}}})
+        };
+        put(&t, "/branches/main", 1, classic(42));
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(matches!(v, Ok(Verdict::Wait(_))), "{v:?}");
+        put(&t, "/branches/main", 1, classic(15368));
+        // the owner's newest review is on the second page
+        let mut reviews = vec![approval("APPROVED")];
+        reviews.extend((1..100).map(|_| approval("COMMENTED")));
+        put(&t, "/pulls/7/reviews", 1, json!(reviews));
+        put(
+            &t,
+            "/pulls/7/reviews",
+            2,
+            json!([approval("CHANGES_REQUESTED")]),
+        );
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(matches!(v, Ok(Verdict::Return(_))), "{v:?}");
+        put(&t, "/pulls/7/reviews", 2, json!([]));
+        // so is a failed commit status
+        let path = format!("/commits/{HEAD}/status");
+        let ok: Vec<Value> = (0..100)
+            .map(|i| json!({"context": format!("s{i}"), "state": "success"}))
+            .collect();
+        put(&t, &path, 1, json!({ "statuses": ok }));
+        let red = json!({"statuses": [{"context": "late", "state": "failure"}]});
+        put(&t, &path, 2, red);
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(
+            matches!(&v, Ok(Verdict::Return(w)) if w.contains("late")),
+            "{v:?}"
+        );
+        // more than ten full pages is an error, not a shorter list
+        for page in 1..=10 {
+            put(
+                &t,
+                "/rules/branches/main",
+                page,
+                json!(vec![json!({"type": "deletion"}); 100]),
+            );
+        }
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(v.is_err(), "{v:?}");
+        // the pass leaves an unread change where it is, and returns a red one
+        let s = &t.svc.store;
+        assert!(
+            s.transition(it.id, store::SUBMITTED, store::PUSHED, None)
+                .await
+        );
+        t.svc.sweep(warte::hub::now()).await;
+        assert_eq!(s.get(it.id).await.unwrap().state, store::PUSHED);
+        put(&t, "/rules/branches/main", 1, json!([]));
+        t.svc.sweep(warte::hub::now()).await;
+        assert_eq!(s.get(it.id).await.unwrap().state, store::RETURNED);
+        assert_eq!(did(&t), (0, 0), "no merge was tried in either pass");
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_changed_base_or_a_conflict_goes_back_and_an_unnamed_base_is_not_judged() {
+        use warte::wfchange::merge::Verdict;
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let pull = |state: &str, base: Value| {
+            json!({"state": "open", "head": {"sha": HEAD}, "node_id": "n",
+                "mergeable_state": state, "base": base})
+        };
+        let public = json!({"private": false});
+        let base = |name: &str| json!({"ref": name, "repo": public});
+        // the checks read are those of main; another base has its own
+        put(&t, "/pulls/7", 1, pull("clean", base("other")));
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(
+            matches!(&v, Ok(Verdict::Return(w)) if w.contains("base branch changed")),
+            "{v:?}"
+        );
+        put(&t, "/pulls/7", 1, pull("dirty", base("main")));
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(
+            matches!(&v, Ok(Verdict::Return(w)) if w.contains("conflicts")),
+            "{v:?}"
+        );
+        put(&t, "/pulls/7", 1, pull("clean", json!({ "repo": public })));
+        let v = verdict_of(&t.svc, &it).await;
+        assert!(v.is_err(), "{v:?}");
+    }
+
+    /// (tokens made for a merge, merges asked for): what a case really did, so
+    /// that a limit in between cannot make it pass without trying. The token
+    /// for reading cannot write and is not counted.
+    fn did(t: &T) -> (usize, usize) {
+        let g = t.gh.lock().unwrap();
+        let writes = |b: &&Value| b["permissions"]["contents"] == "write";
+        (g.asked.iter().filter(writes).count(), g.merges.len())
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_base_changed_after_the_checks_were_read_is_not_merged() {
+        use warte::wfchange::merge::Verdict;
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let now = warte::hub::now();
+        // the checks were read while the base was main
+        assert!(matches!(verdict_of(&t.svc, &it).await, Ok(Verdict::Merge)));
+        let page = format!("{TOOL}/pulls/7 1");
+        let mut pr = t.gh.lock().unwrap().pages[&page].clone();
+        pr["base"]["ref"] = json!("other");
+        put(&t, "/pulls/7", 1, pr.clone());
+        // two minutes apart, as the sweeps are: one second allows one merge
+        assert_eq!(did(&t), (0, 0));
+        let tries = [(Verdict::Merge, now), (Verdict::Enqueue, now + 120)];
+        for (n, (how, at)) in (1..).zip(tries) {
+            let r = t.svc.merge(&it, &how, "n", at).await;
+            assert_eq!(did(&t), (n, 0), "tried, and stopped before the merge");
+            assert!(
+                matches!(&r, Err(e) if e.contains("base branch changed")),
+                "{r:?}"
+            );
+        }
+        // and a pull request that cannot be read is not merged either
+        t.gh.lock().unwrap().pages.remove(&page);
+        let r = t.svc.merge(&it, &Verdict::Merge, "n", now + 240).await;
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(did(&t), (3, 0), "tried, and stopped before the merge");
+        // a merge that was stopped was never asked for
+        assert!(!t.svc.store.asked_merge(it.id).await);
+        // the same call with the approved base does ask for the merge
+        pr["base"]["ref"] = json!("main");
+        put(&t, "/pulls/7", 1, pr);
+        let _ = t.svc.merge(&it, &Verdict::Merge, "n", now + 360).await;
+        assert_eq!(did(&t), (4, 1));
+        assert!(t.svc.store.asked_merge(it.id).await);
+        assert_eq!(t.svc.live_count(), 0, "no token is left");
+    }
+
+    async fn alarms(t: &T) -> Vec<String> {
+        let url = format!("sqlite://{}", t.dir.path().join("state.db").display());
+        let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+        sqlx::query_scalar("SELECT rule FROM security_findings WHERE host = 'warte'")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_merge_counts_once_github_says_so_and_a_base_changed_meanwhile_raises_an_alarm() {
+        use warte::wfchange::merge::Verdict;
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let now = warte::hub::now();
+        put(&t, "/pulls/7/merge", 1, json!({"merged": true}));
+        let r = t.svc.merge(&it, &Verdict::Merge, "n", now).await;
+        assert_eq!((r, did(&t)), (Ok(true), (1, 1)));
+        assert_eq!(alarms(&t).await, Vec::<String>::new());
+        // the base changes between the last look and the merge
+        let page = format!("{TOOL}/pulls/7 1");
+        let mut pr = t.gh.lock().unwrap().pages[&page].clone();
+        pr["base"]["ref"] = json!("other");
+        t.gh.lock().unwrap().after_merge = Some((page, pr));
+        let s = &t.svc.store;
+        let to = store::PUSHED;
+        assert!(s.transition(it.id, store::SUBMITTED, to, None).await);
+        t.svc.sweep(now + 120).await;
+        assert_eq!(did(&t), (2, 2));
+        let raised = alarms(&t).await;
+        assert_eq!(raised, ["a merged change's base branch is not confirmed"]);
+        assert_eq!(s.get(it.id).await.unwrap().state, store::RETURNED);
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_merge_whose_answer_was_lost_is_recorded_and_is_no_alarm() {
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let s = &t.svc.store;
+        let to = store::PUSHED;
+        assert!(s.transition(it.id, store::SUBMITTED, to, None).await);
+        // GitHub merges, but warte gets no usable answer
+        let page = format!("{TOOL}/pulls/7 1");
+        let mut pr = t.gh.lock().unwrap().pages[&page].clone();
+        pr["state"] = json!("closed");
+        pr["merged"] = json!(true);
+        pr["merged_by"] = json!({"login": "example-push[bot]"});
+        pr["merge_commit_sha"] = json!("3".repeat(40));
+        t.gh.lock().unwrap().after_merge = Some((page, pr));
+        let now = warte::hub::now() + 120;
+        t.svc.sweep(now).await;
+        assert_eq!(did(&t), (1, 1));
+        assert_eq!(s.get(it.id).await.unwrap().state, store::PUSHED);
+        // the App's push to main is now listed too
+        let at = chrono::DateTime::from_timestamp(now, 0).unwrap();
+        let push = |head: &str| {
+            json!([{"id": "1", "type": "PushEvent", "created_at": at.to_rfc3339(),
+            "actor": {"login": "example-push[bot]"},
+            "payload": {"ref": "refs/heads/main", "head": head.repeat(40), "before": BASE}}])
+        };
+        put(&t, "/events", 1, push("3"));
+        // GitHub's squash: one commit on the old base, beside the approved one
+        let squash = "3".repeat(40);
+        let commit = format!("/commits/{squash}");
+        let since = format!("/compare/{HEAD}...{squash}");
+        put(&t, &commit, 1, json!({"parents": [{"sha": BASE}]}));
+        put(&t, &since, 1, json!({"status": "diverged"}));
+        t.svc.sweep(now + 120).await;
+        let i = s.get(it.id).await.unwrap();
+        assert_eq!((i.state.as_str(), did(&t)), (store::MERGED, (1, 1)));
+        assert_eq!(alarms(&t).await, Vec::<String>::new());
+        // not GitHub's squash although it calls the change merged: a commit
+        // on top of the approved one, one with two parents, one on another
+        // base; and a push GitHub does not name as the merge at all
+        let counts = || async {
+            let url = format!("sqlite://{}", t.dir.path().join("state.db").display());
+            let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+            let sql = "SELECT COALESCE(SUM(count), 0) FROM security_findings WHERE rule LIKE '%without an approval'";
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let one = json!([{"sha": BASE}]);
+        let two = json!([{"sha": BASE}, {"sha": HEAD}]);
+        let odd = [
+            ("3", "ahead", one.clone()),
+            ("3", "diverged", two),
+            ("3", "diverged", json!([{"sha": HEAD}])),
+            ("4", "diverged", one),
+        ];
+        for (n, (head, status, parents)) in (1..).zip(odd) {
+            put(&t, "/events", 1, push(head));
+            put(&t, &commit, 1, json!({"parents": parents}));
+            put(&t, &since, 1, json!({"status": status}));
+            t.svc.sweep(now + 120 + n * 60).await;
+            assert_eq!(counts().await, n, "{head} {status}");
+        }
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_refused_merge_explains_no_later_one_and_a_lost_answer_does() {
+        use warte::wfchange::merge::Verdict;
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let (s, now) = (&t.svc.store, warte::hub::now());
+        put(&t, "/pulls/7/merge", 1, json!({"answers": 409}));
+        let r = t.svc.merge(&it, &Verdict::Merge, "n", now).await;
+        assert_eq!(r, Err("GitHub refused the merge".into()));
+        assert_eq!(did(&t), (1, 1));
+        assert!(!s.asked_merge(it.id).await);
+        put(&t, "/pulls/7/merge", 1, json!({"answers": 502}));
+        let r = t.svc.merge(&it, &Verdict::Merge, "n", now + 120).await;
+        assert_eq!(r, Err("GitHub's answer to the merge was lost".into()));
+        assert!(s.asked_merge(it.id).await);
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_merge_whose_base_cannot_be_read_afterwards_is_judged_by_the_next_pass() {
+        for (base, end) in [("main", store::MERGED), ("other", store::RETURNED)] {
+            let t = start().await;
+            let it = mergeable(&t).await;
+            let (s, now) = (&t.svc.store, warte::hub::now());
+            put(&t, "/pulls/7/merge", 1, json!({"merged": true}));
+            assert!(
+                s.transition(it.id, store::SUBMITTED, store::PUSHED, None)
+                    .await
+            );
+            let page = format!("{TOOL}/pulls/7 1");
+            let mut pr = t.gh.lock().unwrap().pages[&page].clone();
+            t.gh.lock().unwrap().after_merge = Some((page, json!({"answers": 502})));
+            t.svc.sweep(now + 120).await;
+            assert_eq!(did(&t), (1, 1));
+            assert_eq!(s.get(it.id).await.unwrap().state, store::PUSHED);
+            pr["state"] = json!("closed");
+            pr["merged"] = json!(true);
+            pr["merged_by"] = json!({"login": "example-push[bot]"});
+            pr["base"]["ref"] = json!(base);
+            put(&t, "/pulls/7", 1, pr);
+            t.svc.sweep(now + 240).await;
+            assert_eq!(s.get(it.id).await.unwrap().state, end, "{base}");
+            assert_eq!(did(&t), (1, 1), "asked once");
+        }
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_change_queued_for_another_base_is_never_called_merged() {
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let mut rules = required(15368);
+        rules
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "merge_queue"}));
+        put(&t, "/rules/branches/main", 1, rules);
+        let s = &t.svc.store;
+        assert!(
+            s.transition(it.id, store::SUBMITTED, store::PUSHED, None)
+                .await
+        );
+        let page = format!("{TOOL}/pulls/7 1");
+        let mut pr = t.gh.lock().unwrap().pages[&page].clone();
+        pr["base"]["ref"] = json!("other");
+        {
+            let mut g = t.gh.lock().unwrap();
+            let took = json!({"data": {"enqueuePullRequest": {"clientMutationId": null}}});
+            g.pages.insert("/graphql 1".into(), took);
+            g.after_merge = Some((page, pr));
+        }
+        t.svc.sweep(warte::hub::now() + 120).await;
+        assert_eq!(did(&t), (1, 1));
+        assert_eq!(s.get(it.id).await.unwrap().state, store::RETURNED);
+        let raised = alarms(&t).await;
+        assert_eq!(raised, ["a queued change's base branch is not confirmed"]);
+        let url = format!("sqlite://{}", t.dir.path().join("state.db").display());
+        let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+        let why: String = sqlx::query_scalar("SELECT reason FROM wf_items WHERE id = ?")
+            .bind(it.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(why, "its base branch changed after it was queued");
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_change_the_owner_merged_by_hand_counts_as_merged() {
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let s = &t.svc.store;
+        let to = store::PUSHED;
+        assert!(s.transition(it.id, store::SUBMITTED, to, None).await);
+        let page = format!("{TOOL}/pulls/7 1");
+        let mut pr = t.gh.lock().unwrap().pages[&page].clone();
+        pr["state"] = json!("closed");
+        pr["merged"] = json!(true);
+        pr["merged_by"] = json!({"login": "example-user"});
+        put(&t, "/pulls/7", 1, pr.clone());
+        t.svc.sweep(warte::hub::now() + 120).await;
+        let i = s.get(it.id).await.unwrap();
+        assert_eq!((i.state.as_str(), did(&t)), (store::MERGED, (0, 0)));
+        assert_eq!(alarms(&t).await, Vec::<String>::new());
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_merge_by_the_app_that_warte_did_not_ask_for_raises_an_alarm() {
+        // named by GitHub as the App's, or not named at all; and asked for,
+        // but merged with another commit
+        let bot = json!({"login": "example-push[bot]"});
+        for (by, asked) in [(bot.clone(), false), (Value::Null, false), (bot, true)] {
+            let t = start().await;
+            let it = mergeable(&t).await;
+            let s = &t.svc.store;
+            let to = store::PUSHED;
+            assert!(s.transition(it.id, store::SUBMITTED, to, None).await);
+            let page = format!("{TOOL}/pulls/7 1");
+            let mut pr = t.gh.lock().unwrap().pages[&page].clone();
+            pr["state"] = json!("closed");
+            pr["merged"] = json!(true);
+            pr["merged_by"] = by;
+            let now = warte::hub::now();
+            if asked {
+                pr["head"]["sha"] = json!("5".repeat(40));
+                put(
+                    &t,
+                    &format!("/commits/{}/check-runs", "5".repeat(40)),
+                    1,
+                    json!({"check_runs": []}),
+                );
+                put(
+                    &t,
+                    &format!("/commits/{}/status", "5".repeat(40)),
+                    1,
+                    json!({"statuses": []}),
+                );
+                assert!(s.ask_merge(it.id, now).await);
+                assert!(s.asked_merge(it.id).await);
+            } else {
+                // a token was taken, but the merge was stopped before it
+                assert!(s.claim(it.id, "merge@1", now).await);
+                s.revoked(it.id, "merge@1", "warte", now).await;
+            }
+            put(&t, "/pulls/7", 1, pr);
+            t.svc.sweep(now + 120).await;
+            let raised = alarms(&t).await;
+            let rule = "a change was merged without warte asking";
+            assert_eq!(
+                raised.iter().filter(|r| *r == rule).count(),
+                1,
+                "{raised:?}"
+            );
+        }
+    }
+
+    // rivet: verifies REQ-WFPUSH-008
+    #[tokio::test]
+    async fn a_merge_queue_that_refuses_leaves_the_change_open() {
+        let t = start().await;
+        let it = mergeable(&t).await;
+        let mut rules = required(15368);
+        rules
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "merge_queue"}));
+        put(&t, "/rules/branches/main", 1, rules);
+        let s = &t.svc.store;
+        assert!(
+            s.transition(it.id, store::SUBMITTED, store::PUSHED, None)
+                .await
+        );
+        let answer = |v: Value| {
+            t.gh.lock().unwrap().pages.insert("/graphql 1".into(), v);
+        };
+        // two minutes apart, as the sweeps are: one second allows one merge
+        let mut at = warte::hub::now();
+        // GraphQL says no with 200 and an error list
+        let refusals = [
+            json!({"data": {"enqueuePullRequest": null}, "errors": [{"message": "no"}]}),
+            json!({"data": {"enqueuePullRequest": {"clientMutationId": null}}, "errors": [{"message": "no"}]}),
+            json!({"data": {"enqueuePullRequest": null}}),
+            json!({}),
+        ];
+        for (n, no) in (1..).zip(refusals) {
+            answer(no.clone());
+            at += 120;
+            t.svc.sweep(at).await;
+            let now = s.get(it.id).await.unwrap().state;
+            assert_eq!(now, store::PUSHED, "{no}");
+            assert_eq!(did(&t), (n, n), "the queue was asked: {no}");
+            assert!(!s.asked_merge(it.id).await, "refused: {no}");
+        }
+        answer(json!({"data": {"enqueuePullRequest": {"clientMutationId": null}}}));
+        t.svc.sweep(at + 120).await;
+        assert_eq!(s.get(it.id).await.unwrap().state, store::MERGED);
+        assert_eq!(did(&t), (5, 5));
+    }
+
+    // rivet: verifies REQ-WFPUSH-007
+    #[test]
+    fn a_required_check_never_loses_the_app_it_must_come_from() {
+        use warte::wfchange::merge::required_of;
+        let classic =
+            |v: Value| required_of(&[], &json!({"protection": {"required_status_checks": v}}));
+        let apps = |v: Value| -> Vec<Option<String>> {
+            classic(v).unwrap().into_iter().map(|r| r.app).collect()
+        };
+        // which App is not said: unknown, not "any"
+        assert!(classic(json!({"contexts": ["Test"]})).is_err());
+        assert!(classic(json!({"contexts": ["Test"], "checks": []})).is_err());
+        let pin = |app: Value| json!({"contexts": ["Test"], "checks": [{"context": "Test", "app_id": app}]});
+        assert!(classic(pin(json!("15368"))).is_err());
+        // an entry without the field, or one `contexts` does not name
+        assert!(classic(json!({"contexts": ["Test"], "checks": [{"context": "Test"}]})).is_err());
+        let extra = json!({"contexts": [], "checks": [{"context": "Test", "app_id": 1}]});
+        assert!(classic(extra).is_err());
+        assert_eq!(apps(pin(json!(15368))), [Some("15368".to_string())]);
+        assert_eq!(apps(pin(Value::Null)), [None]);
+        // one name required from two Apps counts twice
+        let two = json!({"contexts": ["Test"], "checks": [
+            {"context": "Test", "app_id": 1}, {"context": "Test", "app_id": 2}]});
+        assert_eq!(apps(two), [Some("1".to_string()), Some("2".to_string())]);
+        let rule = json!({"type": "required_status_checks", "parameters":
+            {"required_status_checks": [{"context": "Test", "integration_id": "15368"}]}});
+        let none = json!({"protection": {"required_status_checks": {"contexts": []}}});
+        assert!(required_of(&[rule], &none).is_err());
+        // a workflow a ruleset requires is not a check warte can compare
+        let workflows = json!({"type": "workflows", "parameters": {"workflows": []}});
+        let none =
+            json!({"protection": {"required_status_checks": {"contexts": [], "checks": []}}});
+        assert!(required_of(&[], &none).is_ok());
+        assert!(required_of(&[workflows], &none).is_err());
+    }
+
+    fn the_helper(t: &T) -> warte::wfchange::client::Helper {
+        warte::wfchange::client::Helper {
+            conn: warte::cli::AgentConn {
+                url: Some(t.base.clone()),
+                ca_cert: None,
+                token: Some(tok(t, "push-helper", &["push:claim"])),
+                token_file: None,
+            },
+            allowed_signers: t.dir.path().join("allowed_signers"),
+            scratch: t.dir.path().join("helper-scratch"),
+            log: t.dir.path().join("helper.log"),
+            // nothing listens here: the base cannot be fetched, so nothing is pushed
+            git_base: "https://127.0.0.1:9".into(),
+            api_base: t.svc.cfg.api_base.clone(),
+            pause: std::time::Duration::from_millis(200),
+        }
+    }
+
+    /// One connection of the test's own, to plant what fails.
+    async fn db_of(t: &T) -> sqlx::SqlitePool {
+        let url = format!("sqlite://{}", t.dir.path().join("state.db").display());
+        sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap()
+    }
+
+    async fn run(pool: &sqlx::SqlitePool, sql: &'static str) {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+
+    const REFUSE_ITEMS: &str =
+        "CREATE TRIGGER refuse BEFORE UPDATE ON wf_items BEGIN SELECT RAISE(ABORT, 'x'); END";
+    const ALLOW: &str = "DROP TRIGGER refuse";
+    const HELPER: &str = "/api/agents/push-helper/workflow-push";
+
+    async fn submitted(t: &T) -> i64 {
+        let new = NewItem {
+            agent: "agent-1",
+            repo: "example-org/tool",
+            base_branch: "main",
+            base_sha: BASE,
+            head_sha: HEAD,
+            bundle: b"bundle",
+            paths: "[]",
+            delta: "[]",
+            diff: "",
+        };
+        t.svc.store.insert(&new, warte::hub::now()).await.unwrap()
+    }
+
+    async fn approved(t: &T) -> i64 {
+        let id = submitted(t).await;
+        let s = &t.svc.store;
+        assert!(s.approve(id, "phone passkey", warte::hub::now()).await);
+        id
+    }
+
+    /// The helper's request: (status, body).
+    async fn ask(t: &T, path: &str, body: Value) -> (u16, String) {
+        let token = tok(t, "push-helper", &["push:claim"]);
+        let path = format!("{HELPER}/{path}");
+        let r = send(t, &path, &token, body.to_string().into()).await;
+        (r.status().as_u16(), r.text().await.unwrap())
+    }
+
+    // rivet: verifies REQ-OWNERACT-032
+    // rivet: verifies REQ-WFPUSH-001
+    #[tokio::test]
+    async fn a_report_that_was_not_stored_is_taken_again_with_the_same_log() {
+        let t = start().await;
+        let pool = db_of(&t).await;
+        let id = approved(&t).await;
+        let (code, b) = ask(&t, "claim", json!({})).await;
+        assert_eq!(code, 200, "{b}");
+        let c: Value = serde_json::from_str(&b).unwrap();
+        let anchor = c["log_anchor"].as_str().unwrap();
+        let h1 = chain(anchor, "claimed");
+        let h2 = chain(&h1, "pushed");
+        let report = json!({"item": id, "ok": true, "pushed_sha": HEAD, "revoked": true,
+            "log": [{"record": "claimed", "hash": h1}, {"record": "pushed", "hash": h2}]});
+        run(&pool, REFUSE_ITEMS).await;
+        for _ in 0..2 {
+            let (code, b) = ask(&t, "report", report.clone()).await;
+            assert_eq!(code, 503, "{b}");
+            assert!(b.contains("did not store this push"), "{b}");
+            assert_eq!(
+                t.svc.store.log_head().await.unwrap(),
+                anchor,
+                "both or neither"
+            );
+        }
+        run(&pool, ALLOW).await;
+        // the second time as after an answer the helper did not get
+        for _ in 0..2 {
+            let (code, b) = ask(&t, "report", report.clone()).await;
+            assert_eq!(code, 204, "{b}");
+            assert_eq!(t.svc.store.get(id).await.unwrap().state, store::PUSHED);
+            assert_eq!(t.svc.store.log_head().await.unwrap(), h2);
+        }
+        assert_eq!(alarms(&t).await, Vec::<String>::new());
+    }
+
+    // rivet: verifies REQ-OWNERACT-032
+    // rivet: verifies REQ-WFPUSH-001
+    #[tokio::test]
+    async fn the_helper_gets_503_and_no_token_while_warte_cannot_read() {
+        let t = start().await;
+        let pool = db_of(&t).await;
+        let id = approved(&t).await;
+        let away = [
+            (
+                "ALTER TABLE wf_claims RENAME TO away_wf_claims",
+                "ALTER TABLE away_wf_claims RENAME TO wf_claims",
+            ),
+            (
+                "ALTER TABLE wf_log RENAME TO away_wf_log",
+                "ALTER TABLE away_wf_log RENAME TO wf_log",
+            ),
+            // a bundle that is no bytes: only its own read fails
+            (
+                "UPDATE wf_items SET bundle = 1",
+                "UPDATE wf_items SET bundle = CAST('bundle' AS BLOB)",
+            ),
+        ];
+        for (plant, back) in away {
+            run(&pool, plant).await;
+            let (code, b) = ask(&t, "claim", json!({})).await;
+            run(&pool, back).await;
+            assert_eq!(code, 503, "{plant}: {b}");
+            assert_eq!(did(&t).0, 0, "{plant}: no token was made");
+            assert_eq!(t.svc.store.get(id).await.unwrap().state, store::APPROVED);
+        }
+        // a claim that could not be stored says so, and its token is revoked
+        run(
+            &pool,
+            "CREATE TRIGGER refuse BEFORE INSERT ON wf_claims BEGIN SELECT RAISE(ABORT, 'x'); END",
+        )
+        .await;
+        let (code, b) = ask(&t, "claim", json!({})).await;
+        run(&pool, ALLOW).await;
+        assert!(
+            code == 409 && b.contains("could not store the claim"),
+            "{code} {b}"
+        );
+        assert_eq!(t.gh.lock().unwrap().revoked.len(), 1);
+        // the bundle of a live claim
+        assert_eq!(ask(&t, "claim", json!({})).await.0, 200);
+        let item = json!({"item": id});
+        for (plant, back) in [
+            away[0],
+            (
+                "ALTER TABLE wf_items RENAME TO away_wf_items",
+                "ALTER TABLE away_wf_items RENAME TO wf_items",
+            ),
+            away[2],
+        ] {
+            run(&pool, plant).await;
+            let (code, b) = ask(&t, "bundle", item.clone()).await;
+            run(&pool, back).await;
+            assert_eq!(code, 503, "{plant}: {b}");
+        }
+        assert_eq!(ask(&t, "bundle", item).await, (200, "bundle".to_string()));
+    }
+
+    // rivet: verifies REQ-WFPUSH-001
+    #[tokio::test]
+    async fn a_claim_that_was_never_reported_does_not_hold_up_the_next_change() {
+        let t = start().await;
+        let now = warte::hub::now();
+        let first = approved(&t).await;
+        assert!(t.svc.store.claim(first, "push", now - 7200).await);
+        let second = approved(&t).await;
+        let (code, b) = ask(&t, "claim", json!({})).await;
+        assert_eq!(code, 200, "{b}");
+        let c: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(c["item"], second);
+        assert_eq!(ask(&t, "claim", json!({})).await.0, 204);
+        assert_eq!(t.svc.store.get(first).await.unwrap().state, store::APPROVED);
+    }
+
+    // rivet: verifies REQ-OWNERACT-032
+    // rivet: verifies REQ-WFPUSH-001
+    #[tokio::test]
+    async fn the_helper_refuses_nothing_because_warte_cannot_read_and_repeats_its_report() {
+        let t = start().await;
+        let pool = db_of(&t).await;
+        let mut h = the_helper(&t);
+        h.pause = std::time::Duration::from_millis(5);
+        // the bundle is unread from the claim on
+        let id = approved(&t).await;
+        run(&pool, "CREATE TRIGGER refuse AFTER INSERT ON wf_claims BEGIN UPDATE wf_items SET bundle = 1; END").await;
+        assert_eq!(warte::wfchange::client::once(&h).await, 2);
+        run(&pool, ALLOW).await;
+        let it = t.svc.store.get(id).await.unwrap();
+        assert_eq!((it.state.as_str(), it.reason), (store::APPROVED, None));
+        assert_eq!(t.svc.store.log_head().await.unwrap(), "0".repeat(64));
+
+        // a report warte cannot store at first: the helper sends it again
+        let id = approved(&t).await;
+        h.pause = std::time::Duration::from_millis(200);
+        h.log = t.dir.path().join("second.log");
+        run(&pool, REFUSE_ITEMS).await;
+        let later = async {
+            // the helper writes its own log just before the report
+            while !h.log.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert_eq!(t.svc.store.get(id).await.unwrap().state, store::APPROVED);
+            run(&pool, ALLOW).await;
+        };
+        let (code, ()) = tokio::join!(warte::wfchange::client::once(&h), later);
+        assert_eq!(code, 1);
+        let it = t.svc.store.get(id).await.unwrap();
+        assert_eq!(it.state, store::RETURNED);
+        assert!(it.reason.unwrap().contains("could not be fetched"));
+        let local = std::fs::read_to_string(&h.log).unwrap();
+        let last: Value = serde_json::from_str(local.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            t.svc.store.log_head().await.unwrap(),
+            last["hash"].as_str().unwrap()
+        );
+        assert_eq!(alarms(&t).await, Vec::<String>::new());
+    }
+
+    // rivet: verifies REQ-OWNERACT-032
+    // rivet: verifies REQ-WFPUSH-003
+    #[tokio::test]
+    async fn an_approval_that_could_not_be_stored_is_none() {
+        let t = start().await;
+        let pool = db_of(&t).await;
+        let id = submitted(&t).await;
+        let it = t.svc.store.get(id).await.unwrap();
+        let now = warte::hub::now();
+        let approve = |count: u32| {
+            let (t, it) = (&t, &it);
+            async move {
+                let ch = t.svc.store.challenge(it, now).await.unwrap();
+                let (cd, ad, sig) = assertion(t, &ch, count);
+                let a = Approve {
+                    item: it.id,
+                    head: HEAD[..12].into(),
+                    credential_id: t.cred.clone(),
+                    client_data_json: cd,
+                    authenticator_data: ad,
+                    signature: sig,
+                };
+                approve_inner(&t.svc, &a, now).await
+            }
+        };
+        let counter = "CREATE TRIGGER refuse BEFORE INSERT ON wf_credentials BEGIN SELECT RAISE(ABORT, 'x'); END";
+        for (count, plant) in [(1, counter), (2, REFUSE_ITEMS)] {
+            run(&pool, plant).await;
+            let (code, why) = approve(count).await.unwrap_err();
+            run(&pool, ALLOW).await;
+            assert_eq!(code.as_u16(), 503, "{plant}: {why}");
+            assert!(why.contains("Nothing was approved."), "{plant}: {why}");
+            assert_eq!(t.svc.store.get(id).await.unwrap().state, store::SUBMITTED);
+        }
+        assert_eq!(approve(3).await.unwrap(), "phone passkey");
+        assert_eq!(t.svc.store.get(id).await.unwrap().state, store::APPROVED);
     }
 
     // rivet: verifies REQ-WFPUSH-001
@@ -1282,21 +2396,7 @@ mod flow {
             .await
             .unwrap();
         assert!(t.svc.store.approve(id, "phone passkey", now).await);
-        let api = t.svc.cfg.api_base.clone();
-        let h = warte::wfchange::client::Helper {
-            conn: warte::cli::AgentConn {
-                url: Some(t.base.clone()),
-                ca_cert: None,
-                token: Some(tok(&t, "push-helper", &["push:claim"])),
-                token_file: None,
-            },
-            allowed_signers: t.dir.path().join("allowed_signers"),
-            scratch: t.dir.path().join("helper-scratch"),
-            log: t.dir.path().join("helper.log"),
-            // nothing listens here: the base cannot be fetched, so nothing is pushed
-            git_base: "https://127.0.0.1:9".into(),
-            api_base: api,
-        };
+        let h = the_helper(&t);
         assert_eq!(warte::wfchange::client::once(&h).await, 1);
         let it = t.svc.store.get(id).await.unwrap();
         assert_eq!(it.state, store::RETURNED);
@@ -1312,7 +2412,10 @@ mod flow {
         let local = std::fs::read_to_string(t.dir.path().join("helper.log")).unwrap();
         assert_eq!(local.lines().count(), 3);
         let last: Value = serde_json::from_str(local.lines().last().unwrap()).unwrap();
-        assert_eq!(t.svc.store.log_head().await, last["hash"].as_str().unwrap());
+        assert_eq!(
+            t.svc.store.log_head().await.unwrap(),
+            last["hash"].as_str().unwrap()
+        );
         assert_eq!(
             warte::wfchange::client::once(&h).await,
             3,

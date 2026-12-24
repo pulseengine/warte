@@ -43,14 +43,13 @@ pub fn key(kind: &str, id: &str, revision: Option<u64>) -> String {
 }
 
 /// Every pickup: (agents row, key) → when, in epoch seconds; the first wins.
-pub async fn all(state: &AppState) -> BTreeMap<(String, String), i64> {
+pub async fn all(state: &AppState) -> Result<BTreeMap<(String, String), i64>, sqlx::Error> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at ASC LIMIT 20000",
     )
     .bind(KIND)
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default();
+    .await?;
     let mut out = BTreeMap::new();
     for (a, c) in rows {
         let Ok(p) = serde_json::from_str::<Pickup>(&c) else {
@@ -64,7 +63,7 @@ pub async fn all(state: &AppState) -> BTreeMap<(String, String), i64> {
         };
         out.entry((a, key(&p.kind, &p.id, p.revision))).or_insert(t);
     }
-    out
+    Ok(out)
 }
 
 /// Record that `agent_row`'s own token read these items, once each.
@@ -73,6 +72,7 @@ pub async fn record(state: &AppState, agent_row: &str, items: &[(&str, String, O
     if items.is_empty() {
         return;
     }
+    // unread: they are stored again, and the first of each counts
     let have: BTreeSet<String> = sqlx::query_as::<_, (String,)>(
         "SELECT content FROM agent_data WHERE agent_id = ? AND data_type = ? LIMIT 20000",
     )

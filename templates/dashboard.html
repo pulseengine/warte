@@ -26,8 +26,9 @@
     <nav class="nav nav-views" data-group="now" aria-label="Now">
       <button hx-get="api/dashboard/north-star-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">North Star</button>
       <button hx-get="api/dashboard/overview-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn active" data-default>Overview</button>
+      <button hx-get="api/dashboard/day-note-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>Briefing</button>
       <button hx-get="api/dashboard/outages-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">Outages</button>
-      <button hx-get="api/dashboard/briefing-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>Briefing</button>
+      <button hx-get="api/dashboard/briefing-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>Automatic report</button>
     </nav>
     <nav class="nav nav-views" data-group="ci" aria-label="CI" hidden>
       <button hx-get="api/dashboard/queue-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">Queue</button>

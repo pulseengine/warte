@@ -139,6 +139,36 @@ pub fn undecided(
     (out, with_failed)
 }
 
+/// The pushed runs of release workflows since `since` whose record names no
+/// branch, for each workflow with a failed one: which tag failed, and whether
+/// a later run repaired it, is known only once they are looked up
+/// (REQ-ROUTE-012).
+pub fn releases(recs: &[JobRecord], public: &BTreeSet<String>, since: i64) -> Vec<Ask> {
+    let of = |r: &JobRecord| Ask {
+        repo: r.repo.clone(),
+        workflow: r.wf.clone(),
+        run: r.run,
+    };
+    let named: Vec<&JobRecord> = recs
+        .iter()
+        .filter(|r| r.br.is_none() && r.ev == "push" && r.c >= since)
+        .filter(|r| public.contains(&r.repo) && r.wf.to_ascii_lowercase().contains("release"))
+        .collect();
+    // also one looked up earlier: a later run may have repaired it
+    let failed: BTreeSet<(&str, &str)> = recs
+        .iter()
+        .filter(|r| r.ev == "push" && r.c >= since)
+        .filter(|r| matches!(r.r.as_str(), "failure" | "timed_out" | "startup_failure"))
+        .map(|r| (r.repo.as_str(), r.wf.as_str()))
+        .collect();
+    let asks: BTreeSet<Ask> = named
+        .iter()
+        .filter(|r| failed.contains(&(r.repo.as_str(), r.wf.as_str())))
+        .map(|r| of(r))
+        .collect();
+    asks.into_iter().collect()
+}
+
 /// Public repositories with a failed push or manual run whose default branch
 /// is unknown: a red main there cannot be told from any other branch.
 pub fn no_default(
@@ -257,8 +287,8 @@ impl Gap {
         }
         names.truncate(NAMED);
         self.names = names;
-        self.unanswered
-            .retain(|run, _| asks.iter().any(|a| a.run == *run));
+        // also those of releases, which are no `asks` (REQ-ROUTE-012)
+        self.unanswered.retain(|_, t| now - *t < 7 * super::DAY_S);
         let was = self.open.is_some();
         self.open = (old > 0 && old * 100 >= of * SHARE_PCT).then_some((old, of));
         self.open.is_some() && !was
@@ -562,6 +592,42 @@ mod tests {
             br: br.map(String::from),
         }
     }
+    // rivet: verifies REQ-ROUTE-012
+    #[test]
+    fn a_failed_tag_run_is_looked_up_also_behind_a_newer_green_run_on_main() {
+        let (p, d) = world();
+        let recs = [
+            rec("Release", 1, "push", "failure", None),
+            rec("Release", 2, "push", "success", Some("main")),
+            rec("Release", 3, "push", "success", None),
+            rec("CI", 4, "push", "failure", None),
+            rec("Release", 5, "schedule", "failure", None),
+        ];
+        // the verdict on main needs none of the release runs
+        let main: Vec<u64> = undecided(&recs, &p, &d).0.iter().map(|a| a.run).collect();
+        assert!(!main.contains(&1), "{main:?}");
+        let runs = |recs: &[JobRecord], since| -> Vec<u64> {
+            releases(recs, &p, since).iter().map(|a| a.run).collect()
+        };
+        // the failed one, and the one that may have repaired it
+        assert_eq!(runs(&recs, 0), [1, 3]);
+        assert_eq!(
+            runs(&recs, 1002),
+            Vec::<u64>::new(),
+            "the failed one is old"
+        );
+        assert_eq!(runs(&recs[1..3], 0), Vec::<u64>::new(), "none failed");
+        assert!(releases(&recs, &BTreeSet::new(), 0).is_empty());
+        // the failed one is known, the one that may have repaired it is not
+        let mut half = recs.to_vec();
+        fill(&mut half, &[(1, "v1".to_string())].into());
+        assert_eq!(runs(&half, 0), [3]);
+        // once answered it is not asked again, also when GitHub has no such run
+        let mut recs = recs.to_vec();
+        fill(&mut recs, &[(1, String::new()), (3, "v1".into())].into());
+        assert_eq!(runs(&recs, 0), Vec::<u64>::new());
+    }
+
     fn world() -> (BTreeSet<String>, BTreeMap<String, String>) {
         (
             ["jig".to_string()].into(),
@@ -682,6 +748,20 @@ mod tests {
         assert!(!g.update(&two, 20, 2 * SETTLE_S + 2), "told once");
         assert!(!g.update(&[], 20, 3 * SETTLE_S));
         assert_eq!(g, Gap::default(), "closed when placed");
+    }
+
+    // rivet: verifies REQ-ROUTE-012
+    #[test]
+    fn a_release_run_that_got_no_answer_keeps_waiting_behind_the_others() {
+        let mut g = Gap::default();
+        g.unanswered.insert(7, 1000);
+        g.update(&[], 20, 1300);
+        assert!(g.unanswered.contains_key(&7), "no question of a red main");
+        g.update(&[], 20, 1000 + 7 * super::super::DAY_S);
+        assert!(
+            g.unanswered.is_empty(),
+            "no release run is asked for so long"
+        );
     }
 
     fn entry(repo: &str, run: u64, since: i64, cause: Option<&str>) -> (String, Entry) {

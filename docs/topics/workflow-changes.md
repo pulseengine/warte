@@ -63,16 +63,41 @@ owner's GitHub review and every required check passed on that commit
    warte revokes its own copy of the token at the report, and 10 minutes
    after minting at the latest. An approval older than 24 hours is no longer
    claimed.
+
+   While warte can't read its database it hands out no token and answers 503.
+   The helper asks for the bundle and sends its report up to six times, ten
+   seconds apart. If the bundle stays unread it pushes nothing and refuses
+   nothing: the change stays approved, but as its one claim is used it goes
+   back to its agent when the approval is 24 hours old. warte stores a
+   report's log and the change's state together, and takes the same report
+   twice.
 5. **warte merges.** It opens the pull request and merges it, or adds it to
    the merge queue, pinned to the approved commit, only when:
-   - the head is still that commit and the branch is not behind its base;
+   - the head is still that commit, the base is still the approved branch,
+     nothing conflicts, and GitHub does not call the branch behind (it does so
+     only where the base requires up-to-date branches);
    - the default branch requires checks, and every required check reported
      from its expected App and concluded success (a skipped job is not a
-     pass);
+     pass). warte counts the checks that rulesets and classic branch
+     protection require together. If it cannot read one of them it merges
+     nothing, sends nothing back and tries again. It reads with a token of
+     the `[github_app]` App that carries `metadata` read only. Without that
+     App, with an App on another GitHub server, or when GitHub gives or
+     accepts no token, it reads without one, and GitHub then allows only 60
+     reads an hour per address. A commit status does not say which App sent
+     it, so a required check that is pinned to an App and reported as a
+     status waits;
    - nothing failed and nothing is still running;
    - the owner's newest GitHub review approves that commit.
 
-   Anything else sends the change back to the agent with the reason, and the
+   While a check or the review is missing or still running, the change waits.
+   A pull request that GitHub shows as merged, with the approved commit into
+   the approved branch, counts as merged whoever merged it. warte cannot judge
+   a workflow that a ruleset requires (rule `workflows`), so such a change
+   waits until you merge it yourself.
+   A closed pull request, a moved head, a branch behind its base, a failed
+   check, a skipped required check, a default branch without required checks
+   or requested changes send it back to the agent with the reason, and the
    agent resubmits.
 
 ## Taking over an existing pull request
@@ -97,6 +122,8 @@ These are critical security findings, which reach the owner at any hour:
 - the App changed a repository in a way no approval accounts for;
 - a claimed change was not pushed within 20 minutes;
 - a token revocation that cannot be confirmed;
+- the base branch of a change warte merged is not confirmed after the merge;
+- the App merged a change without warte asking for it;
 - a helper log does not extend warte's anchor;
 - a stored bundle changed after approval.
 

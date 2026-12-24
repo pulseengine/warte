@@ -324,7 +324,7 @@ async fn get(t: &Tower, path: &str, bearer: Option<&str>) -> (u16, String) {
 /// The addresses to open: every public route, with what it needs to answer.
 fn addresses() -> Vec<String> {
     let mut v = vec![];
-    for p in PUBLIC.iter().filter(|p| !p.starts_with("/auth/")) {
+    for (p, _) in PUBLIC.iter().filter(|(p, _)| !p.starts_with("/auth/")) {
         v.push(p.replace("{host}", "ci-test"));
     }
     v.push("/api/dashboard/ci-history-partial?range=7d".into());
@@ -538,6 +538,7 @@ const NOT_PLANTED: &[&str] = &[
     "/api/outside",
     "/api/dashboard/owner-actions-partial",
     "/api/dashboard/decisions-partial",
+    "/api/dashboard/day-note-partial",
     "/api/dashboard/seams-partial",
     "/api/dashboard/reviews-partial",
     "/api/dashboard/outside-partial",

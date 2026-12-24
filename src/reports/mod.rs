@@ -97,16 +97,22 @@ impl Store {
         .map_err(|e| format!("database error: {e}"))
     }
 
-    /// The latest report of `kind` and when it arrived (unix seconds).
-    pub async fn get(&self, kind: &Kind) -> Option<(Value, i64)> {
-        let (body, at): (String, String) =
+    /// The latest report of `kind` and when it arrived (unix seconds);
+    /// `None` before the first. A stored one that does not
+    /// parse is an error like one that cannot be read.
+    pub async fn get(&self, kind: &Kind) -> Result<Option<(Value, i64)>, sqlx::Error> {
+        let row: Option<(String, String)> =
             sqlx::query_as("SELECT body, received_at FROM reports WHERE kind = ?")
                 .bind(kind.name)
                 .fetch_optional(&self.pool)
-                .await
-                .ok()??;
-        let at = chrono::DateTime::parse_from_rfc3339(&at).ok()?.timestamp();
-        Some((serde_json::from_str(&body).ok()?, at))
+                .await?;
+        let Some((body, at)) = row else {
+            return Ok(None);
+        };
+        let bad = |e: String| sqlx::Error::Decode(e.into());
+        let at = chrono::DateTime::parse_from_rfc3339(&at).map_err(|e| bad(e.to_string()))?;
+        let body = serde_json::from_str(&body).map_err(|e| bad(e.to_string()))?;
+        Ok(Some((body, at.timestamp())))
     }
 }
 

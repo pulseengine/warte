@@ -55,60 +55,72 @@ pub fn kinds(i: &Item, red_runs: &BTreeSet<(String, u64)>) -> Vec<String> {
 
 /// The owner's attention schedule: `[owner_actions] owner`'s, else the only
 /// stored one.
-async fn schedule(state: &AppState) -> Option<serde_json::Value> {
+async fn schedule(state: &AppState) -> anyhow::Result<Option<serde_json::Value>> {
     let owner = state
         .config
         .owner_actions
         .as_ref()
         .and_then(|o| o.owner.clone());
     if let Some(o) = owner {
-        return state.attention.get(&o).await.ok().flatten();
+        return state.attention.get(&o).await.map_err(anyhow::Error::msg);
     }
     let rows: Vec<(String,)> = sqlx::query_as("SELECT doc FROM attention_schedules LIMIT 2")
         .fetch_all(state.db.pool())
-        .await
-        .ok()?;
-    match rows.as_slice() {
+        .await?;
+    Ok(match rows.as_slice() {
         [(doc,)] => serde_json::from_str(doc).ok(),
         _ => None,
+    })
+}
+
+/// Send the notice when it is due (after a pass). When something cannot be
+/// read nothing is sent or recorded, and the next pass tries again: neither a
+/// second notice nor a lost one (REQ-OWNERACT-032).
+pub async fn send(state: &AppState, now: i64) {
+    if let Err(e) = try_send(state, now).await {
+        tracing::error!(error = %e, "owner actions notice: tried again at the next pass");
     }
 }
 
-/// Send the notice when it is due (after a pass).
-pub async fn send(state: &AppState, now: i64) {
+async fn try_send(state: &AppState, now: i64) -> anyhow::Result<()> {
     let Some(cfg) = state.config.notify.clone() else {
-        return;
+        return Ok(());
     };
-    let Some(doc) = schedule(state).await else {
-        return;
+    let Some(doc) = schedule(state).await? else {
+        return Ok(());
     };
     let pool = state.db.pool();
     let (last,): (Option<i64>,) = sqlx::query_as("SELECT MAX(sent_at) FROM owner_action_notices")
         .fetch_one(pool)
-        .await
-        .unwrap_or((None,));
+        .await?;
     let ids: BTreeSet<String> = sqlx::query_as::<_, (String,)>(
         "SELECT id FROM owner_action_state WHERE state = ? AND since > ?",
     )
     .bind(READY)
     .bind(last.unwrap_or(0))
     .fetch_all(pool)
-    .await
-    .unwrap_or_default()
+    .await?
     .into_iter()
     .map(|(i,)| i)
     .collect();
     if ids.is_empty() {
-        return;
+        return Ok(());
     }
-    let f = super::resolve::folded(state).await;
+    let f = super::resolve::try_folded(state).await?;
     let fresh: Vec<&Item> = f
         .open
         .iter()
         .filter(|i| i.state == READY && ids.contains(&i.id))
         .collect();
+    // unread: no item counts as red main in this pass. In a window that
+    // changes nothing; outside one nothing is sent or recorded for it, and
+    // the next pass decides again.
     let red: BTreeSet<(String, u64)> = crate::dashboard::red_runs_within(state, now, 14)
         .await
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "owner actions: which mains are red cannot be read");
+            vec![]
+        })
         .iter()
         .map(|r| (r.repo.to_ascii_lowercase(), r.run))
         .collect();
@@ -126,13 +138,12 @@ pub async fn send(state: &AppState, now: i64) {
     let recorded: BTreeSet<i64> =
         sqlx::query_as::<_, (i64,)>("SELECT window_start FROM owner_action_notices")
             .fetch_all(pool)
-            .await
-            .unwrap_or_default()
+            .await?
             .into_iter()
             .map(|(w,)| w)
             .collect();
     let Some(key) = decide(window, |w| recorded.contains(&w), fresh.len(), urgent, now) else {
-        return;
+        return Ok(());
     };
     // record first: a window is never sent twice, even if the push fails
     let claimed = sqlx::query(
@@ -142,14 +153,16 @@ pub async fn send(state: &AppState, now: i64) {
     .bind(fresh.len() as i64)
     .bind(now)
     .execute(pool)
-    .await
-    .is_ok_and(|r| r.rows_affected() == 1);
+    .await?
+    .rows_affected()
+        == 1;
     if !claimed {
-        return;
+        return Ok(());
     }
     let http = crate::tls::http()
         .user_agent("warte")
         .build()
         .unwrap_or_default();
     crate::alerts::ntfy::send_text(&http, &cfg, "warte: owner actions", &text(fresh.len())).await;
+    Ok(())
 }

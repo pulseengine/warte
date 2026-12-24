@@ -769,11 +769,18 @@ impl Store {
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
     }
 
-    /// Periods kept, newest first.
+    /// [`Store::try_periods`]; empty when the folder cannot be read.
     pub fn periods(&self) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
+        self.try_periods().unwrap_or_default()
+    }
+
+    /// Periods kept, newest first; none before the first briefing.
+    pub fn try_periods(&self) -> std::io::Result<Vec<String>> {
+        let files = match std::fs::read_dir(&self.dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            r => r?,
+        };
+        let mut v: Vec<String> = files
             .flatten()
             .filter_map(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
@@ -783,7 +790,7 @@ impl Store {
             .collect();
         v.sort();
         v.reverse();
-        v
+        Ok(v)
     }
 
     pub fn latest(&self) -> Option<Briefing> {
@@ -964,11 +971,12 @@ pub async fn build(
     let mut f = github::facts(c, &cfg.org, from, until, now).await?;
     let public: BTreeSet<String> = f.known_repos.iter().cloned().collect();
     if let Some(h) = hub {
-        let h = h.clone();
-        let (a, b) = (from.to_string(), until.to_string());
-        let mut recs = tokio::task::spawn_blocking(move || h.ledger_days(&a, &b))
+        // no briefing rather than one that names no red main; it is tried
+        // again in an hour
+        let mut recs = h
+            .read_ledger(from.to_string(), until.to_string())
             .await
-            .unwrap_or_default();
+            .map_err(|e| e.to_string())?;
         for (repo, (runs, failed)) in ci_facts(&recs, &public) {
             let r = match f.repos.iter_mut().find(|r| r.repo == repo) {
                 Some(r) => r,

@@ -334,16 +334,35 @@ async fn triage_context(
         .take(20)
         .map(|d| serde_json::json!({"key": d.key, "sev": d.sev, "text": d.text}))
         .collect();
-    let runs = state
-        .hub
-        .as_ref()
-        .map(|h| {
-            let recs = h.ledger_days(&day_of(now - 86_400), &day_of(now));
-            crate::alerttriage::runs_for(&recs, key, text)
-        })
-        .unwrap_or_default();
+    let runs = match &state.hub {
+        Some(h) => h
+            .read_ledger(day_of(now - 86_400), day_of(now))
+            .await
+            .map(|recs| crate::alerttriage::runs_for(&recs, key, text)),
+        None => Ok(vec![]),
+    };
     let history = store.history(key, now - 7 * 86_400).await;
-    serde_json::json!({"open": open, "runs": runs, "history": history})
+    let mut c = serde_json::json!({"open": open});
+    let mut unread = vec![];
+    c["runs"] = runs
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "alert context: runs");
+            unread.push("runs");
+            vec![]
+        })
+        .into();
+    c["history"] = history
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "alert context: history");
+            unread.push("history");
+            vec![]
+        })
+        .into();
+    // an empty list that could not be read says so (REQ-OWNERACT-032)
+    if !unread.is_empty() {
+        c["unread"] = unread.into();
+    }
+    c
 }
 
 async fn agent_id(state: &crate::server::AppState) -> anyhow::Result<String> {

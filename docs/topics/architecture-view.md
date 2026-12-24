@@ -13,7 +13,7 @@ file, for example an AADL model exported with spar, and copies it to the
 ground station, the same way as the costs report. warte never holds a
 credential's value, only its name and kind.
 
-The view is for signed-in users only, because it shows where every credential
+The view is for the owner only, because it shows where every credential
 lives. It is never open on the network, not even without `[auth]`: without a
 login, `GET /api/architecture` needs a warte token with the right
 `architecture:read`.

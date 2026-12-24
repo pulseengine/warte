@@ -285,6 +285,187 @@ async fn strip(base: &str) -> String {
         .unwrap()
 }
 
+/// The ledger's day files cannot be read: a directory is in their place.
+fn ledger_away(dir: &std::path::Path) {
+    let (ledger, kept) = (dir.join("ledger"), dir.join("kept"));
+    std::fs::rename(&ledger, &kept).unwrap();
+    for f in std::fs::read_dir(&kept).unwrap() {
+        std::fs::create_dir_all(ledger.join(f.unwrap().file_name())).unwrap();
+    }
+}
+
+fn ledger_back(dir: &std::path::Path) {
+    std::fs::remove_dir_all(dir.join("ledger")).unwrap();
+    std::fs::rename(dir.join("kept"), dir.join("ledger")).unwrap();
+}
+
+/// A table taken away gets a name of its own: another connection may still
+/// know the last one and refuses to use its name again.
+async fn run(t: &T, sql: &'static str) {
+    sqlx::query(sql).execute(t.state.db.pool()).await.unwrap();
+}
+
+/// A pass that must change nothing: the state file stays as it is.
+async fn skipped_pass(t: &T, what: &str) {
+    let path = t.dir.path().join("routing.json");
+    let before = std::fs::read(&path).unwrap();
+    let shared: warte::routing::Shared = Default::default();
+    warte::routing::run::spawn(t.state.clone(), shared.clone());
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(std::fs::read(&path).unwrap(), before, "{what}");
+    assert!(!shared.lock().unwrap().entries.is_empty(), "{what}");
+}
+
+/// A red main of jig whose record names its branch.
+fn red(run: u64, at: i64) -> JobRecord {
+    JobRecord {
+        br: Some("main".into()),
+        ..rec("jig", "CI", run, at, "failure")
+    }
+}
+
+// rivet: verifies REQ-OWNERACT-032
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_cannot_read_takes_no_main_as_fixed() {
+    let mut t = world_of(false, vec![red(102, warte::hub::now() - 2 * H)]).await;
+    let (shared, base) = pass(&mut t).await;
+    assert_eq!(shared.lock().unwrap().entries.len(), 1);
+    assert!(!strip(&base).await.contains("red-main-unread"));
+    ledger_away(t.dir.path());
+    let s = strip(&base).await;
+    assert!(s.contains("red-main-unread"), "{s}");
+    skipped_pass(&t, "the ledger is unread").await;
+    ledger_back(t.dir.path());
+    let s = strip(&base).await;
+    assert!(!s.contains("red-main-unread"), "{s}");
+    // nor is anybody told that a red main has no owner or no answer
+    run(&t, "ALTER TABLE agents RENAME TO away_agents").await;
+    skipped_pass(&t, "the agents are unread").await;
+    run(&t, "ALTER TABLE away_agents RENAME TO agents").await;
+    run(&t, "ALTER TABLE agent_data RENAME TO away_agent_data").await;
+    skipped_pass(&t, "the answers are unread").await;
+    run(&t, "ALTER TABLE away_agent_data RENAME TO agent_data").await;
+    // the inbox: a row of its red mains that does not decode
+    run(&t, "INSERT INTO agent_data (id, agent_id, data_type, content, instance_id) VALUES ('junk', 'row-jig', 'ci-red.v1', x'ff', 'test')").await;
+    let token = warte::auth::mint_agent_token_with(&t.state.config, "jig", 1, &[]).unwrap();
+    let r = warte::tls::client()
+        .post(format!("{base}/api/agents/jig/inbox"))
+        .bearer_auth(token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 503);
+    run(&t, "DELETE FROM agent_data WHERE id = 'junk'").await;
+    assert_eq!(inbox(&t, &base, "jig").await.len(), 1);
+}
+
+/// warte with `[notify]` to a server that counts what it gets, and one ready
+/// step that waits for jig's red main.
+async fn notified() -> (T, Arc<Mutex<Vec<String>>>) {
+    let mut t = world_of(false, vec![red(102, warte::hub::now() - 2 * H)]).await;
+    let got: Arc<Mutex<Vec<String>>> = Default::default();
+    let to = got.clone();
+    let ntfy = Router::new().route(
+        "/",
+        post(move |b: String| async move {
+            to.lock().unwrap().push(b);
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, ntfy).await.unwrap() });
+    t.state.config.notify =
+        Some(toml::from_str(&format!("ntfy_url = {url:?}\ntopic = \"steps\"\n")).unwrap());
+    let item = json!({"id": "x1", "received_at": "2026-12-03T10:00:00Z", "item": {"schema_version": 1,
+        "action": "rerun", "repo": "example-org/jig", "machine": "build-host",
+        "command": "gh run rerun 102", "why": "main is red",
+        "done_when": "run-success:example-org/jig:102"}});
+    let kind = warte::owneractions::KIND;
+    assert!(warte::owneractions::resolve::put(&t.state, "row-jig", kind, &item).await);
+    run(
+        &t,
+        "INSERT INTO owner_action_state VALUES ('x1', 'ready', NULL, 1, 100)",
+    )
+    .await;
+    (t, got)
+}
+
+async fn notices(t: &T) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM owner_action_notices")
+        .fetch_one(t.state.db.pool())
+        .await
+        .unwrap()
+}
+
+// rivet: verifies REQ-OWNERACT-032
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_for_a_red_main_is_kept_until_the_ledger_can_be_read() {
+    let (t, got) = notified().await;
+    // no window is ever open: only a red main may send
+    run(
+        &t,
+        "INSERT INTO attention_schedules VALUES ('u1', '{\"timezone\":\"UTC\",\"windows\":[]}', 'now')",
+    )
+    .await;
+    ledger_away(t.dir.path());
+    warte::owneractions::notice::send(&t.state, warte::hub::now()).await;
+    assert_eq!(notices(&t).await, 0, "nothing recorded as sent");
+    assert!(got.lock().unwrap().is_empty());
+    ledger_back(t.dir.path());
+    for n in 0..2 {
+        warte::owneractions::notice::send(&t.state, warte::hub::now() + n).await;
+        assert_eq!(notices(&t).await, 1);
+        assert_eq!(got.lock().unwrap().len(), 1, "once");
+    }
+    // when the last one was sent cannot be read: not again
+    run(&t, "INSERT INTO owner_action_notices VALUES (1, 1, 'x')").await;
+    warte::owneractions::notice::send(&t.state, warte::hub::now() + 60).await;
+    assert_eq!(got.lock().unwrap().len(), 1, "not twice");
+}
+
+// rivet: verifies REQ-OWNERACT-032
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_that_could_not_be_checked_is_sent_once_by_a_later_pass() {
+    let (t, got) = notified().await;
+    // a window is always open
+    run(
+        &t,
+        "INSERT INTO attention_schedules VALUES ('u1', '{\"timezone\":\"UTC\",\"windows\":[{\"from\":\"00:00\",\"to\":\"12:00\"},{\"from\":\"12:00\",\"to\":\"00:00\"}]}', 'now')",
+    )
+    .await;
+    let now = warte::hub::now();
+    let send = || warte::owneractions::notice::send(&t.state, now);
+    for (away, back) in [
+        (
+            "ALTER TABLE attention_schedules RENAME TO away_attention_schedules",
+            "ALTER TABLE away_attention_schedules RENAME TO attention_schedules",
+        ),
+        (
+            "ALTER TABLE owner_action_notices RENAME TO away_owner_action_notices",
+            "ALTER TABLE away_owner_action_notices RENAME TO owner_action_notices",
+        ),
+        (
+            "ALTER TABLE owner_action_state RENAME TO away_owner_action_state",
+            "ALTER TABLE away_owner_action_state RENAME TO owner_action_state",
+        ),
+        (
+            "ALTER TABLE agent_data RENAME TO away_agent_data",
+            "ALTER TABLE away_agent_data RENAME TO agent_data",
+        ),
+    ] {
+        run(&t, away).await;
+        send().await;
+        run(&t, back).await;
+        assert!(got.lock().unwrap().is_empty(), "{away}");
+        assert_eq!(notices(&t).await, 0, "{away}: nothing recorded as sent");
+    }
+    for _ in 0..2 {
+        send().await;
+        assert_eq!((notices(&t).await, got.lock().unwrap().len()), (1, 1));
+    }
+}
+
 // rivet: verifies REQ-ROUTE-008
 // rivet: verifies REQ-ROUTE-010
 // rivet: verifies REQ-ROUTE-011

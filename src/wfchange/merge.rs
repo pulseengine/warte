@@ -5,6 +5,8 @@
 //! condition reports success to GitHub's required-check rule, so warte reads
 //! each check run's own conclusion and treats skipped as not passed.
 
+use serde_json::Value;
+
 /// One check run or commit status on the head commit.
 #[derive(Debug, Clone)]
 pub struct Check {
@@ -19,12 +21,69 @@ pub struct Check {
     pub conclusion: Option<String>,
 }
 
-/// A required check as the default branch's rules name it.
-#[derive(Debug, Clone)]
+/// A required check as the default branch's protection names it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Required {
     pub context: String,
     /// The App it must come from, when the rule pins one.
     pub app: Option<String>,
+}
+
+/// The checks a branch requires, from its rulesets (`rules/branches/{b}`) and
+/// its classic protection (`branches/{b}`) together: a repository may use
+/// either or both. An answer without the expected fields is an error, never
+/// "nothing is required".
+pub fn required_of(rules: &[Value], branch: &Value) -> Result<Vec<Required>, String> {
+    let unread = || "the branch's required checks could not be read".to_string();
+    if rules.iter().any(|r| r["type"] == "workflows") {
+        return Err("the branch requires workflows by a ruleset, which warte cannot judge".into());
+    }
+    let mut out: Vec<Required> = Vec::new();
+    let mut add = |c: &Value, context: Option<&str>, app: &str| {
+        let r = Required {
+            context: context.ok_or_else(unread)?.to_string(),
+            // null or -1, or absent in a ruleset: any App may report it
+            app: match &c[app] {
+                Value::Null => None,
+                v => Some(v.as_i64().ok_or_else(unread)?)
+                    .filter(|i| *i > 0)
+                    .map(|i| i.to_string()),
+            },
+        };
+        if !out.contains(&r) {
+            out.push(r);
+        }
+        Ok::<(), String>(())
+    };
+    for r in rules
+        .iter()
+        .filter(|r| r["type"] == "required_status_checks")
+    {
+        let list = r["parameters"]["required_status_checks"].as_array();
+        for c in list.ok_or_else(unread)? {
+            add(c, c["context"].as_str(), "integration_id")?;
+        }
+    }
+    let classic = &branch["protection"]["required_status_checks"];
+    let names = classic["contexts"].as_array().ok_or_else(unread)?;
+    // the two lists must name the same checks, each with its App or null
+    let odd = |c: &Value| c.get("app_id").is_none() || !names.contains(&c["context"]);
+    if classic["checks"]
+        .as_array()
+        .is_some_and(|l| l.iter().any(odd))
+    {
+        return Err(unread());
+    }
+    for name in names {
+        // `checks` says which App; without an entry that is unknown
+        let list = classic["checks"].as_array().ok_or_else(unread)?;
+        let mut of_name = list.iter().filter(|c| c["context"] == *name).peekable();
+        of_name.peek().ok_or_else(unread)?;
+        for c in of_name {
+            add(c, name.as_str(), "app_id")?;
+        }
+    }
+    Ok(out)
 }
 
 /// What warte read from GitHub about the pull request.
@@ -32,6 +91,14 @@ pub struct Required {
 pub struct PullState {
     pub head_sha: String,
     pub open: bool,
+    /// GitHub merged it, whoever asked for that.
+    pub merged: bool,
+    /// Who asked for the merge, as GitHub names them.
+    pub merged_by: Option<String>,
+    /// It would go into another branch than the approved one.
+    pub base_changed: bool,
+    /// GitHub cannot merge it as it is.
+    pub conflicts: bool,
     /// The base branch moved past the PR's base since it was created.
     pub behind: bool,
     /// The repository puts merges through a merge queue.
@@ -44,6 +111,8 @@ pub struct PullState {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
+    /// Already merged, as approved: only the record is missing.
+    Merged,
     /// Merge now, pinned to the approved head.
     Merge,
     /// Add it to the merge queue, pinned to the approved head.
@@ -70,6 +139,12 @@ fn running(c: &Check) -> bool {
 
 /// The merge rule. `owner` is the owner's GitHub login.
 pub fn verdict(approved_sha: &str, owner: &str, pr: &PullState) -> Verdict {
+    if pr.merged && pr.head_sha == approved_sha && !pr.base_changed {
+        return Verdict::Merged;
+    }
+    if pr.merged {
+        return Verdict::Return("the pull request was merged, but not as approved".into());
+    }
     if !pr.open {
         return Verdict::Return("the pull request is closed".into());
     }
@@ -78,6 +153,14 @@ pub fn verdict(approved_sha: &str, owner: &str, pr: &PullState) -> Verdict {
             "the head moved to {} after approval; submit again",
             short(&pr.head_sha)
         ));
+    }
+    if pr.base_changed {
+        return Verdict::Return("the base branch changed after approval; submit again".into());
+    }
+    if pr.conflicts {
+        return Verdict::Return(
+            "the branch conflicts with its base; rebase and submit again".into(),
+        );
     }
     if pr.behind {
         return Verdict::Return("the branch is behind its base; rebase and submit again".into());
