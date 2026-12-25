@@ -8,7 +8,7 @@ version; a new duty or a renamed key bumps it.
 warte watches; it does not run itself. Whoever runs it, whether a team at
 work, a home lab or an infrastructure repository, owes it a few things. This
 page lists every one, and `deploy/operator/` holds a template for each. The
-Health view's **Operator duties** panel and `GET /api/operator` (signed in)
+Health view's **Operator duties** panel and `GET /api/operator` (the owner)
 show which duties are met, late or not set up, judged from warte's own data.
 
 Templates use `warte.internal.example`, a `warte` system user and
@@ -52,6 +52,27 @@ An agent that reads its person's attention schedule (REQ-ATTN-001) needs
 `agents:read` and `--owner <subject>`, the subject of that person's login as
 shown under My hours. Without `--owner` it gets 404 and falls back to its
 local file.
+
+## Going back to an older version
+
+A version with a new migration leaves a record in the database, and an older
+warte then refuses to start. Where the new migrations only added tables, going
+back keeps everything stored:
+
+1. stop warte;
+2. with the NEWER binary, as the user warte runs as:
+   `warte --config <file> schema-back --to <n>`, where `<n>` is the newest
+   migration the older version knows. It logs that number at every start as
+   `database schema at migration <n>`;
+3. start the older version.
+
+The command refuses while the address in the configuration is in use. It
+cannot see a warte that was started with another `--bind`.
+
+The older version ignores the added tables, and the newer one picks them up
+again when it starts later. Where a migration changed what an older version
+reads, the command refuses, and only the backup from before the upgrade helps.
+Migration 029 (v1.6.88) only adds tables: go back to v1.6.87 with `--to 28`.
 
 ## ci-source
 
@@ -177,6 +198,13 @@ These rights belong to agents and peers rather than the operator's jobs:
 - `lanes:findings`: a repository's session listing, accepting and marking
   fixed the adversarial findings of the repositories assigned to its agent
   (`warte agent findings`, REQ-LANE-004); never in a bare mint;
+- `day_note:write`: the coordinator writing the day's lines and proposing the
+  shared goal (REQ-DAYNOTE-001); never a default right.
+- `week_answers:read`: reading every agent's week answers (REQ-DAYNOTE-003),
+  and with them every agent's name, next release and own goal sentence, also
+  of repositories that are not public.
+  They are candid, so mint it for the one agent that sums them up; never a
+  default right.
 - `decisions:record`: the coordinator recording an answer the owner gave in
   chat and confirmed in a readback, so it shows under Answered
   (`warte agent decision record`, REQ-DECIDE-005); mint it for the

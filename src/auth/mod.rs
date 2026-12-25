@@ -32,9 +32,11 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
 /// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 20] = [
+pub const LOGIN_WRITES: [(&str, &str); 21] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
+    // the owner writes, confirms or refuses the briefing (REQ-DAYNOTE-001)
+    ("POST", "/api/day-note"),
     ("POST", "/api/security/accept"),
     ("POST", "/api/requeue/clear"),
     ("POST", "/api/alerts/owner-verdict"),
@@ -303,6 +305,15 @@ pub const RIGHT_OWNER_ACTIONS: &str = "owner_actions:write";
 /// default right: the operator grants it to the coordinator's token.
 pub const RIGHT_DECISIONS_RECORD: &str = "decisions:record";
 
+/// Write the daily lines, propose a goal and ask the weekly questions
+/// (REQ-DAYNOTE-001). Never a default right: the operator grants it to the
+/// coordinator's token.
+pub const RIGHT_DAY_NOTE: &str = "day_note:write";
+
+/// Read every agent's week answers (REQ-DAYNOTE-003). Never a default right:
+/// the operator grants it when minting a token on the host.
+pub const RIGHT_WEEK_ANSWERS: &str = "week_answers:read";
+
 /// Routes that also accept an older right besides their own: (pattern,
 /// right). The owner-action routes needed `agents:data` before
 /// `owner_actions:write` existed, and tokens minted then keep working.
@@ -507,7 +518,7 @@ pub struct RouteRule {
 /// valid token, so a route added without a row is closed, not open; the
 /// test `every_mutating_route_in_the_router_has_a_right` also fails.
 /// The probe routes (`PROBE_OPEN_PATHS`) authenticate themselves and are not here.
-pub const MUTATING_ROUTES: [RouteRule; 31] = [
+pub const MUTATING_ROUTES: [RouteRule; 38] = [
     RouteRule {
         method: "POST",
         pattern: "/api/agents/register",
@@ -620,6 +631,49 @@ pub const MUTATING_ROUTES: [RouteRule; 31] = [
         method: "POST",
         pattern: "/api/agents/{id}/decisions/recorded",
         right: RIGHT_DECISIONS_RECORD,
+        binding: Binding::TokenAgent,
+    },
+    // the briefing: write, propose, ask; every agent reads and answers
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/day-note",
+        right: RIGHT_DAY_NOTE,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/day-note/goal",
+        right: RIGHT_DAY_NOTE,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/day-note/ask",
+        right: RIGHT_DAY_NOTE,
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/day-note/read",
+        right: "agents:data",
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/next-release",
+        right: "agents:data",
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/week-answer",
+        right: "agents:data",
+        binding: Binding::TokenAgent,
+    },
+    RouteRule {
+        method: "POST",
+        pattern: "/api/agents/{id}/week-answers/read",
+        right: RIGHT_WEEK_ANSWERS,
         binding: Binding::TokenAgent,
     },
     // a session asks warte to re-run its own failed run (REQ-GHTOKEN-009)

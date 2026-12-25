@@ -175,14 +175,14 @@ fn it_section(b: &Briefing) -> String {
 
 pub fn view(store: Option<&Store>, period: Option<&str>) -> String {
     let Some(s) = store else {
-        return r#"<div class="overview"><h2>Briefing</h2><p class="empty">No briefing configured. Add a <code>[briefing]</code> section with the GitHub organisation.</p></div>"#.into();
+        return r#"<div class="overview"><h2>Automatic report</h2><p class="empty">No report configured. Add a <code>[briefing]</code> section with the GitHub organisation.</p></div>"#.into();
     };
     let b = match period {
         Some(p) => s.get(p),
         None => s.latest(),
     };
     let Some(b) = b else {
-        return r#"<div class="overview"><h2>Briefing</h2><p class="empty">The first briefing is written after the first period closes.</p></div>"#.into();
+        return r#"<div class="overview"><h2>Automatic report</h2><p class="empty">The first report is written after the first period closes.</p></div>"#.into();
     };
     let bullets: String = b
         .text
@@ -223,7 +223,7 @@ pub fn view(store: Option<&Store>, period: Option<&str>) -> String {
         })
         .collect();
     format!(
-        r#"<div class="overview briefing"><h2>Briefing <span class="pill">{} – {}</span></h2>{rejected}{caught_up}{}<section class="panel"><p class="brief-line">{}</p><ul class="brief-bullets">{bullets}</ul><details><summary>For the IT reader</summary>{}</details></section><section class="panel"><h3>Earlier briefings</h3><div class="periods">{others}</div></section></div>"#,
+        r#"<div class="overview briefing"><h2>Automatic report <span class="pill">{} – {}</span></h2>{rejected}{caught_up}{}<section class="panel"><p class="brief-line">{}</p><ul class="brief-bullets">{bullets}</ul><details><summary>For the IT reader</summary>{}</details></section><section class="panel"><h3>Earlier reports</h3><div class="periods">{others}</div></section></div>"#,
         esc(&pretty(&b.facts.from)),
         esc(&pretty(&b.facts.until)),
         red_section(&b),

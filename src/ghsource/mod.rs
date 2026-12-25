@@ -798,11 +798,14 @@ async fn ledger_pass(
 /// cannot be read gets no offer.
 pub async fn requeue_pass(c: &Client, org: &str, hub: &crate::hub::Hub, now: i64) {
     use crate::hub::report::day_of;
-    let h = hub.clone();
-    let recs =
-        tokio::task::spawn_blocking(move || h.ledger_days(&day_of(now - 86_400), &day_of(now)))
-            .await
-            .unwrap_or_default();
+    let recs = match hub.read_ledger(day_of(now - 86_400), day_of(now)).await {
+        Ok(r) => r,
+        Err(e) => {
+            // the offers before stay; the next pass reads again
+            tracing::error!(error = %e, "re-queue pass skipped");
+            return;
+        }
+    };
     let ejs = crate::requeue::ejections(&recs);
     let mut reads = 0;
     for e in ejs

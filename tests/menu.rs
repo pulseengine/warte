@@ -48,7 +48,7 @@ fn five_groups_hold_every_view_once_and_overview_is_the_landing() {
         .collect();
     assert_eq!(groups, ["now", "ci", "machines", "agents", "compliance"]);
     let v = views();
-    assert_eq!(v.len(), 25, "{v:?}"); // Decisions lives in My actions (REQ-OWNERACT-015)
+    assert_eq!(v.len(), 26, "{v:?}"); // Decisions lives in My actions (REQ-OWNERACT-015)
     let routes: BTreeSet<&str> = v.iter().map(|x| x.2.as_str()).collect();
     assert_eq!(routes.len(), v.len(), "a view is in the menu twice");
     let labels: BTreeSet<&str> = v.iter().map(|x| x.1.as_str()).collect();
@@ -63,7 +63,16 @@ fn five_groups_hold_every_view_once_and_overview_is_the_landing() {
         .filter(|x| x.0 == "now")
         .map(|x| x.1.as_str())
         .collect();
-    assert_eq!(now, ["North Star", "Overview", "Outages", "Briefing"]);
+    assert_eq!(
+        now,
+        [
+            "North Star",
+            "Overview",
+            "Briefing",
+            "Outages",
+            "Automatic report"
+        ]
+    );
     let landing: Vec<&str> = PAGE
         .lines()
         .filter(|l| l.contains("<button") && l.contains("data-default"))
@@ -141,7 +150,7 @@ async fn every_view_in_the_menu_still_answers_on_its_route() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 25);
+    assert_eq!(checked, 26);
 }
 
 fn finding(severity: &'static str, text: &str) -> warte::probe::Finding {

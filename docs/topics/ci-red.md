@@ -16,6 +16,10 @@ escalate_main_after_h = 1             # 1 to 168, default 1: a red main, since v
 stuck_queue_h = 3                     # 1 to 48, default 3: a job queued this long is reported
 ```
 
+Without `[routing]` nothing on this page runs: no notice, no escalation, no
+branch lookup and no daily test. A red main then shows only in My actions and
+on the attention strip, and only when its run was recorded with the branch.
+
 `[routing]` needs `[github_app]`. The read token carries `actions`, `checks`
 and `pull_requests` read and nothing else; warte refuses a token GitHub grants
 more.
@@ -139,7 +143,11 @@ warte agent ack <id> not-ours <infra|upstream|other-repo|flaky|config>
   each item has `kind`, `id`, `repo`, `workflow`, `red_kind`, `url`, `jobs`,
   `errors`, `since`, `age_s`, `escalated`. A kind this warte does not know is
   listed in `unsupported`, never an error, so one hook works across releases
-  (`flake-report.v1` is known since v1.6.67, `queue-stuck.v1` since v1.6.81).
+  (`flake-report.v1` is known since v1.6.67, `queue-stuck.v1` since v1.6.81,
+  `week-questions.v1` since v1.6.88). An item of that last kind has `asked_at`,
+  `closes_at` and `questions` instead of a repository and a run, and warte
+  sends it only to a client that names it in `kinds`, as `warte agent inbox`
+  does since that version.
 - Exit status: **0** when warte answered, **2** when warte could not be
   reached, **1** when it refused (a bad token, an id that is not this agent's).
 - `ack` stores a `ci-red-ack.v1` row on the agent's own row; the next routing
@@ -168,7 +176,7 @@ truncated scan) are not reported.
 ## Reading it
 
 `GET /api/ci-red` lists the red workflows with ids, links, times and their
-routing state, never error text; signed-in only (or a warte on loopback).
+routing state, never error text; the owner only (or a warte on loopback).
 
 ## Flake rate: `flake-report.v1`
 
@@ -198,9 +206,9 @@ A job is reported once; after the ack it is reported again only once it has 3
 more flips. A report unanswered for 7 days, and one for a repository without
 an agent, goes to the coordinator (at most daily). Infra re-runs go to the
 coordinator only, as one `flake-report.v1` row with `"kind": "infra"`, at most
-daily. `GET /api/ci-flaky` is signed-in only.
+daily. `GET /api/ci-flaky` is for the owner only.
 
-Since v1.6.72 a signed-in person sees the same count as a **Flaky jobs** table
+Since v1.6.72 the owner sees the same count as a **Flaky jobs** table
 under CI history: flaky jobs first, flips over runs, rate, latest flip, the 3
 newest flipped runs, and the filed issue when there is one. The table and
 `/api/ci-flaky` count from the ledger when shown, so they work without

@@ -74,25 +74,29 @@ pub(crate) fn org_of(state: &crate::server::AppState) -> String {
         .unwrap_or_default()
 }
 
-async fn acks(state: &crate::server::AppState, kind: &str, now: i64) -> Vec<(String, Value, i64)> {
+async fn acks(
+    state: &crate::server::AppState,
+    kind: &str,
+    now: i64,
+) -> Result<Vec<(String, Value, i64)>, sqlx::Error> {
     let since = chrono::DateTime::from_timestamp(now - ACK_DAYS * 86_400, 0)
         .map(|t| t.to_rfc3339())
         .unwrap_or_default();
-    sqlx::query_as::<_, (String, String, String)>(
+    let rows = sqlx::query_as::<_, (String, String, String)>(
         "SELECT agent_id, content, captured_at FROM agent_data WHERE data_type = ? AND captured_at >= ? ORDER BY captured_at",
     )
     .bind(kind)
     .bind(since)
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|(a, c, t)| {
-        let v = serde_json::from_str(&c).ok()?;
-        let at = chrono::DateTime::parse_from_rfc3339(&t).ok()?.timestamp();
-        Some((a, v, at))
-    })
-    .collect()
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(a, c, t)| {
+            let v = serde_json::from_str(&c).ok()?;
+            let at = chrono::DateTime::parse_from_rfc3339(&t).ok()?.timestamp();
+            Some((a, v, at))
+        })
+        .collect())
 }
 
 async fn put_row(
@@ -184,37 +188,46 @@ async fn place_runs(
     known: &mut place::Branches,
     unanswered: &mut std::collections::BTreeMap<u64, i64>,
 ) -> (Vec<place::Ask>, usize) {
-    let (mut reads, mut refused) = (0, 0);
+    let mut reads = 0;
     let mut tried = std::collections::BTreeSet::new();
-    loop {
-        place::fill(&mut w.recs, known);
-        let (asks, of) = place::undecided(&w.recs, &w.public, &w.defaults);
-        let before = known.len();
-        for a in &place::queue(&asks, unanswered) {
-            if tried.contains(&a.run) {
-                continue;
+    // first all that decides a red main, then the tags of failed releases;
+    // refusals of the one take nothing from the other
+    for tags in [false, true] {
+        let mut refused = 0;
+        loop {
+            place::fill(&mut w.recs, known);
+            let asks = match tags {
+                false => place::undecided(&w.recs, &w.public, &w.defaults).0,
+                true => place::releases(&w.recs, &w.public, r.now - 7 * super::DAY_S),
+            };
+            let before = known.len();
+            for a in &place::queue(&asks, unanswered) {
+                if tried.contains(&a.run) {
+                    continue;
+                }
+                // GitHub down or out of budget: the next pass goes on from here
+                if reads >= place::MAX_READS || refused >= place::MAX_REFUSED {
+                    break;
+                }
+                reads += 1;
+                tried.insert(a.run);
+                match r.branch(org, &a.repo, a.run).await {
+                    Some(b) => {
+                        known.insert(a.run, b);
+                        unanswered.remove(&a.run);
+                    }
+                    None => {
+                        refused += 1;
+                        unanswered.insert(a.run, r.now);
+                    }
+                }
             }
-            // GitHub down or out of budget: the next pass goes on from here
-            if reads >= place::MAX_READS || refused >= place::MAX_REFUSED {
+            if known.len() == before {
                 break;
             }
-            reads += 1;
-            tried.insert(a.run);
-            match r.branch(org, &a.repo, a.run).await {
-                Some(b) => {
-                    known.insert(a.run, b);
-                    unanswered.remove(&a.run);
-                }
-                None => {
-                    refused += 1;
-                    unanswered.insert(a.run, r.now);
-                }
-            }
-        }
-        if known.len() == before {
-            return (asks, of);
         }
     }
+    place::undecided(&w.recs, &w.public, &w.defaults)
 }
 
 /// The daily planted red run (REQ-ROUTE-011): a real push as the collector
@@ -453,13 +466,27 @@ async fn pass(
         s.branches = branches.clone();
     }
     let red = crate::briefing::red_runs(&w.recs, &w.public, &w.defaults).0;
-    let agents = state.agents.list().await.unwrap_or_default();
+    // without the agents or their answers every red main would look unowned
+    // or unanswered: nothing is sent, and the next pass reads again
+    let agents = match state.agents.list().await {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::error!(error = %e, "routing: pass skipped, the agents cannot be read");
+            return;
+        }
+    };
     let owners = super::owners(&agents, &org);
     let coordinator = agents
         .iter()
         .find(|a| a.name == cfg.coordinator)
         .map(|a| a.id.clone());
-    let red_acks = acks(state, "ci-red-ack.v1", now).await;
+    let red_acks = match acks(state, "ci-red-ack.v1", now).await {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::error!(error = %e, "routing: pass skipped, the answers cannot be read");
+            return;
+        }
+    };
     let mut st = shared.lock().map(|s| s.clone()).unwrap_or_default();
     let outs = super::step(
         &mut st,
@@ -638,35 +665,44 @@ async fn pass(
         if let Some(hub) = state.hub.clone() {
             let day = crate::hub::report::day_of;
             let (from, until) = (day(now - super::flaky::WINDOW_DAYS * 86_400), day(now));
-            let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
-                .await
-                .unwrap_or_default();
-            let counts = super::flaky::count(&recs, now);
-            let facks = acks(state, "flake-report-ack.v1", now).await;
-            let org = org_of(state);
-            let outs = super::flaky::step(&mut st.flake, counts, &owners, &facks, now);
-            st.flake.counted_at = Some(now);
-            for o in outs {
-                let (to, row) = match &o {
-                    super::flaky::FlakeOut::Report { agent, repo } => (
-                        Some(agent.clone()),
-                        super::flaky::report(repo, &st.flake.counts, &org, None),
-                    ),
-                    super::flaky::FlakeOut::Escalate { repo, why } => (
-                        coordinator.clone(),
-                        super::flaky::report(repo, &st.flake.counts, &org, Some(why)),
-                    ),
-                    super::flaky::FlakeOut::Infra => (
-                        coordinator.clone(),
-                        super::flaky::infra_report(&st.flake.counts),
-                    ),
-                };
-                match to {
-                    Some(a) => {
-                        put_row(state, &a, "flake-report.v1", &row).await;
+            let read = async {
+                let recs = hub.read_ledger(from, until).await?;
+                let facks = acks(state, "flake-report-ack.v1", now).await?;
+                Ok::<_, anyhow::Error>((recs, facks))
+            };
+            match read.await {
+                Ok((recs, facks)) => {
+                    let counts = super::flaky::count(&recs, now);
+                    let org = org_of(state);
+                    let outs = super::flaky::step(&mut st.flake, counts, &owners, &facks, now);
+                    st.flake.counted_at = Some(now);
+                    for o in outs {
+                        let (to, row) = match &o {
+                            super::flaky::FlakeOut::Report { agent, repo } => (
+                                Some(agent.clone()),
+                                super::flaky::report(repo, &st.flake.counts, &org, None),
+                            ),
+                            super::flaky::FlakeOut::Escalate { repo, why } => (
+                                coordinator.clone(),
+                                super::flaky::report(repo, &st.flake.counts, &org, Some(why)),
+                            ),
+                            super::flaky::FlakeOut::Infra => (
+                                coordinator.clone(),
+                                super::flaky::infra_report(&st.flake.counts),
+                            ),
+                        };
+                        match to {
+                            Some(a) => {
+                                put_row(state, &a, "flake-report.v1", &row).await;
+                            }
+                            None => {
+                                tracing::warn!("routing: no coordinator agent for a flake report")
+                            }
+                        }
                     }
-                    None => tracing::warn!("routing: no coordinator agent for a flake report"),
                 }
+                // counted at the next pass; the counts before stay
+                Err(e) => tracing::error!(error = %e, "routing: flaky jobs not counted"),
             }
         }
     }
@@ -678,5 +714,72 @@ async fn pass(
     }
     if let Ok(mut s) = shared.lock() {
         *s = st;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::model::JobRecord;
+
+    fn rec(repo: &str, wf: &str, run: u64) -> JobRecord {
+        serde_json::from_value(serde_json::json!({
+            "d": "2026-12-18", "id": run * 10, "run": run, "att": 1, "repo": repo,
+            "wf": wf, "job": "test", "pool": "p", "runner": "r", "ev": "push",
+            "c": 1000 + run, "s": 1000 + run, "e": 1010 + run, "r": "failure"
+        }))
+        .unwrap()
+    }
+
+    // rivet: verifies REQ-ROUTE-012
+    #[tokio::test]
+    async fn what_decides_a_red_main_is_asked_before_any_release_run() {
+        // GitHub answers for CI only, and the newer CI run was on a tag, so a
+        // second question follows; four newer release runs get no answer
+        let app =
+            axum::Router::new().route(
+                "/repos/{org}/{repo}/actions/runs/{run}",
+                axum::routing::get(
+                    |axum::extract::Path((_, _, run)): axum::extract::Path<(
+                        String,
+                        String,
+                        u64,
+                    )>| async move {
+                        match run {
+                            1 => Ok(axum::Json(serde_json::json!({"head_branch": "main"}))),
+                            2 => Ok(axum::Json(serde_json::json!({"head_branch": "v1"}))),
+                            _ => Err(axum::http::StatusCode::BAD_GATEWAY),
+                        }
+                    },
+                ),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let http = crate::tls::client();
+        let cfg = serde_json::from_value(serde_json::json!({"app_id": 1, "key_path": "/none"}));
+        let cfg = cfg.unwrap();
+        let mut r = Reader {
+            http: &http,
+            app: &cfg,
+            account: "example-org",
+            base,
+            now: 2000,
+            token: Some(Ok("t".into())),
+        };
+        let mut w = crate::dashboard::RedInputs {
+            recs: [1, 2]
+                .map(|n| rec("jig", "CI", n))
+                .into_iter()
+                .chain([11, 12, 13, 14].map(|n| rec("jig", "Release", n)))
+                .collect(),
+            public: ["jig".to_string()].into(),
+            defaults: [("jig".to_string(), "main".to_string())].into(),
+        };
+        let (mut known, mut unanswered) = (place::Branches::new(), Default::default());
+        place_runs(&mut r, "example-org", &mut w, &mut known, &mut unanswered).await;
+        assert_eq!(known.get(&1).map(String::as_str), Some("main"), "{known:?}");
+        // three without an answer end the release part, not the whole pass
+        assert!(unanswered.len() >= place::MAX_REFUSED, "{unanswered:?}");
     }
 }

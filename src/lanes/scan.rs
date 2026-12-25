@@ -144,7 +144,20 @@ pub async fn scan_once(
             {
                 continue;
             }
-            let lanes = store.lanes_of_pr(&pr.repo, pr.number).await;
+            // unread, the pull request waits for the next scan
+            let known = async {
+                let lanes = store.lanes_of_pr(&pr.repo, pr.number).await?;
+                let checked = store.head_checked(&pr.repo, &pr.head_sha).await?;
+                Ok::<_, sqlx::Error>((lanes, checked))
+            };
+            let (lanes, checked) = match known.await {
+                Ok(k) => k,
+                Err(e) => {
+                    tracing::warn!(error = %e, "lanes: a pull request's lanes could not be read");
+                    out.deferred += 1;
+                    continue;
+                }
+            };
             let queued = lanes.iter().find(|l| l.status == "queued");
             // a lane started, ended or skipped: this pull request is decided
             if lanes
@@ -153,9 +166,7 @@ pub async fn scan_once(
             {
                 continue;
             }
-            if queued.is_some_and(|l| l.head_sha == pr.head_sha)
-                || store.head_checked(&pr.repo, &pr.head_sha).await
-            {
+            if checked || queued.is_some_and(|l| l.head_sha == pr.head_sha) {
                 continue;
             }
             if store.checks_last_hour(now).await >= cfg.max_file_checks_per_hour {
@@ -201,7 +212,13 @@ pub async fn scan_once(
                 (None, true) => {
                     let streak = store.streak(&pr.repo).await;
                     let skipped = store.skipped_since_run(&pr.repo).await;
-                    let status = if cadence_runs(streak, skipped) {
+                    // the head is not read again: unread, the candidate is
+                    // queued, one review too many rather than one too few
+                    let due = match (streak, skipped) {
+                        (Ok(streak), Ok(skipped)) => cadence_runs(streak, skipped),
+                        _ => true,
+                    };
+                    let status = if due {
                         out.queued += 1;
                         Status::Queued
                     } else {

@@ -45,6 +45,31 @@ async fn main() -> anyhow::Result<()> {
             server::serve(config, db).await?;
         }
 
+        Commands::SchemaBack { to } => {
+            let config = Config::load_at(config_path.as_deref())?;
+            // holding warte's address also keeps one from starting meanwhile
+            let _held = tokio::net::TcpListener::bind(&config.bind)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "nothing was changed: {} is not free ({e}); warte seems to be running, \
+                         stop warte first and run this again",
+                        config.bind
+                    )
+                })?;
+            let gone = warte::db::step_back(&config.db_path, to).await?;
+            if gone.is_empty() {
+                println!("nothing to do: no migration after {to:03} is recorded");
+            } else {
+                let l: Vec<String> = gone.iter().map(|v| format!("{v:03}")).collect();
+                println!(
+                    "an older warte that knows migrations up to {to:03} can start on this database; \
+                     forgotten: {}. Their tables stay, and this version picks them up again.",
+                    l.join(", ")
+                );
+            }
+        }
+
         Commands::Status => {
             let config = Config::load_at(config_path.as_deref())?;
             let client = warte::tls::client();
@@ -115,6 +140,7 @@ async fn main() -> anyhow::Result<()> {
                 log,
                 git_base,
                 api_base,
+                pause: warte::wfchange::client::PAUSE,
             };
             std::process::exit(warte::wfchange::client::run(h, once, every).await);
         }

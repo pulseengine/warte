@@ -433,7 +433,7 @@ artifacts:
   - id: REQ-API-008
     type: requirement
     title: Concurrent registrations of one name make one agent, and a duplicate merges without losing data
-    status: implemented
+    status: verified
     release: v1.6.88
     description: "Registration read the newest row by name and inserted when none was found, as two statements, so concurrent calls could each insert one. POST /api/agents/register SHALL create a row only by a single statement that checks for the name, so any number of concurrent registrations of one name leave one row and return its id to every caller. `warte agents merge <from> --into <into> --reason r`, run on the host and never over HTTP, SHALL move every agent_data row of <from> to <into> and remove the agent row <from> in one transaction, deleting no data row; it SHALL refuse equal ids, unknown ids, rows of different names and a <from> holding access policies, and log id, name, merged_into, rows moved and reason to agents-removed.jsonl. The routing warning for a contested repository SHALL name the agent row ids and be logged once per change of that set. Memory: one map of contested repositories to row ids."
     links:
@@ -445,7 +445,7 @@ artifacts:
   - id: TEST-API-008
     type: verification
     title: Eight concurrent registrations leave one row; merge moves data and refuses planted bad inputs
-    status: implemented
+    status: verified
     release: v1.6.88
     description: "tests/agent_merge.rs. concurrent_registrations_of_one_name_make_one_row: 5 rounds of 8 concurrent registrations on a file database; each round leaves exactly one row and every caller gets its id. Fails on the previous registration code (checked: FAILED at the row count). merge_moves_the_data_and_removes_only_the_duplicate_row: 3 data rows move to the kept row (4 in all), only the duplicate's agent row goes, the log line carries merged_into and data_rows_moved; planted refusals (access policy, different name, same id, unknown from, unknown into, empty and multi-line reason) each exit 1 and change nothing."
     links:
@@ -1910,3 +1910,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-11-17T18:44:28Z
+
+  - id: REQ-STORE-005
+    type: requirement
+    title: Going back to an older version keeps what was stored
+    status: verified
+    release: v1.6.88
+    description: "Where every migration after the older version's newest one only creates what is missing, warte schema-back --to <n> SHALL let that older version start on the same database and SHALL remove nothing stored; a later start of the newer version SHALL find its tables and their content again. Where a migration changed what an older version reads, the command SHALL refuse, change nothing and name the backup as the way. While the configured address is in use the command SHALL change nothing and say that warte has to be stopped first. A database that does not exist SHALL be an error, never a new empty one."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: depends-on
+        target: REQ-STORE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T07:00:00Z
+
+  - id: TEST-STORE-005
+    type: verification
+    title: The older version starts again, what was stored meanwhile stays, and the newer one picks up its tables
+    status: verified
+    release: v1.6.88
+    description: "tests/migrations.rs an_older_version_starts_again_after_schema_back_and_nothing_is_lost: the real command, and the migration files up to 028 as the older version. a_migration_listed_for_going_back_only_creates_what_is_missing guards the list."
+    links:
+      - type: verifies
+        target: REQ-STORE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T07:00:00Z

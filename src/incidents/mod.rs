@@ -391,6 +391,7 @@ pub fn panel(r: &Report) -> String {
 /// The latest report, recomputed every [`EVERY_S`] from the hub's ledger.
 pub struct Incidents {
     watched: Vec<String>,
+    unread: std::sync::atomic::AtomicBool,
     latest: Mutex<Option<Arc<Report>>>,
 }
 
@@ -398,6 +399,7 @@ impl Incidents {
     pub fn new(watched: Vec<String>) -> Incidents {
         Incidents {
             watched,
+            unread: Default::default(),
             latest: Mutex::new(None),
         }
     }
@@ -406,19 +408,31 @@ impl Incidents {
         self.latest.lock().ok().and_then(|g| g.clone())
     }
 
-    /// Recompute from the ledger now.
-    pub async fn refresh(&self, hub: &crate::hub::Hub, now: i64) -> Arc<Report> {
-        let hub = hub.clone();
+    /// Whether the last recomputing could not read the ledger.
+    pub fn unread(&self) -> bool {
+        self.unread.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Recompute from the ledger now. While the ledger cannot be read the
+    /// report before stays, so no alert closes; None when there is none.
+    pub async fn refresh(&self, hub: &crate::hub::Hub, now: i64) -> Option<Arc<Report>> {
         let from = crate::hub::report::day_of(now - KEEP_S - WINDOW_S);
         let until = crate::hub::report::day_of(now + 86_400);
-        let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
-            .await
-            .unwrap_or_default();
+        let read = hub.read_ledger(from, until).await;
+        self.unread
+            .store(read.is_err(), std::sync::atomic::Ordering::Relaxed);
+        let recs = match read {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!(error = %e, "shared incidents not recomputed");
+                return self.latest();
+            }
+        };
         let r = Arc::new(group(&recs, now, &self.watched));
         if let Ok(mut g) = self.latest.lock() {
             *g = Some(r.clone());
         }
-        r
+        Some(r)
     }
 }
 

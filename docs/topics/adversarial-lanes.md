@@ -147,10 +147,9 @@ is recorded with who made it.
   blocks again and counts as *reopened after fixed*. A squash merge leaves the
   test out of the merged commit's parent, which is why the red run is on the
   pull request branch.
-- Confidential findings are shown only to the signed-in owner and to the
-  repository's session through `warte agent findings`. They never appear in
-  an issue, pull request, public view or the admission reason; anyone else
-  signed in sees that one exists, its severity and state, not its text.
+- Lanes and findings are shown to the owner only, and a repository's findings
+  to its session through `warte agent findings`. A confidential finding never
+  appears in an issue, pull request, public view or the admission reason.
 
 ```
 warte agent findings list [--format json]
@@ -160,7 +159,7 @@ warte agent findings fixed <id> --commit <sha> --test <name> --red-run <run> --g
 
 The owner decides from the page with `POST /api/lanes/findings/accept`,
 `/reject`, `/close` and `/fixed`; `GET /api/lanes` lists the lanes and
-findings for anyone signed in.
+findings for the owner only.
 
 ## Blocking
 
@@ -184,14 +183,14 @@ Findings that need someone are chores in the owner's My actions view
 - an `accepted` finding that holds a release (past the shadow, high), ranked
   P1 with red main, because it blocks a tag.
 
-My actions is open to anyone signed in, so a confidential finding shows its
+My actions is for the owner only. A confidential finding still shows its
 severity there and no text; its text stays in `GET /api/lanes` for the
 owner and with the repository's session. For the owner each chore has its
 buttons (Accept and Reject, or Close), which post to
 `/api/lanes/findings/{accept,reject,close}` with the session's CSRF token.
 Marking a finding fixed needs its evidence, so it stays with the
 repository's session (`warte agent findings fixed`) or the owner's
-`POST /api/lanes/findings/fixed`. A member sees the chores without buttons.
+`POST /api/lanes/findings/fixed`.
 
 ## In the Costs view
 

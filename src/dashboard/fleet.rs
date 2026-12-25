@@ -130,7 +130,9 @@ pub fn queue(hub: Option<&Hub>) -> String {
     // (REQ-QUEUE-003)
     if let Some(h) = hub {
         let today = crate::hub::report::day_of(now());
-        let na = crate::requeue::counts(&h.ledger_days(&today, &today), None);
+        let recs = h.ledger_days(&today, &today);
+        let unread = recs.is_err();
+        let na = crate::requeue::counts(&recs.unwrap_or_default(), None);
         let total: u32 = na.iter().map(|p| p.jobs).sum();
         let by: Vec<String> = na
             .iter()
@@ -138,9 +140,15 @@ pub fn queue(hub: Option<&Hub>) -> String {
             .collect();
         kpis += &kpi(
             "Hosted · never got a runner",
-            &total.to_string(),
-            if total > 0 { "warn" } else { "" },
-            &if by.is_empty() {
+            &if unread {
+                "?".to_string()
+            } else {
+                total.to_string()
+            },
+            if total > 0 || unread { "warn" } else { "" },
+            &if unread {
+                crate::hub::LEDGER_UNREAD.to_string()
+            } else if by.is_empty() {
                 "today, UTC".to_string()
             } else {
                 format!("today, UTC: {}", by.join(", "))
@@ -731,9 +739,17 @@ pub fn host_detected(
     list
 }
 
-/// The Outages panel for [`host_detected`].
-pub fn host_incidents(list: &[Detected]) -> String {
-    let body = if list.is_empty() {
+/// The Outages panel for [`host_detected`]. `unread`: the CI ledger can't be
+/// read, so a shared incident may be missing and nothing is "all clear".
+pub fn host_incidents(list: &[Detected], unread: bool) -> String {
+    let missing = if unread {
+        r#"<p class="empty">The CI ledger can't be read right now: an incident that several repositories share may be missing here.</p>"#
+    } else {
+        ""
+    };
+    let body = if list.is_empty() && unread {
+        String::new()
+    } else if list.is_empty() {
         r#"<div class="allclear"><span class="pill">all clear</span> No machine is down or crash-looping, and every feed is on time.</div>"#.to_string()
     } else {
         list.iter()
@@ -746,7 +762,7 @@ pub fn host_incidents(list: &[Detected]) -> String {
             .collect()
     };
     format!(
-        r#"<section class="panel"><h3>Detected now · machines and feeds</h3>{body}<div class="note">Red findings from the probes (crash loops, long-pending reboots, ...) and feeds that stopped arriving. Drift (amber) is on the Machines view.</div></section>"#
+        r#"<section class="panel"><h3>Detected now · machines and feeds</h3>{missing}{body}<div class="note">Red findings from the probes (crash loops, long-pending reboots, ...) and feeds that stopped arriving. Drift (amber) is on the Machines view.</div></section>"#
     )
 }
 

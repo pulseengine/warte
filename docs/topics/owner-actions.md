@@ -3,7 +3,7 @@
 Since warte v1.6.69 (REQ-OWNERACT-001..003, seam notice-warte/owner-actions).
 A session that needs the owner to push, merge, rerun, review, change a
 setting or confirm something queues it in warte. The owner sees every open
-item in the signed-in **My actions** view, grouped by machine. warte resolves
+item in the owner's **My actions** view, grouped by machine. warte resolves
 an item itself when its condition holds, or the owner marks it done, and the
 session reads what became of it.
 
@@ -176,6 +176,8 @@ and warte holds it for 10 s before the agent can read it. The card changes
 colour immediately. A reload meanwhile shows the countdown still running, with
 Undo. With no page open, warte passes it on by itself. If warte restarts in
 those seconds, the item stays open; an open page says so and keeps the note.
+If warte can't store the answer, the card says "Not saved" and keeps the note
+until the next press, for up to 7 days (REQ-OWNERACT-033).
 
 - **Decisions** come first: every open needs-decision notice, with its rank,
   the question, and the case against the recommendation. That is the text
@@ -226,7 +228,7 @@ A posted item and a collected one for the same pull request or run are shown
 once: the posted item, with the better rank. `GET /api/owner-actions` also
 returns the ranked `chores`.
 
-`GET /api/owner-actions` (signed-in only) lists the open items with their
+`GET /api/owner-actions` (the owner only) lists the open items with their
 posting agent. My actions groups them by machine, `any` last, oldest first.
 Each command is shown verbatim and escaped, with a copy button, and is never
 run or linked by warte. Every command is marked "runs as you"; one that pipes

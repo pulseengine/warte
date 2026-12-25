@@ -81,7 +81,7 @@ async fn each_report_replaces_the_hosts_set_a_replay_is_refused_and_the_baseline
     )
     .unwrap();
     assert!(s.record("h1", 100, 1000, &r1).await.unwrap());
-    let open = s.open().await;
+    let open = s.open().await.unwrap();
     assert_eq!(open.len(), 2);
     assert_eq!(open[0].finding.severity, Severity::High, "highest first");
     // planted: the same report time again is a replay
@@ -94,23 +94,23 @@ async fn each_report_replaces_the_hosts_set_a_replay_is_refused_and_the_baseline
     )
     .unwrap();
     assert!(s.record("h1", 200, 1002, &r2).await.unwrap());
-    assert_eq!(s.open().await.len(), 1);
+    assert_eq!(s.open().await.unwrap().len(), 1);
     // accepting into the baseline closes it; an unknown finding is refused
     assert!(s
         .accept("h1", "drift", "suid", "/x", "owner")
         .await
         .unwrap());
-    assert!(s.open().await.is_empty());
+    assert!(s.open().await.unwrap().is_empty());
     assert!(!s
         .accept("h1", "drift", "nope", "/x", "owner")
         .await
         .unwrap());
     // the baseline holds when the same finding is reported again
     assert!(s.record("h1", 300, 1003, &r2).await.unwrap());
-    assert!(s.open().await.is_empty());
+    assert!(s.open().await.unwrap().is_empty());
     // a host silent for longer than 36 hours is a stopped detector
-    assert!(s.silent(1003 + SILENT_S - 1).await.is_empty());
-    assert_eq!(s.silent(1003 + SILENT_S + 1).await, ["h1"]);
+    assert!(s.silent(1003 + SILENT_S - 1).await.unwrap().is_empty());
+    assert_eq!(s.silent(1003 + SILENT_S + 1).await.unwrap(), ["h1"]);
 }
 
 // rivet: verifies REQ-FINDINGS-001
@@ -204,7 +204,7 @@ async fn an_enrolled_host_sends_its_findings_signed_and_a_forgery_or_replay_is_r
     assert_eq!(post(&base, &f).await, 204);
     let s = Store::new(db.pool().clone());
     assert_eq!(
-        s.open().await[0].host,
+        s.open().await.unwrap()[0].host,
         "h1",
         "the host is the certificate's, not the body's"
     );

@@ -1724,6 +1724,44 @@ pub mod cli {
             AgentClientCommands::Decision { action } => {
                 return crate::decisions::recorded::client(action).await
             }
+            AgentClientCommands::DayNote {
+                action,
+                format,
+                conn,
+            } => {
+                use crate::cli::DayNoteCommands as D;
+                use crate::daynote::client::{read, send};
+                return match action {
+                    None => read(conn, &format).await,
+                    Some(D::Write {
+                        lines,
+                        valid_h,
+                        conn,
+                    }) => {
+                        let b = serde_json::json!({"lines": lines, "valid_h": valid_h});
+                        send(conn, "day-note", b).await
+                    }
+                    Some(D::Goal { text, conn }) => {
+                        send(conn, "day-note/goal", serde_json::json!({"text": text})).await
+                    }
+                    Some(D::Ask { conn }) => {
+                        send(conn, "day-note/ask", serde_json::json!({})).await
+                    }
+                };
+            }
+            AgentClientCommands::NextRelease { release, conn } => {
+                return crate::daynote::client::next_release(conn, &release).await
+            }
+            AgentClientCommands::WeekAnswer {
+                closer,
+                next,
+                stop,
+                wrong,
+                conn,
+            } => {
+                let b = serde_json::json!({"closer": closer, "next": next, "stop": stop, "wrong": wrong});
+                return crate::daynote::client::send(conn, "week-answer", b).await;
+            }
             AgentClientCommands::Answers {
                 action:
                     crate::cli::AnswersCommands::Wait {

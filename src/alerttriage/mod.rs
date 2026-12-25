@@ -213,6 +213,8 @@ pub fn runs_for(recs: &[crate::hub::model::JobRecord], key: &str, text: &str) ->
 pub enum VerdictError {
     NotFound,
     Already,
+    /// The database could not be read or written.
+    Db,
 }
 
 pub struct Store {
@@ -273,16 +275,16 @@ impl Store {
     }
 
     /// Alerts without a verdict from the last day, oldest first, with context.
-    pub async fn pending(&self, now: i64) -> Vec<Value> {
+    pub async fn pending(&self, now: i64) -> Result<Vec<Value>, sqlx::Error> {
         let rows: Vec<(String, String, i64, String, i64, String)> = sqlx::query_as(
             "SELECT id, key, sev, text, opened_at, context FROM alert_triage WHERE verdict IS NULL AND opened_at >= ? ORDER BY opened_at LIMIT ?",
         )
         .bind(now - PENDING_FOR_S)
         .bind(MAX_PENDING)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
-        rows.into_iter()
+        .await?;
+        Ok(rows
+            .into_iter()
             .map(|(id, key, sev, text, at, ctx)| {
                 json!({
                     "id": id,
@@ -293,7 +295,7 @@ impl Store {
                     "context": serde_json::from_str::<Value>(&ctx).unwrap_or(Value::Null),
                 })
             })
-            .collect()
+            .collect())
     }
 
     pub async fn verdict(
@@ -314,7 +316,7 @@ impl Store {
         .bind(id)
         .execute(&self.pool)
         .await
-        .map_err(|_| VerdictError::NotFound)?;
+        .map_err(|_| VerdictError::Db)?;
         if r.rows_affected() == 1 {
             return Ok(());
         }
@@ -322,8 +324,7 @@ impl Store {
             .bind(id)
             .fetch_optional(&self.pool)
             .await
-            .ok()
-            .flatten();
+            .map_err(|_| VerdictError::Db)?;
         Err(if exists.is_some() {
             VerdictError::Already
         } else {
@@ -331,18 +332,29 @@ impl Store {
         })
     }
 
-    /// The owner's signal; the owner may change it.
-    pub async fn owner(&self, id: &str, v: Verdict, by: &str, now: i64) -> bool {
-        sqlx::query("UPDATE alert_triage SET owner = ?, owner_by = ?, owner_at = ? WHERE id = ?")
-            .bind(v.as_str())
-            .bind(by)
-            .bind(now)
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .is_ok_and(|r| r.rows_affected() == 1)
+    /// The owner's signal; the owner may change it. False when there is no
+    /// such alert.
+    pub async fn owner(
+        &self,
+        id: &str,
+        v: Verdict,
+        by: &str,
+        now: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let r = sqlx::query(
+            "UPDATE alert_triage SET owner = ?, owner_by = ?, owner_at = ? WHERE id = ?",
+        )
+        .bind(v.as_str())
+        .bind(by)
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() == 1)
     }
 
+    /// None also when it cannot be read: the alert is then held no longer
+    /// than one without a verdict, and pushed.
     pub async fn verdict_of(&self, id: &str) -> Option<Verdict> {
         let v: Option<(Option<String>,)> =
             sqlx::query_as("SELECT verdict FROM alert_triage WHERE id = ?")
@@ -363,49 +375,45 @@ impl Store {
         .await;
     }
 
-    pub async fn last_poll(&self) -> Option<i64> {
-        sqlx::query_as::<_, (i64,)>("SELECT last_poll FROM alert_triage_runner WHERE id = 1")
-            .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten()
-            .map(|(t,)| t)
+    pub async fn last_poll(&self) -> Result<Option<i64>, sqlx::Error> {
+        let row =
+            sqlx::query_as::<_, (i64,)>("SELECT last_poll FROM alert_triage_runner WHERE id = 1")
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(t,)| t))
     }
 
     /// Every stored alert since `since`, newest first.
-    pub async fn rows(&self, since: i64) -> Vec<Row> {
-        sqlx::query_as::<_, RawRow>(
+    pub async fn rows(&self, since: i64) -> Result<Vec<Row>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, RawRow>(
             "SELECT id, key, sev, text, opened_at, verdict, reason, owner FROM alert_triage WHERE opened_at >= ? ORDER BY opened_at DESC",
         )
         .bind(since)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(row)
-        .collect()
+        .await?;
+        Ok(rows.into_iter().map(row).collect())
     }
 
     /// This key's earlier alerts and their verdicts, at most ten.
-    pub async fn history(&self, key: &str, since: i64) -> Vec<Value> {
-        sqlx::query_as::<_, RawRow>(
+    pub async fn history(&self, key: &str, since: i64) -> Result<Vec<Value>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, RawRow>(
             "SELECT id, key, sev, text, opened_at, verdict, reason, owner FROM alert_triage WHERE key = ? AND opened_at >= ? ORDER BY opened_at DESC LIMIT 10",
         )
         .bind(key)
         .bind(since)
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(row)
-        .map(|r| {
-            json!({
-                "opened_at": r.opened_at,
-                "verdict": r.verdict,
-                "owner": r.owner,
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(row)
+            .map(|r| {
+                json!({
+                    "opened_at": r.opened_at,
+                    "verdict": r.verdict,
+                    "owner": r.owner,
+                })
             })
-        })
-        .collect()
+            .collect())
     }
 }
 
@@ -464,7 +472,10 @@ pub fn view(
         Some(p) => format!("runner silent for {} min", (now - p) / 60),
         None => "runner never polled".to_string(),
     };
-    let wrong = if m.wrong_keys.is_empty() {
+    // texts, keys and reasons may name any repository: the owner's alone
+    // (REQ-AUTH-007)
+    let owner = owner_csrf.is_some();
+    let wrong = if m.wrong_keys.is_empty() || !owner {
         String::new()
     } else {
         format!(
@@ -536,6 +547,11 @@ pub fn view(
     }
     let table = if trs.is_empty() {
         r#"<p class="empty">No alerts in the last 14 days.</p>"#.to_string()
+    } else if !owner {
+        format!(
+            r#"<p class="dim">Alerts in the last 14 days: {}. Their texts are for the owner only.</p>"#,
+            rows.len()
+        )
     } else {
         format!(
             r#"<div class="scroll"><table class="data-table"><thead><tr><th>Opened</th><th></th><th>Alert</th><th>Agent</th><th>Owner</th></tr></thead><tbody>{trs}</tbody></table></div>"#
@@ -583,7 +599,8 @@ impl Gate {
     /// The notices to push this tick, from this tick's notices and the held
     /// ones. A clear of a held or noise-dropped alert is not pushed either.
     pub async fn step(&mut self, store: &Store, ns: &[Value], now: i64) -> Vec<Value> {
-        let last = store.last_poll().await;
+        // unread counts as a silent runner: alerts are pushed, not held
+        let last = store.last_poll().await.ok().flatten();
         let mut out = Vec::new();
         for n in ns {
             if let Some((key, sev, escalated)) = opened(n) {
@@ -648,8 +665,18 @@ mod tests {
             owner: None,
         };
         let el = r#"<time datetime="2026-12-11T06:11:00Z""#;
-        let html = super::view(&[r], super::Mode::Shadow, None, t + 60, None);
+        let html = super::view(
+            std::slice::from_ref(&r),
+            super::Mode::Shadow,
+            None,
+            t + 60,
+            Some("csrf"),
+        );
         assert!(html.contains(el), "triage: {html}");
+        // without the owner role: the number, not the alert (REQ-AUTH-007)
+        let html = super::view(&[r], super::Mode::Shadow, None, t + 60, None);
+        assert!(!html.contains(el) && !html.contains("disk"), "{html}");
+        assert!(html.contains("Alerts in the last 14 days: 1."), "{html}");
         let item = crate::outside::Contribution {
             account: "example-org".into(),
             kind: "issue".into(),

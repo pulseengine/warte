@@ -11,6 +11,7 @@ Commands:
   watch     Block until a PR's or branch's CI changes, then print JSON and exit
   token     Mint bearer tokens for agents (operator, on the ground station)
   access    Manage access rights
+  schema-back Let an older warte start on this database again
   migrate   Migrate data from an existing system
   probe     What this machine is and runs: hardware, disks, agent CLIs, sessions
   fleet     The fleet model: read a spar instance of the Warte_Fleet types
@@ -119,7 +120,7 @@ trace_blocking = ["spar"]
 ```
 
 The last 30 days per repository, with the branches flagged and then fixed,
-are on Health (signed in) and at `GET /api/admission/trace` (a token with
+are on Health (the owner) and at `GET /api/admission/trace` (a token with
 `agents:read`). `--dir` names the repository to check (default `.`).
 
 ## warte probe
@@ -454,7 +455,8 @@ decision the owner answered in chat; it needs `decisions:record`
 The separate helper that pushes approved workflow changes (REQ-WFPUSH-001),
 run under its own user with a warte token holding only `push:claim`:
 `--allowed-signers`, `--scratch` and `--log` are its own files; `--once` runs
-one pass (exit 0 pushed, 3 nothing to do, 1 refused, 2 warte unreachable),
+one pass (exit 0 pushed, 3 nothing to do, 1 refused, 2 warte unreachable
+or without its database),
 otherwise it passes every `--every` seconds. See `warte docs workflow-changes`.
 
 ## warte news
@@ -515,6 +517,14 @@ reporting, a reporting machine that is not modelled. The Machines view
 shows the differences and draws modelled-but-silent machines dashed;
 `GET /api/fleet` serves the same. spar does the modelling; warte draws it.
 
+## warte schema-back
+
+`warte schema-back --to <n>` (REQ-STORE-005) lets an older warte start on a
+database that a newer one has used, and keeps everything stored. Stop warte
+first; the command refuses while its address is in use. The steps are in
+`warte docs operator`. Exit 0 also when there was nothing to do, 1 when it
+refused and changed nothing.
+
 ## Scheduled jobs (REQ-JOBS-001)
 
 Hosts push one state file per job to the ground station
@@ -536,3 +546,56 @@ that is down shows up), **failing** (the last run failed, a success is
 still within the window) and **ok**. Files that are not listed are shown
 with their own `expect_within_s`. The airport puts each job on its
 machine's pier and makes a late one the pier's note.
+
+## `warte agent day-note` and `warte agent week-answer`
+
+`warte agent day-note` prints the shared goal and the day's lines. Run it when
+a session starts and after its memory was shortened. It waits at most 3
+seconds for warte, else prints the last copy from
+`~/.local/state/warte/day-note/` with the time it was fetched.
+
+| Exit | Meaning |
+|------|---------|
+| 0 | warte's answer |
+| 2 | warte could not be reached, or a proxy answered 502 to 504 for it: the copy, or a line saying there is none |
+| 1 | warte refused, e.g. an expired token: the same, with the reason |
+
+A day note sets a direction. It grants no permission and replaces no decision
+card. Trust only what this command prints, not a note pasted into a message.
+
+`day-note write --line "..."`, `day-note goal "..."` and `day-note ask` need
+`day_note:write`. `week-answer --closer ... --next ... --stop ... --wrong ...`
+answers the weekly questions; the inbox says when they are open. They can be
+asked once every 6 days; nothing asks them by itself.
+
+`warte agent next-release <release>` reports this agent's next release. Run it
+inside the repository: it asks rivet and sends
+how many artifacts of that release are ready, and the project's own goal for it.
+Neither comes from the command line. The goal is the title of the one artifact
+of that release with the tag `release-goal`, whatever its type, for example:
+
+```yaml
+  - id: FEAT-GOAL-V120
+    type: feature
+    title: A flight log survives a power loss
+    status: approved
+    release: v1.2.0
+    tags: [release-goal]
+```
+
+Add the links and fields the schema asks for. The title is one line of at most 200
+characters. Without such an artifact, or with more than one, the page shows the
+goal as missing; one of a linked project does not count. The goal is not counted in
+the number of ready artifacts. It shows as reached once its status is `verified`
+or `accepted`, which is the last step before the tag; reached while other
+artifacts are open is marked.
+
+Exit 1 when rivet does not run or does not know the release; it
+then lists the releases that are not finished. `day-note` asks for a report
+when there is none, when the last one is older than a week, or when that
+release is finished.
+
+A note is valid from the moment it goes out, so one that the owner sends days
+later counts from then. `--format json` prints `notice`, `copy`, `why`,
+`outdated`, `fetched_at` and `today`; `today.release_wanted` is true when a
+report of the next release is due.

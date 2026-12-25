@@ -24,6 +24,7 @@ pub mod contract;
 pub mod costs;
 pub mod critpath;
 pub mod dashboard;
+pub mod daynote;
 pub mod db;
 pub mod decisions;
 pub mod discovery;

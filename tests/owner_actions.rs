@@ -2476,3 +2476,71 @@ fn the_pickup_mark_says_picked_up_or_not_yet_and_turns_amber_after_a_day() {
         "{late}"
     );
 }
+
+/// The one item's stored state and since when it is in it.
+async fn state_since(pool: &sqlx::SqlitePool) -> Option<(String, i64)> {
+    sqlx::query_as("SELECT state, since FROM owner_action_state WHERE id = 'x1'")
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+// rivet: verifies REQ-OWNERACT-032
+#[tokio::test]
+async fn a_pass_that_cannot_read_keeps_every_state_as_it_was() {
+    const AFTER: &str = "workflow-green:example-org/tool:ci.yml:main";
+    let dir = tempfile::tempdir().unwrap();
+    let config = warte::Config {
+        db_path: dir.path().join("state.db"),
+        ca_cert_path: dir.path().join("ca.pem"),
+        ca_key_path: dir.path().join("ca-key.pem"),
+        ..Default::default()
+    };
+    let db = warte::db::Database::connect(&config.db_path).await.unwrap();
+    let pool = db.pool().clone();
+    let run = |sql: &'static str| {
+        let pool = pool.clone();
+        async move { sqlx::query(sql).execute(&pool).await.unwrap() }
+    };
+    run(
+        "INSERT INTO agents (id, name, identity_type, public_key, access_rights, health_status, \
+         instance_id, created_at, updated_at) \
+         VALUES ('a1', 'a1', 'token', x'6b', '[]', 'unknown', 'test', 'now', 'now')",
+    )
+    .await;
+    let state = warte::server::build_state(config, db).unwrap();
+    let item = v3(OwnerAction {
+        done_when: "manual".into(),
+        after: vec![AFTER.into()],
+        ..good()
+    });
+    let row = stored("x1", "2026-12-03T10:00:00Z", &item);
+    assert!(resolve::put(&state, "a1", warte::owneractions::KIND, &row).await);
+    run("INSERT INTO owner_action_conditions VALUES ('workflow-green:example-org/tool:ci.yml:main', 1, 1)")
+        .await;
+    run("INSERT INTO owner_action_state VALUES ('x1', 'ready', NULL, 1, 100)").await;
+    let was = Some(("ready".to_string(), 100));
+    resolve::refresh(&state).await;
+    assert_eq!(state_since(&pool).await, was, "a pass that changes nothing");
+
+    run("ALTER TABLE agent_data RENAME TO away_agent_data").await;
+    resolve::refresh(&state).await;
+    run("ALTER TABLE away_agent_data RENAME TO agent_data").await;
+    assert_eq!(state_since(&pool).await, was, "the steps are unread");
+
+    run("ALTER TABLE owner_action_conditions RENAME TO away_owner_action_conditions").await;
+    resolve::refresh(&state).await;
+    run("ALTER TABLE away_owner_action_conditions RENAME TO owner_action_conditions").await;
+    assert_eq!(state_since(&pool).await, was, "the conditions are unread");
+
+    // a row that does not decode: the states before cannot be read
+    run("INSERT INTO owner_action_state VALUES ('junk', 'ready', NULL, 1, 'x')").await;
+    resolve::refresh(&state).await;
+    assert_eq!(state_since(&pool).await, was, "the states are unread");
+
+    // readable again, a pass writes as usual
+    run("DELETE FROM owner_action_state WHERE id = 'junk'").await;
+    run("UPDATE owner_action_conditions SET holds = 0").await;
+    resolve::refresh(&state).await;
+    assert_eq!(state_since(&pool).await.unwrap().0, "blocked");
+}

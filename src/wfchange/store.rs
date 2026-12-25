@@ -86,18 +86,17 @@ impl Store {
     }
 
     /// (open in the fleet, open for `repo`).
-    pub async fn open_counts(&self, repo: &str) -> (usize, usize) {
+    pub async fn open_counts(&self, repo: &str) -> Result<(usize, usize), sqlx::Error> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT repo FROM wf_items WHERE state IN ('submitted','approved','pushed')",
         )
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let mine = rows
             .iter()
             .filter(|(r,)| r.eq_ignore_ascii_case(repo))
             .count();
-        (rows.len(), mine)
+        Ok((rows.len(), mine))
     }
 
     pub async fn insert(&self, n: &NewItem<'_>, now: i64) -> Result<i64, String> {
@@ -121,76 +120,88 @@ impl Store {
         Ok(r.last_insert_rowid())
     }
 
+    /// [`Store::try_get`]; None also when it cannot be read.
     pub async fn get(&self, id: i64) -> Option<Item> {
+        self.try_get(id).await.ok().flatten()
+    }
+
+    pub async fn try_get(&self, id: i64) -> Result<Option<Item>, sqlx::Error> {
         sqlx::query_as::<_, Item>(concat!("SELECT ", cols!(), " FROM wf_items WHERE id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
-            .ok()
-            .flatten()
     }
 
-    pub async fn bundle(&self, id: i64) -> Option<Vec<u8>> {
-        sqlx::query_as::<_, (Vec<u8>,)>("SELECT bundle FROM wf_items WHERE id = ?")
+    pub async fn bundle(&self, id: i64) -> Result<Option<Vec<u8>>, sqlx::Error> {
+        sqlx::query_scalar("SELECT bundle FROM wf_items WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
             .await
-            .ok()
-            .flatten()
-            .map(|(b,)| b)
+    }
+
+    /// [`Store::try_in_states`]; empty when they cannot be read. Not for an
+    /// answer: there an empty list reads as "nothing waits" (REQ-OWNERACT-032).
+    pub async fn in_states(&self, states: &[&str]) -> Vec<Item> {
+        self.try_in_states(states).await.unwrap_or_default()
     }
 
     /// Items in the given states, oldest first.
-    pub async fn in_states(&self, states: &[&str]) -> Vec<Item> {
+    pub async fn try_in_states(&self, states: &[&str]) -> Result<Vec<Item>, sqlx::Error> {
         let all: Vec<Item> = sqlx::query_as::<_, Item>(concat!(
             "SELECT ",
             cols!(),
             " FROM wf_items ORDER BY id DESC LIMIT 500"
         ))
         .fetch_all(&self.pool)
-        .await
-        .unwrap_or_default();
+        .await?;
         let mut v: Vec<Item> = all
             .into_iter()
             .filter(|i| states.contains(&i.state.as_str()))
             .collect();
         v.reverse();
-        v
+        Ok(v)
     }
 
-    /// Moves an item from `from` to `to` only if it is still in `from`.
+    /// [`Store::try_transition`]; false also when it could not be written.
+    /// Not for an answer (REQ-OWNERACT-032).
     pub async fn transition(&self, id: i64, from: &str, to: &str, reason: Option<&str>) -> bool {
-        sqlx::query("UPDATE wf_items SET state = ?, reason = COALESCE(?, reason) WHERE id = ? AND state = ?")
+        self.try_transition(id, from, to, reason)
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Moves an item from `from` to `to`; false when it is not in `from`.
+    pub async fn try_transition(
+        &self,
+        id: i64,
+        from: &str,
+        to: &str,
+        reason: Option<&str>,
+    ) -> Result<bool, sqlx::Error> {
+        let r = sqlx::query("UPDATE wf_items SET state = ?, reason = COALESCE(?, reason) WHERE id = ? AND state = ?")
             .bind(to)
             .bind(reason)
             .bind(id)
             .bind(from)
             .execute(&self.pool)
-            .await
-            .map(|r| r.rows_affected() == 1)
-            .unwrap_or(false)
+            .await?;
+        Ok(r.rows_affected() == 1)
     }
 
+    /// [`Store::try_approve`]; false also when it could not be written.
     pub async fn approve(&self, id: i64, with: &str, now: i64) -> bool {
-        sqlx::query("UPDATE wf_items SET state = 'approved', approved_at = ?, approved_with = ? WHERE id = ? AND state = 'submitted'")
+        self.try_approve(id, with, now).await.unwrap_or(false)
+    }
+
+    /// False when the item does not wait for approval any more.
+    pub async fn try_approve(&self, id: i64, with: &str, now: i64) -> Result<bool, sqlx::Error> {
+        let r = sqlx::query("UPDATE wf_items SET state = 'approved', approved_at = ?, approved_with = ? WHERE id = ? AND state = 'submitted'")
             .bind(now)
             .bind(with)
             .bind(id)
             .execute(&self.pool)
-            .await
-            .map(|r| r.rows_affected() == 1)
-            .unwrap_or(false)
-    }
-
-    pub async fn pushed(&self, id: i64, pr: Option<i64>, now: i64) -> bool {
-        sqlx::query("UPDATE wf_items SET state = 'pushed', pushed_at = ?, pr = COALESCE(?, pr) WHERE id = ? AND state = 'approved'")
-            .bind(now)
-            .bind(pr)
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .map(|r| r.rows_affected() == 1)
-            .unwrap_or(false)
+            .await?;
+        Ok(r.rows_affected() == 1)
     }
 
     pub async fn set_pr(&self, id: i64, pr: i64) {
@@ -230,47 +241,64 @@ impl Store {
     }
 
     /// Takes a challenge once: (item, head, digest) when unused and unexpired.
-    pub async fn take_challenge(&self, c: &[u8], now: i64) -> Option<(i64, String, String)> {
-        let row: Option<(i64, String, String)> = sqlx::query_as(
+    pub async fn take_challenge(
+        &self,
+        c: &[u8],
+        now: i64,
+    ) -> Result<Option<(i64, String, String)>, sqlx::Error> {
+        sqlx::query_as(
             "UPDATE wf_challenges SET used = 1 WHERE challenge = ? AND used = 0 AND expires_at > ? RETURNING item, head_sha, bundle_digest",
         )
         .bind(hex(c))
         .bind(now)
         .fetch_optional(&self.pool)
         .await
-        .ok()
-        .flatten();
-        row
     }
 
-    pub async fn counter(&self, cred: &str) -> u32 {
-        sqlx::query_as::<_, (i64,)>("SELECT count FROM wf_credentials WHERE id = ?")
+    /// The counter last seen for this credential, 0 before its first use.
+    pub async fn counter(&self, cred: &str) -> Result<u32, sqlx::Error> {
+        let row = sqlx::query_as::<_, (i64,)>("SELECT count FROM wf_credentials WHERE id = ?")
             .bind(cred)
             .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten()
-            .map(|(c,)| u32::try_from(c).unwrap_or(0))
-            .unwrap_or(0)
+            .await?;
+        Ok(row.map(|(c,)| u32::try_from(c).unwrap_or(0)).unwrap_or(0))
     }
 
-    pub async fn set_counter(&self, cred: &str, count: u32) {
-        let _ = sqlx::query("INSERT INTO wf_credentials (id, count) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET count = excluded.count")
+    pub async fn set_counter(&self, cred: &str, count: u32) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO wf_credentials (id, count) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET count = excluded.count")
             .bind(cred)
             .bind(i64::from(count))
             .execute(&self.pool)
-            .await;
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Store::try_claim`]; false also when it could not be written.
+    pub async fn claim(&self, item: i64, step: &str, now: i64) -> bool {
+        self.try_claim(item, step, now).await.unwrap_or(false)
     }
 
     /// Records a claim; false when this step of the item was claimed before.
-    pub async fn claim(&self, item: i64, step: &str, now: i64) -> bool {
-        sqlx::query("INSERT INTO wf_claims (item, step, minted_at) VALUES (?, ?, ?)")
+    pub async fn try_claim(&self, item: i64, step: &str, now: i64) -> Result<bool, sqlx::Error> {
+        let r = sqlx::query("INSERT INTO wf_claims (item, step, minted_at) VALUES (?, ?, ?)")
             .bind(item)
             .bind(step)
             .bind(now)
             .execute(&self.pool)
+            .await;
+        match r {
+            Ok(_) => Ok(true),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Every claim of one step, however old: (item, minted_at).
+    pub async fn claims_of(&self, step: &str) -> Result<Vec<(i64, i64)>, sqlx::Error> {
+        sqlx::query_as("SELECT item, minted_at FROM wf_claims WHERE step = ?")
+            .bind(step)
+            .fetch_all(&self.pool)
             .await
-            .is_ok()
     }
 
     pub async fn revoked(&self, item: i64, step: &str, by: &str, now: i64) {
@@ -304,6 +332,46 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// Records that the next call asks GitHub to merge this item; false when
+    /// that could not be stored. A claim alone says only that a token was
+    /// taken: the merge may still have been stopped.
+    pub async fn ask_merge(&self, item: i64, now: i64) -> bool {
+        sqlx::query("INSERT INTO wf_claims (item, step, minted_at, revoked_at, revoked_by) VALUES (?, ?, ?, ?, 'no token')")
+            .bind(item)
+            .bind(format!("asked@{now}"))
+            .bind(now)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .is_ok()
+    }
+
+    /// GitHub refused what [`Self::ask_merge`] recorded at `now`, so that
+    /// asking explains no merge that shows up later. Not for a lost answer.
+    pub async fn merge_refused(&self, item: i64, now: i64) {
+        let r = sqlx::query("UPDATE wf_claims SET step = ? WHERE item = ? AND step = ?")
+            .bind(format!("refused@{now}"))
+            .bind(item)
+            .bind(format!("asked@{now}"))
+            .execute(&self.pool)
+            .await;
+        if let Err(e) = r {
+            tracing::error!(item, %e, "a refused merge still counts as asked for");
+        }
+    }
+
+    /// Whether warte asked GitHub to merge this item and was not refused. False when that
+    /// cannot be read, so a merge then raises the alarm.
+    pub async fn asked_merge(&self, item: i64) -> bool {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM wf_claims WHERE item = ? AND step LIKE 'asked@%'",
+        )
+        .bind(item)
+        .fetch_one(&self.pool)
+        .await
+        .is_ok_and(|n| n > 0)
+    }
+
     pub async fn mark_alarmed(&self, item: i64, step: &str) {
         let _ = sqlx::query("UPDATE wf_claims SET alarmed = 1 WHERE item = ? AND step = ?")
             .bind(item)
@@ -313,35 +381,48 @@ impl Store {
     }
 
     /// The newest hash of the helper's log, or 64 zeros.
-    pub async fn log_head(&self) -> String {
-        sqlx::query_as::<_, (String,)>("SELECT hash FROM wf_log ORDER BY seq DESC LIMIT 1")
-            .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten()
-            .map(|(h,)| h)
-            .unwrap_or_else(|| "0".repeat(64))
+    pub async fn log_head(&self) -> Result<String, sqlx::Error> {
+        let row: Option<String> =
+            sqlx::query_scalar("SELECT hash FROM wf_log ORDER BY seq DESC LIMIT 1")
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.unwrap_or_else(|| "0".repeat(64)))
     }
 
-    /// Appends records that must extend the current head: each hash is
-    /// sha256(prev_hash || record). Refuses the whole batch otherwise.
-    pub async fn append_log(
+    /// Stores the helper's report: its records and what became of the
+    /// approved item, both or neither, so a report that was not stored can be
+    /// sent again. The records must extend the current head: each hash is
+    /// sha256(prev_hash || record). `returned` says why the item goes back;
+    /// without it the item is pushed.
+    pub async fn report(
         &self,
         item: i64,
         records: &[(String, String)],
+        returned: Option<&str>,
         now: i64,
-    ) -> Result<(), String> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let mut prev: String =
-            sqlx::query_as::<_, (String,)>("SELECT hash FROM wf_log ORDER BY seq DESC LIMIT 1")
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?
-                .map(|(h,)| h)
-                .unwrap_or_else(|| "0".repeat(64));
+    ) -> Result<Reported, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        // a report warte stored whose answer the helper did not get
+        let mut known = 0;
         for (record, hash) in records {
+            known += sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM wf_log WHERE item = ? AND hash = ? AND record = ?",
+            )
+            .bind(item)
+            .bind(hash)
+            .bind(record)
+            .fetch_one(&mut *tx)
+            .await?;
+        }
+        let repeated = !records.is_empty() && known == records.len() as i64;
+        let head: Option<String> =
+            sqlx::query_scalar("SELECT hash FROM wf_log ORDER BY seq DESC LIMIT 1")
+                .fetch_optional(&mut *tx)
+                .await?;
+        let mut prev = head.unwrap_or_else(|| "0".repeat(64));
+        for (record, hash) in records.iter().filter(|_| !repeated) {
             if chain(&prev, record) != *hash {
-                return Err("the log does not extend warte's anchor".into());
+                return Ok(Reported::Broken);
             }
             sqlx::query(
                 "INSERT INTO wf_log (item, prev_hash, hash, record, at) VALUES (?, ?, ?, ?, ?)",
@@ -352,11 +433,22 @@ impl Store {
             .bind(record)
             .bind(now)
             .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+            .await?;
             prev = hash.clone();
         }
-        tx.commit().await.map_err(db)
+        let q = match returned {
+            Some(why) => sqlx::query("UPDATE wf_items SET state = 'returned', reason = ? WHERE id = ? AND state = 'approved'")
+                .bind(why.to_string()),
+            None => sqlx::query("UPDATE wf_items SET state = 'pushed', pushed_at = ? WHERE id = ? AND state = 'approved'")
+                .bind(now),
+        };
+        let moved = q.bind(item).execute(&mut *tx).await?.rows_affected() == 1;
+        tx.commit().await?;
+        Ok(if moved || repeated {
+            Reported::Stored
+        } else {
+            Reported::NotApproved
+        })
     }
 
     /// A critical security finding raised by warte itself, shown in the night
@@ -376,6 +468,17 @@ impl Store {
         .await;
         tracing::error!(rule, subject, "workflow push alarm");
     }
+}
+
+/// What became of a push report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reported {
+    /// Stored now, or the same report was stored before.
+    Stored,
+    /// Its records are stored, but the change is not approved any more.
+    NotApproved,
+    /// The records do not extend warte's log. Nothing is stored.
+    Broken,
 }
 
 /// The log chain: sha256 over the previous hash and the record, hex.

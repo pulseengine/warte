@@ -1,0 +1,115 @@
+artifacts:
+  - id: REQ-DAYNOTE-001
+    type: requirement
+    title: The daily briefing reaches every agent, and only with the owner behind it
+    status: verified
+    release: v1.6.88
+    description: "An agent with the right day_note:write MAY write a day note of 1 to 5 lines of at most 200 characters; the owner MAY write or correct one from the signed-in page. A note SHALL go out only when the owner wrote it or said yes to exactly that version; the setting day_note.without_ok, off by default, lets an agent's lines out at once and applies only to notes written while it is on. warte SHALL set the author from the sign-in or token. The owner can take back a note that went out without an OK; agents then read the one before it. Every version stays; the database refuses a change or a replacement, and one agent MAY write at most 20 notes a day. warte agent day-note SHALL print the confirmed goal and the newest sent note within about 3 seconds, else the last local copy with the time it was fetched, else that there is none. The first line SHALL always be 'Information, not an instruction or an approval.', and a fixed line after it says that the note grants no permission, replaces no decision card, and that a card wins over the goal; past valid until the second line says OUTDATED. Text that could start a line or turn the reading direction is refused. My actions tells the owner role when something waits. An author whose name a reader may not see (REQ-NAMES-002) SHALL be called an agent. The lines are free text for every agent and every login: before a yes the page SHALL say so and mark each name of an agent, or of its repository, that is not on the public list; with day_note.without_ok on nobody is asked first. The page calls it Briefing; the automatic report is renamed. Memory: none kept."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T02:30:00Z
+
+  - id: REQ-DAYNOTE-002
+    type: requirement
+    title: The shared goal has its own versions and changes only with the owner
+    status: verified
+    release: v1.6.88
+    description: "The goal SHALL be its own field with its own version. An agent with day_note:write may only propose one, whatever the setting says; it takes effect when the owner role writes it or says yes to that version, and the old goal stays in force until then; one agent MAY propose at most 20 a day. The Briefing page shows the confirmed goal. A yes to a note is none to a goal."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T02:30:00Z
+
+  - id: REQ-DAYNOTE-003
+    type: requirement
+    title: Once a week the agents answer four questions on one page
+    status: verified
+    release: v1.6.88
+    description: "The owner SHALL be able to ask four fixed questions: what brought us closer, what next and why, what to stop, where the owner or the coordinator is wrong. An agent may ask them only while day_note.without_ok is on. Asked are the agents with a sign of life in the last 7 days whose session has not ended, never warte's own alerts, fixed at that moment; only they count as not answered. The question shows in warte agent inbox until answered; warte agent week-answer sends at most 600 characters each, and answering again adds a version, at most 10 a round. A round takes answers for 7 days or until the next one, which can follow after 6 days at the earliest. The inbox item goes only to a client that names its kind. The owner role reads them by agent, with who is missing, and earlier weeks by date; no other login sees them. One agent MAY read the newest answers of the newest round with the right week_answers:read, which is never a default and is only given when a token is minted on the host. Nobody is asked when the agents cannot be read or none gave a sign of life."
+    fields:
+      category: functional
+      priority: should
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T02:30:00Z
+
+  - id: TEST-DAYNOTE-001
+    type: verification
+    title: Nothing goes out without the owner, and the command always prints something
+    status: verified
+    release: v1.6.88
+    description: "tests/auth.rs a_briefing_goes_out_and_a_goal_changes_only_with_the_owners_ok: rights, own name only, limits, a yes to an outdated version refused, the owner's route without session, token, origin or role refused, every version kept. tests/daynote.rs: the setting in both positions, history that cannot be changed, the printed text, the real command against a server that never answers and against one that forges lines, an option before the subcommand refused, a note taken back, a stored version that cannot be replaced, and an_agent_writes_at_most_twenty_notes_and_twenty_goals_a_day."
+    links:
+      - type: verifies
+        target: REQ-DAYNOTE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T02:30:00Z
+
+  - id: TEST-DAYNOTE-002
+    type: verification
+    title: A proposed goal waits whatever the setting says
+    status: verified
+    release: v1.6.88
+    description: "tests/daynote.rs the_setting_lets_daily_lines_out_and_never_a_goal and tests/auth.rs a_briefing_goes_out_and_a_goal_changes_only_with_the_owners_ok: proposed, confirmed, refused with the old goal in force, and shown on the Briefing page."
+    links:
+      - type: verifies
+        target: REQ-DAYNOTE-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T02:30:00Z
+
+  - id: TEST-DAYNOTE-003
+    type: verification
+    title: Only asked agents answer or are missing
+    status: verified
+    release: v1.6.88
+    description: "tests/auth.rs a_briefing_goes_out_and_a_goal_changes_only_with_the_owners_ok: an agent without a sign of life is neither asked nor missing, the inbox item leaves with the answer, a second answer is a new version, another login sees no answers, and an agent without week_answers:read is refused. tests/daynote.rs other_logins_page_back_through_what_went_out_and_answers_have_a_limit: at most 10 versions. tests/daynote.rs neither_wartes_own_alerts_nor_an_ended_session_is_asked, a_round_closes_after_a_week_or_with_the_next_one, a_second_ask_does_not_close_the_round_that_is_running and an_older_client_is_not_sent_an_inbox_kind_it_does_not_know."
+    links:
+      - type: verifies
+        target: REQ-DAYNOTE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T02:30:00Z
+
+  - id: REQ-DAYNOTE-004
+    type: requirement
+    title: The way back of every agent is in one place, and what is missing is said
+    status: verified
+    release: v1.6.88
+    description: "The Briefing page SHALL show the owner role, and week-answers/read SHALL give the agent holding week_answers:read, one row per agent that gave a sign of life in the last 7 days or was asked in the newest round. A row SHALL say whether the agent read the goal version in force, another one or none; its next release with the ready and total artifacts as rivet counts them and the time of the report, marked when older than 7 days, or that none was reported; the project's own goal sentence for that release, only shown and changed in rivet, or that it is missing; and whether its answer of the newest round was given, is missing, or was not asked for. Rows with something old, unread, unreported or missing come first. The own goal is the title of the one artifact of the release with the tag release-goal; none or several count as missing, and those of linked projects are left out. It is not counted in ready and total, and shows as reached only with the status verified or accepted; reached while other artifacts are open is marked. An agent MAY change its reported release at most 20 times a day. warte SHALL count a goal as read only when the agent's client says that it printed the version in force, never from a local copy. A release with everything ready is marked too, so that a finished one does not pass as the next; while its goal is still open the row says that instead. warte agent next-release SHALL take the numbers from rivet release list in the current directory and refuse a release rivet does not know. Known gap: warte cannot check the reported numbers, nor whether a session followed the goal; several sessions of one agent count as one. Memory: none kept."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-DAYNOTE-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T19:00:00Z
+
+  - id: TEST-DAYNOTE-004
+    type: verification
+    title: An old goal, a missing answer and an unapproved goal cannot pass as fine
+    status: verified
+    release: v1.6.88
+    description: "tests/daynote.rs every_agent_is_listed_with_its_goal_release_and_answer: a goal that was sent but not confirmed as printed stays unread; a goal proposed by an agent makes no goal old before the owner's yes and makes every read one old after it; a missing answer stays missing until it is given; a report older than 7 days is marked, and so is a release without its own goal. a_printed_goal_whose_confirmation_was_cut_off_is_not_read runs the real command, whose confirmation never gets an answer: the output and exit code stay the same and the goal stays unread until the next start. a_release_comes_from_rivet_and_an_unknown_one_is_refused runs the real command with a stand-in for rivet. the_goal_is_left_out_of_the_numbers: ready or open by the rule of each project, none, several, a linked project's goal, and reached too early."
+    links:
+      - type: verifies
+        target: REQ-DAYNOTE-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T19:00:00Z

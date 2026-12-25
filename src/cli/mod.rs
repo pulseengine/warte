@@ -185,6 +185,16 @@ pub enum Commands {
         action: AccessCommands,
     },
 
+    /// Let an older warte start on this database again (REQ-STORE-005): stop
+    /// warte, run this with the newer binary, then start the older one. Nothing
+    /// stored is removed; refused where only the backup helps
+    SchemaBack {
+        /// The newest migration the older version knows (it logs the number at
+        /// start)
+        #[arg(long)]
+        to: i64,
+    },
+
     /// Migrate data from an existing system
     Migrate {
         /// Source system (temper; the original hub data is read in place by `warte hub`)
@@ -490,6 +500,34 @@ pub enum WorkflowChangeCommands {
 }
 
 #[derive(Subcommand)]
+pub enum DayNoteCommands {
+    /// Write today's lines (needs day_note:write). They wait for the owner
+    /// unless the setting lets them out
+    Write {
+        /// One line, at most 200 characters; repeat for up to 5
+        #[arg(long = "line", required = true)]
+        lines: Vec<String>,
+        /// Hours the note is valid after it went out, 1 to 96
+        #[arg(long, default_value_t = crate::daynote::VALID_H)]
+        valid_h: i64,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// Propose a shared goal (needs day_note:write); only the owner confirms it
+    Goal {
+        text: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// Ask every live agent the weekly questions (needs day_note:write, and
+    /// the setting that lets things out without the owner)
+    Ask {
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum AnswersCommands {
     /// Wait until the owner answers one of this agent's decisions, then
     /// exit: run `notice.py poll` next, which accepts or rejects the answer.
@@ -585,6 +623,48 @@ pub enum AgentClientCommands {
     Decision {
         #[command(subcommand)]
         action: DecisionCommands,
+    },
+    /// The briefing (REQ-DAYNOTE-001): without a command, print the shared
+    /// goal and today's lines; at most 3 s, else the last local copy. Exit 0
+    /// from warte, 2 when warte cannot be reached, 1 when it refuses; there
+    /// is always something to read on stdout
+    // an option before the subcommand would be dropped: refuse it
+    #[command(args_conflicts_with_subcommands = true)]
+    DayNote {
+        #[command(subcommand)]
+        action: Option<DayNoteCommands>,
+        /// text or json
+        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
+        format: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// Report this agent's next release (REQ-DAYNOTE-004), from inside its
+    /// repository: the numbers come from `rivet release list`. Exit 1 when
+    /// rivet does not know the release
+    NextRelease {
+        /// As rivet names it, for example v1.2.0
+        release: String,
+        #[command(flatten)]
+        conn: AgentConn,
+    },
+    /// Answer the weekly questions (REQ-DAYNOTE-003), each at most 600
+    /// characters; say "nothing" if so. Again: a new version
+    WeekAnswer {
+        /// What brought us closer to the goal?
+        #[arg(long)]
+        closer: String,
+        /// What comes next, and why?
+        #[arg(long)]
+        next: String,
+        /// What should we stop?
+        #[arg(long)]
+        stop: String,
+        /// Where are the owner or the coordinator wrong?
+        #[arg(long)]
+        wrong: String,
+        #[command(flatten)]
+        conn: AgentConn,
     },
     /// Answers to this agent's decisions (REQ-DECIDE-011)
     Answers {

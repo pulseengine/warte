@@ -8,7 +8,7 @@
 use super::service::{Service, STEP_PUSH};
 use super::store::{self, Item};
 use super::webauthn;
-use crate::server::AppState;
+use crate::server::{api::unread, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -62,12 +62,13 @@ pub async fn submit(
             "base is the full SHA of the default branch's head",
         );
     }
-    let assigned = crate::ghtoken::Store::new(state.db.pool().clone())
+    let assigned = match crate::ghtoken::Store::new(state.db.pool().clone())
         .get(&name)
         .await
-        .ok()
-        .flatten()
-        .is_some_and(|a| a.covers(&q.repo));
+    {
+        Ok(a) => a.is_some_and(|a| a.covers(&q.repo)),
+        Err(e) => return unread(&e),
+    };
     if !assigned {
         return plain(
             StatusCode::FORBIDDEN,
@@ -81,7 +82,10 @@ pub async fn submit(
         );
     }
     let _one = s.lock.lock().await;
-    let (fleet, mine) = s.store.open_counts(&q.repo).await;
+    let (fleet, mine) = match s.store.open_counts(&q.repo).await {
+        Ok(n) => n,
+        Err(e) => return unread(&e),
+    };
     if fleet >= s.cfg.max_open {
         return plain(
             StatusCode::TOO_MANY_REQUESTS,
@@ -192,7 +196,7 @@ pub async fn list(State(state): State<AppState>, Path(name): Path<String>) -> Re
     };
     let all = s
         .store
-        .in_states(&[
+        .try_in_states(&[
             store::SUBMITTED,
             store::APPROVED,
             store::REFUSED,
@@ -201,6 +205,10 @@ pub async fn list(State(state): State<AppState>, Path(name): Path<String>) -> Re
             store::RETURNED,
         ])
         .await;
+    let all = match all {
+        Ok(a) => a,
+        Err(e) => return unread(&e),
+    };
     let mine: Vec<_> = all
         .iter()
         .rev()
@@ -232,16 +240,19 @@ pub async fn claim(State(state): State<AppState>, Path(name): Path<String>) -> R
     }
     let now = crate::hub::now();
     let _one = s.lock.lock().await;
-    let claimed: Vec<i64> = s
-        .store
-        .live_claims(now)
-        .await
-        .into_iter()
-        .filter(|(_, st, _)| st == STEP_PUSH)
-        .map(|(i, _, _)| i)
-        .collect();
-    for it in s.store.in_states(&[store::APPROVED]).await {
-        if claimed.contains(&it.id) {
+    // everything is read before a token is made: an unread claim, bundle or
+    // anchor gives 503 and leaves the change as it is
+    let claims = match s.store.claims_of(STEP_PUSH).await {
+        Ok(c) => c,
+        Err(e) => return unread(&e),
+    };
+    let approved = match s.store.try_in_states(&[store::APPROVED]).await {
+        Ok(a) => a,
+        Err(e) => return unread(&e),
+    };
+    for it in approved {
+        let claimed = claims.iter().find(|(i, _)| *i == it.id).map(|(_, at)| *at);
+        if claimed.is_some_and(|at| now - at < store::TOKEN_LIFE_S) {
             continue;
         }
         if now - it.approved_at.unwrap_or(0) > store::APPROVAL_MAX_AGE_S {
@@ -255,8 +266,15 @@ pub async fn claim(State(state): State<AppState>, Path(name): Path<String>) -> R
                 .await;
             continue;
         }
-        let Some(bundle) = s.store.bundle(it.id).await else {
+        // claimed once and never reported: it waits for its report until the
+        // approval ends, and does not hold up the changes behind it
+        if claimed.is_some() {
             continue;
+        }
+        let bundle = match s.store.bundle(it.id).await {
+            Ok(Some(b)) => b,
+            Ok(None) => continue,
+            Err(e) => return unread(&e),
         };
         if store::digest(&bundle) != it.bundle_digest {
             s.store
@@ -276,6 +294,10 @@ pub async fn claim(State(state): State<AppState>, Path(name): Path<String>) -> R
                 .await;
             continue;
         }
+        let anchor = match s.store.log_head().await {
+            Ok(h) => h,
+            Err(e) => return unread(&e),
+        };
         let token = match s.mint(&it.repo, it.id, STEP_PUSH, now).await {
             Ok(t) => t,
             Err(e) => return plain(StatusCode::CONFLICT, &e),
@@ -290,7 +312,7 @@ pub async fn claim(State(state): State<AppState>, Path(name): Path<String>) -> R
             "bundle_digest": it.bundle_digest,
             "token": token,
             "revoke_within_s": store::REVOKE_AFTER_S,
-            "log_anchor": s.store.log_head().await,
+            "log_anchor": anchor,
         }))
         .into_response();
     }
@@ -320,27 +342,27 @@ pub async fn bundle(
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not an item reference");
     };
     let now = crate::hub::now();
-    let live = s
-        .store
-        .live_claims(now)
-        .await
-        .into_iter()
-        .any(|(i, st, at)| i == r.item && st == STEP_PUSH && now - at < store::REVOKE_AFTER_S);
-    let approved = s
-        .store
-        .get(r.item)
-        .await
-        .is_some_and(|i| i.state == store::APPROVED);
+    let live = match s.store.claims_of(STEP_PUSH).await {
+        Ok(c) => c
+            .into_iter()
+            .any(|(i, at)| i == r.item && now - at < store::REVOKE_AFTER_S),
+        Err(e) => return unread(&e),
+    };
+    let approved = match s.store.try_get(r.item).await {
+        Ok(i) => i.is_some_and(|i| i.state == store::APPROVED),
+        Err(e) => return unread(&e),
+    };
     if !live || !approved {
         return plain(StatusCode::CONFLICT, "no live claim for this change");
     }
     match s.store.bundle(r.item).await {
-        Some(b) => (
+        Ok(Some(b)) => (
             [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
             b,
         )
             .into_response(),
-        None => plain(StatusCode::NOT_FOUND, "no such change"),
+        Ok(None) => plain(StatusCode::NOT_FOUND, "no such change"),
+        Err(e) => unread(&e),
     }
 }
 
@@ -365,7 +387,8 @@ pub struct Report {
 }
 
 /// The helper reports a push: its log must extend warte's anchor, warte
-/// revokes its own copy of the token, and checks the branch on GitHub.
+/// revokes its own copy of the token, and checks the branch on GitHub. A
+/// report that could not be stored gets 503 and may be sent again as it is.
 pub async fn report(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -382,15 +405,31 @@ pub async fn report(
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a push report");
     };
     let now = crate::hub::now();
-    let Some(it) = s.store.get(r.item).await else {
-        return plain(StatusCode::NOT_FOUND, "no such change");
+    let it = match s.store.try_get(r.item).await {
+        Ok(Some(it)) => it,
+        Ok(None) => return plain(StatusCode::NOT_FOUND, "no such change"),
+        Err(e) => return unread(&e),
     };
     let records: Vec<(String, String)> = r
         .log
         .iter()
         .map(|e| (cut(&e.record, 2000), e.hash.clone()))
         .collect();
-    let chain_ok = s.store.append_log(it.id, &records, now).await;
+    let other = r.ok && r.pushed_sha.as_deref() != Some(it.head_sha.as_str());
+    let returned = if !r.ok {
+        Some(format!(
+            "the push helper refused: {}",
+            cut(r.error.as_deref().unwrap_or("no reason"), 200)
+        ))
+    } else if other {
+        Some("the helper pushed another commit".to_string())
+    } else {
+        None
+    };
+    let stored = s
+        .store
+        .report(it.id, &records, returned.as_deref(), now)
+        .await;
     s.drop_token(
         it.id,
         STEP_PUSH,
@@ -398,7 +437,7 @@ pub async fn report(
         now,
     )
     .await;
-    if let Err(e) = chain_ok {
+    if matches!(stored, Ok(store::Reported::Broken)) {
         s.store
             .alarm(
                 "push helper log does not extend warte's anchor",
@@ -406,19 +445,12 @@ pub async fn report(
                 now,
             )
             .await;
-        return plain(StatusCode::CONFLICT, &e);
-    }
-    if !r.ok {
-        let why = format!(
-            "the push helper refused: {}",
-            cut(r.error.as_deref().unwrap_or("no reason"), 200)
+        return plain(
+            StatusCode::CONFLICT,
+            "the log does not extend warte's anchor",
         );
-        s.store
-            .transition(it.id, store::APPROVED, store::RETURNED, Some(&why))
-            .await;
-        return StatusCode::NO_CONTENT.into_response();
     }
-    if r.pushed_sha.as_deref() != Some(it.head_sha.as_str()) {
+    if other {
         s.store
             .alarm(
                 "push helper reported another commit than approved",
@@ -426,17 +458,29 @@ pub async fn report(
                 now,
             )
             .await;
-        s.store
-            .transition(
-                it.id,
-                store::APPROVED,
-                store::RETURNED,
-                Some("the helper pushed another commit"),
-            )
-            .await;
-        return plain(StatusCode::CONFLICT, "not the approved commit");
     }
-    s.store.pushed(it.id, None, now).await;
+    match stored {
+        Err(e) => {
+            tracing::error!(error = %e, item = it.id, repo = %it.repo, "a push report is not stored");
+            return plain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                if r.ok {
+                    "warte did not store this push: the change is not recorded as pushed; send the report again"
+                } else {
+                    "warte did not store this report: the change is still approved; send the report again"
+                },
+            );
+        }
+        Ok(_) if other => return plain(StatusCode::CONFLICT, "not the approved commit"),
+        Ok(_) if !r.ok => return StatusCode::NO_CONTENT.into_response(),
+        Ok(store::Reported::NotApproved) => {
+            return plain(
+                StatusCode::CONFLICT,
+                "the change is not approved any more: this push is not counted",
+            )
+        }
+        Ok(_) => {}
+    }
     tracing::info!(item = it.id, repo = %it.repo, "workflow change pushed");
     StatusCode::NO_CONTENT.into_response()
 }
@@ -485,13 +529,10 @@ pub async fn challenge(
     if let Err(why) = s.cfg.approval_ready() {
         return plain(StatusCode::CONFLICT, why);
     }
-    let Some(it) = s
-        .store
-        .get(r.item)
-        .await
-        .filter(|i| i.state == store::SUBMITTED)
-    else {
-        return plain(StatusCode::CONFLICT, "nothing to approve");
+    let it = match s.store.try_get(r.item).await {
+        Ok(Some(it)) if it.state == store::SUBMITTED => it,
+        Ok(_) => return plain(StatusCode::CONFLICT, "nothing to approve"),
+        Err(e) => return unread(&e),
     };
     match s.store.challenge(&it, crate::hub::now()).await {
         Ok(c) => Json(json!({
@@ -551,6 +592,21 @@ pub async fn approve_inner(
     now: i64,
 ) -> Result<String, (StatusCode, String)> {
     let bad = |m: &str| (StatusCode::FORBIDDEN, m.to_string());
+    // unread is no answer: nothing is approved on it (REQ-OWNERACT-032)
+    let no_read = |e: sqlx::Error| {
+        tracing::error!(error = %e, "an approval could not be checked");
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "warte can't read its database right now. Nothing was approved.".to_string(),
+        )
+    };
+    let no_write = |e: sqlx::Error| {
+        tracing::error!(error = %e, "an approval could not be stored");
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "warte did not store the approval. Nothing was approved.".to_string(),
+        )
+    };
     let dec = |x: &str| {
         webauthn::unb64(x).map_err(|_| {
             (
@@ -579,11 +635,13 @@ pub async fn approve_inner(
         .store
         .take_challenge(&ch, now)
         .await
+        .map_err(no_read)?
         .ok_or_else(|| bad("the challenge is unknown, used or expired"))?;
     let it = s
         .store
-        .get(a.item)
+        .try_get(a.item)
         .await
+        .map_err(no_read)?
         .ok_or_else(|| bad("no such change"))?;
     if item != it.id
         || head != it.head_sha
@@ -593,7 +651,7 @@ pub async fn approve_inner(
     {
         return Err(bad("the challenge is for other content than this change"));
     }
-    let prev = s.store.counter(&approver.id).await;
+    let prev = s.store.counter(&approver.id).await.map_err(no_read)?;
     let count = webauthn::verify(
         &key,
         &s.cfg.rp_id,
@@ -607,8 +665,13 @@ pub async fn approve_inner(
         },
     )
     .map_err(|e| bad(&e))?;
-    s.store.set_counter(&approver.id, count).await;
-    if !s.store.approve(it.id, &approver.label, now).await {
+    // the counter first: an approval never stands without it
+    s.store
+        .set_counter(&approver.id, count)
+        .await
+        .map_err(no_write)?;
+    let approved = s.store.try_approve(it.id, &approver.label, now).await;
+    if !approved.map_err(no_write)? {
         return Err((
             StatusCode::CONFLICT,
             "the change is no longer waiting for approval".into(),
@@ -641,21 +704,36 @@ pub async fn refuse(
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a refusal");
     };
     let why = format!("refused by the owner: {}", cut(&r.reason, 300));
-    let done = s
-        .store
-        .transition(r.item, store::SUBMITTED, store::REFUSED, Some(&why))
-        .await
-        || s.store
-            .transition(r.item, store::APPROVED, store::REFUSED, Some(&why))
-            .await;
-    if !done {
-        return plain(
-            StatusCode::CONFLICT,
-            "the change can no longer be refused here",
-        );
+    for from in [store::SUBMITTED, store::APPROVED] {
+        match s
+            .store
+            .try_transition(r.item, from, store::REFUSED, Some(&why))
+            .await
+        {
+            Ok(true) => {
+                tracing::info!(user = %who, item = r.item, "workflow change refused");
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::error!(error = %e, item = r.item, "a refusal is not stored");
+                let now_in = s.store.get(r.item).await.map(|i| i.state);
+                let still = match now_in.as_deref() {
+                    Some(store::APPROVED) => "the change is still approved",
+                    Some(store::SUBMITTED) => "the change still waits for approval",
+                    _ => "the change is as it was",
+                };
+                return plain(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &format!("The refusal is not stored: {still}."),
+                );
+            }
+        }
     }
-    tracing::info!(user = %who, item = r.item, "workflow change refused");
-    StatusCode::NO_CONTENT.into_response()
+    plain(
+        StatusCode::CONFLICT,
+        "the change can no longer be refused here",
+    )
 }
 
 #[derive(Deserialize)]
@@ -722,13 +800,15 @@ pub async fn page(
     };
     let csrf = state.tokens.csrf_token(&session);
     let body = match q.id {
-        Some(id) => match s.store.get(id).await {
-            Some(it) => super::view::item(&it, &csrf),
-            None => "<p>No such change.</p>".to_string(),
+        Some(id) => match s.store.try_get(id).await {
+            Ok(Some(it)) => super::view::item(&it, &csrf),
+            Ok(None) => "<p>No such change.</p>".to_string(),
+            Err(e) => return unread(&e),
         },
-        None => super::view::list(
-            &s.store
-                .in_states(&[
+        None => {
+            let all = s
+                .store
+                .try_in_states(&[
                     store::SUBMITTED,
                     store::APPROVED,
                     store::PUSHED,
@@ -736,8 +816,12 @@ pub async fn page(
                     store::REFUSED,
                     store::MERGED,
                 ])
-                .await,
-        ),
+                .await;
+            match all {
+                Ok(l) => super::view::list(&l),
+                Err(e) => return unread(&e),
+            }
+        }
     };
     Html(super::view::page(&body)).into_response()
 }

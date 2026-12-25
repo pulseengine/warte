@@ -115,6 +115,9 @@ pub struct Config {
     /// The dashboard's idle scene (REQ-DASH-018).
     #[serde(default)]
     pub idle: IdleConfig,
+    /// The briefing both ways: `[day_note] without_ok` (REQ-DAYNOTE-001).
+    #[serde(default)]
+    pub day_note: crate::daynote::DayNoteConfig,
     /// Login through an OIDC provider (DD-AUTH-001). Without it every read
     /// stays open.
     #[serde(default)]
@@ -529,6 +532,7 @@ impl Default for Config {
             pressure: Default::default(),
             runners: Default::default(),
             idle: Default::default(),
+            day_note: Default::default(),
             auth: None,
             briefing: None,
             names: None,

@@ -101,6 +101,11 @@ fn job(run: u64, att: u32, repo: &str, tag: &str, c: i64, r: &str) -> JobRecord 
     }
 }
 
+/// The default branches warte read; a repository without an entry has "main".
+fn defaults() -> std::collections::BTreeMap<String, String> {
+    [("old".to_string(), "trunk".to_string())].into()
+}
+
 // rivet: verifies REQ-GLANCE-001
 #[test]
 fn a_failed_release_rerun_green_is_not_listed_and_one_not_rerun_is() {
@@ -114,15 +119,32 @@ fn a_failed_release_rerun_green_is_not_listed_and_one_not_rerun_is() {
         job(3, 1, "loom", "v2.0.0", NOW - 100, "success"),
     ];
     assert_eq!(
-        failed_releases(&recs),
+        failed_releases(&recs, &Default::default(), &defaults()),
         [("spar".to_string(), "v0.9.0".to_string())]
     );
+    // another workflow of the same tag that passed later hides nothing, and
+    // two that failed are one release
+    let mut other = job(6, 1, "spar", "v0.9.0", NOW - 50, "success");
+    other.wf = "Release notes".into();
+    let failed = job(2, 1, "spar", "v0.9.0", NOW - 200, "failure");
+    for r in ["success", "failure"] {
+        other.r = r.into();
+        assert_eq!(
+            failed_releases(
+                &[failed.clone(), other.clone()],
+                &Default::default(),
+                &defaults()
+            ),
+            [("spar".to_string(), "v0.9.0".to_string())],
+            "{r}"
+        );
+    }
     // a non-release workflow or a non-push event never counts
     let mut ci = job(4, 1, "gale", "main", NOW, "failure");
     ci.wf = "CI".into();
     let mut pr = job(5, 1, "gale", "v1", NOW, "failure");
     pr.ev = "pull_request".into();
-    assert!(failed_releases(&[ci, pr]).is_empty());
+    assert!(failed_releases(&[ci, pr], &Default::default(), &defaults()).is_empty());
 }
 
 // rivet: verifies REQ-GLANCE-001
@@ -145,4 +167,38 @@ fn a_title_is_cut_to_80_characters() {
     let g = glance(&i);
     let title = g.items[0].text.strip_prefix("red-main: ").unwrap();
     assert_eq!(title.chars().count(), 80);
+}
+
+// rivet: verifies REQ-ROUTE-012
+#[test]
+fn a_failed_release_whose_record_names_no_tag_is_counted_once_looked_up() {
+    let mut recs = [
+        job(7, 1, "jig", "v1.2.0", 100, "failure"),
+        job(8, 1, "jig", "v1.3.0", 200, "failure"),
+    ];
+    recs.iter_mut().for_each(|r| r.br = None);
+    assert!(failed_releases(&recs, &Default::default(), &defaults()).is_empty());
+    // 8 is a run GitHub no longer has: on no tag
+    let known = [(7, "v1.2.0".to_string()), (8, String::new())].into();
+    assert_eq!(
+        failed_releases(&recs, &known, &defaults()),
+        vec![("jig".to_string(), "v1.2.0".to_string())]
+    );
+}
+
+// rivet: verifies REQ-ROUTE-012
+#[test]
+fn a_release_workflow_that_ran_on_the_default_branch_is_no_failed_release() {
+    let mut recs = [
+        job(7, 1, "jig", "main", 100, "failure"),
+        job(8, 1, "jig", "main", 200, "failure"),
+        job(9, 1, "jig", "v1.2.0", 300, "failure"),
+        job(10, 1, "old", "trunk", 400, "failure"),
+    ];
+    recs[0].br = None;
+    let known = [(7, "main".to_string())].into();
+    assert_eq!(
+        failed_releases(&recs, &known, &defaults()),
+        vec![("jig".to_string(), "v1.2.0".to_string())]
+    );
 }

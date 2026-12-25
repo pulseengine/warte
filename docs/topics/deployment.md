@@ -152,7 +152,7 @@ project_id = "<project id>"                # roles claim and audience
 base_url = "https://<warte host>/warte"    # redirect URI: <base_url>/auth/callback
 # session_hours = 12
 # ca_bundle = "/path/to/lan-root.pem"      # the provider's TLS, if a LAN CA signs it
-# owner_only = true                       # default false: see below
+# owner_only = true                        # default false: see below
 # roles: provider role key -> viewer | member | owner (default: same names)
 # [auth.roles]
 # admins = "owner"
@@ -178,17 +178,23 @@ base_url = "https://<warte host>/warte"    # redirect URI: <base_url>/auth/callb
   schedule, the idle scene, and the APIs agents and probes use (`/api/queue`,
   `/api/eta`, `/api/admission`, `/api/watch`, `/api/status.md`, `/api/report`,
   `/api/history/*`, `/api/machines`, `/api/pressure`, the probe routes).
-- **What needs a login:** costs, skills, briefing, triage, agents and their
-  data, artifacts, Ask, friction and health. A view inside the page shows a
-  sign-in link; the API answers 401. The briefing and triage jobs read their
-  routes with the warte token they write with (`briefing:write`,
-  `triage:write`). Writes keep their warte tokens as before.
-- **Only for the owner:** My queue and Outside, always. With
-  `owner_only = true` everything that needs a login needs the owner role; other
-  logins see the open pages and "Only the owner sees this." (REQ-AUTH-006).
-  Agent tokens and wall displays are not affected.
-- Every read route has a class in `src/login/mod.rs`; a route without one
-  needs a login and fails a test. Without `[auth]` nothing changes.
+- **Pages are for the owner only unless opened by name** (REQ-AUTH-008). All
+  other pages and read routes need the owner role: costs, skills, briefing,
+  news, triage, agents and their data, decisions, My actions, the night
+  glance, My queue, Outside, friction, health, seams, architecture, security,
+  lanes, workflow changes, the airport, Ask and My hours. Without a login a
+  view inside the page shows a sign-in link and the API answers 401; another
+  login reads "Only the owner sees this." there, and the API answers 403.
+- **The other roles**, `viewer` and `member`, sign in and out and read what
+  stays open. `OPEN_TO_LOGINS` in `src/login/mod.rs` opens a page to them by
+  name, with the reason; it is empty.
+- **`owner_only = true`** closes to them also what that list opens
+  (REQ-AUTH-006).
+- **Agent tokens and wall displays** read what their right or their sign-in is
+  for. The briefing and triage jobs read their routes with the warte token they
+  write with (`briefing:write`, `triage:write`).
+- Every read route has a class in `src/login/mod.rs`; a route without one is
+  the owner's and fails a test. Without `[auth]` nothing changes.
 
 ## Repository names
 
@@ -277,7 +283,7 @@ text = "effort medium for sessions and subagents"
   `POST /api/briefing` with a token carrying `briefing:write`
   (`warte token mint briefing-job --right briefing:write`). Its text is kept only when every
   repository, `#number`, version and count it names is in the facts; otherwise
-  the plain version stays and the Briefing view says why.
+  the plain version stays and the Automatic report view says why.
 - **Red now** (since v1.6.34, REQ-BRIEF-007): above the bullets, only when
   something is red. A workflow whose latest finished run in the period
   failed, on the repository's default branch (push runs) or triggered by

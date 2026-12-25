@@ -187,3 +187,65 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-05T09:00:00Z
+
+  - id: REQ-WFPUSH-008
+    type: requirement
+    title: warte merges into the approved branch only, and records a merge only when GitHub took it
+    status: verified
+    release: v1.6.88
+    description: "A pull request whose base branch is not the one that was approved, or that conflicts with it, SHALL go back to the agent. One whose base branch GitHub does not name SHALL be an error. A change SHALL count as merged only when GitHub merged it or its merge queue took it; an answer with errors, or without the queue's entry, SHALL leave it open. warte SHALL read the base once more directly before the merge, and once after it: a base that changed or cannot be read stops the merge, or raises an alarm when the merge is done; one that changed then sends the change back, and one that cannot be read leaves it open for the next pass. A pull request GitHub shows as merged, with the approved commit into the approved branch, SHALL be recorded as merged whoever merged it, also when the answer to warte's own merge was lost, and one merged otherwise SHALL go back. A push of the App to the base branch SHALL be accepted only as the merge commit GitHub names for a merge warte asked for (a merge stopped before it was asked for, or refused by GitHub, does not count), being one commit on the base before the push and without the approved commit in its history; a merge by the App, or by nobody named, that warte did not ask for or that is not as approved SHALL raise an alarm. Limit: a change the merge queue took and later dropped stays recorded as merged."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WFPUSH-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T10:00:00Z
+
+  - id: TEST-WFPUSH-008
+    type: verification
+    title: Another base, a conflict and a merge queue that refuses
+    status: verified
+    release: v1.6.88
+    description: "tests/workflow_change.rs: a_changed_base_or_a_conflict_goes_back_and_an_unnamed_base_is_not_judged, and a_merge_queue_that_refuses_leaves_the_change_open with four ways to say no and one yes, a_base_changed_after_the_checks_were_read_is_not_merged, a_merge_counts_once_github_says_so_and_a_base_changed_meanwhile_raises_an_alarm, a_merge_whose_answer_was_lost_is_recorded_and_is_no_alarm a_change_the_owner_merged_by_hand_counts_as_merged and a_merge_by_the_app_that_warte_did_not_ask_for_raises_an_alarm."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T10:00:00Z
+
+  - id: REQ-WFPUSH-007
+    type: requirement
+    title: Required checks count from rulesets and classic protection together, and an unread answer is never "none required"
+    status: verified
+    release: v1.6.88
+    description: "warte SHALL take the checks a default branch requires from its active rulesets and from its classic branch protection together, each with the App it must come from. When either cannot be read, or an answer lacks the expected fields, the verdict SHALL stay open and be tried again: the change SHALL neither merge nor return to the agent. Reviews, check runs and commit statuses SHALL be read to the last page (fewer than 1000 entries; more is an error). A classic required check whose App the answer does not say SHALL be an error, never a check from any App, and so SHALL one that only one of GitHub's two lists names. Workflows a ruleset requires SHALL leave the verdict open, because warte cannot judge them. These reads SHALL use a token of the broker App with metadata read and no other permission, SHALL send it only to the server that gave it, and SHALL work without one when GitHub gives none or refuses it. A list whose entries do not add up to GitHub's total, and a pull request of a repository that is not public, SHALL be errors."
+    fields:
+      category: security
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WFPUSH-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T06:00:00Z
+
+  - id: TEST-WFPUSH-007
+    type: verification
+    title: Classic, ruleset and both together count; a lost read is an error; a failure on the second page is seen
+    status: verified
+    release: v1.6.88
+    description: "tests/workflow_change.rs required_checks_count_from_rulesets_and_classic_protection_and_unread_is_not_none, against a local GitHub: classic only, a ruleset only, both, neither, each of the two reads lost, an answer without the protection, a failed check beyond the first hundred and a second page that cannot be read; one metadata-read token for all reads, and reads without it when it is refused. the_read_token_never_goes_to_another_server_and_no_token_still_reads; a_list_that_changed_while_it_was_read_is_not_judged; a_repository_that_is_not_public_any_more_is_not_judged; the_app_and_every_page_count_and_an_unread_answer_leaves_the_change_open (App pinning on both sides, reviews, statuses and rules past the first page, the stored state after a pass). Not proven: that GitHub answers each of these reads to a token with metadata read alone. It failed on the code before the fix. a_required_check_never_loses_the_app_it_must_come_from: an App not said, lists that name different checks, a required workflow."
+    links:
+      - type: verifies
+        target: REQ-WFPUSH-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T06:00:00Z

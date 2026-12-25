@@ -84,8 +84,8 @@ pub fn costs(stats: &[RepoStats]) -> String {
 
 /// The findings that need someone, as My actions chores: an open finding to
 /// accept or reject (P2, a decision), and an accepted finding that holds a
-/// release (P1, with red main: it blocks a tag). My actions is open to
-/// anyone signed in, so a confidential finding shows no text there.
+/// release (P1, with red main: it blocks a tag). A confidential finding shows
+/// no text there; the owner reads it in `GET /api/lanes`.
 pub fn chores(findings: &[Finding], now: i64) -> Vec<Chore> {
     let at = |t: i64| {
         chrono::DateTime::from_timestamp(t, 0)

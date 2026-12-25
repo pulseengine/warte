@@ -48,7 +48,7 @@ instructions.
 ## Contract
 
 ```text
-GET /api/alerts/triage/pending          # alerts:triage, or a login
+GET /api/alerts/triage/pending          # alerts:triage, or the owner's login
 → {"schema": "warte.alert-triage.v1",
    "alerts": [{"id", "key", "sev": 1|2, "text", "opened_at",
                "context": {"open":    [{"key", "sev", "text"}],
@@ -72,7 +72,7 @@ only the kind of an error signature; `history` this alert key's last week.
 
 ## Measures
 
-The Queue view (signed in) shows, over alerts with both a verdict and an
+The Queue view shows the owner, over alerts with both a verdict and an
 owner mark: **missed real** (the agent said noise, the owner said real) as a
 count of the owner-real alerts, the alert keys the agent got wrong, noise
 caught, and agreement, plus the alerts not yet marked and those without a

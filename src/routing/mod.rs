@@ -627,8 +627,17 @@ pub fn inbox_id(e: &Entry) -> String {
     format!("ci-red-{}", e.run)
 }
 
+/// What an inbox request without `kinds` gets: the kinds a client up to
+/// v1.6.85 can draw. A newer kind goes only to a client that names it.
+pub const UNNAMED_KINDS: [&str; 3] = ["ci-red.v1", "flake-report.v1", stuck::KIND];
+
 /// The kinds `warte agent inbox` knows in this release.
-pub const INBOX_KINDS: [&str; 3] = ["ci-red.v1", "flake-report.v1", stuck::KIND];
+pub const INBOX_KINDS: [&str; 4] = [
+    "ci-red.v1",
+    "flake-report.v1",
+    stuck::KIND,
+    crate::daynote::INBOX_KIND,
+];
 
 /// One agent's open items (REQ-ROUTE-005): the red workflows of the
 /// repositories it owns that are not answered or fixed, newest red first,

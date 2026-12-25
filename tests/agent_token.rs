@@ -234,7 +234,7 @@ fn cli_prints_only_the_token_on_stdout() {
 // ── REQ-API-004: rights and agent binding on the mutating routes ─────────
 
 /// Every right a route can require, plus the agent-binding override.
-const ALL_RIGHTS: [&str; 19] = [
+const ALL_RIGHTS: [&str; 21] = [
     "agents:register",
     "agents:heartbeat",
     "agents:data",
@@ -253,11 +253,13 @@ const ALL_RIGHTS: [&str; 19] = [
     "lanes:findings",
     "owner_actions:write",
     "decisions:record",
+    "day_note:write",
+    "week_answers:read",
     "agents:any",
 ];
 
 /// (path, right) of every mutating route. `{id}` is filled with the agent.
-const ROUTES: [(&str, &str); 31] = [
+const ROUTES: [(&str, &str); 38] = [
     ("/api/agents/register", "agents:register"),
     ("/api/agents/{id}/heartbeat", "agents:heartbeat"),
     ("/api/agents/{id}/data", "agents:data"),
@@ -279,6 +281,13 @@ const ROUTES: [(&str, &str); 31] = [
         "owner_actions:write",
     ),
     ("/api/agents/{id}/decisions/recorded", "decisions:record"),
+    ("/api/agents/{id}/day-note", "day_note:write"),
+    ("/api/agents/{id}/day-note/goal", "day_note:write"),
+    ("/api/agents/{id}/day-note/ask", "day_note:write"),
+    ("/api/agents/{id}/day-note/read", "agents:data"),
+    ("/api/agents/{id}/next-release", "agents:data"),
+    ("/api/agents/{id}/week-answer", "agents:data"),
+    ("/api/agents/{id}/week-answers/read", "week_answers:read"),
     ("/api/agents/{id}/rerun", "github:token"),
     ("/api/agents/{id}/workflow-changes", "github:token"),
     ("/api/agents/{id}/workflow-changes/list", "github:token"),
@@ -320,6 +329,12 @@ async fn post_as(s: &Server, path: &str, target: &str, bearer: Option<&str>) -> 
         serde_json::json!({"schema_version": 1, "id": "r1", "question": "q", "options": [],
                            "answer": "a", "decided_at": chrono::Utc::now().to_rfc3339(),
                            "via": "chat (coordinator)", "readback_session": "s"})
+    } else if path.ends_with("/day-note") {
+        serde_json::json!({"lines": ["x"]})
+    } else if path.ends_with("/next-release") {
+        serde_json::json!({"release": "v1.0.0", "ready": 1, "total": 2})
+    } else if path.ends_with("/day-note/goal") {
+        serde_json::json!({"text": "x"})
     } else if path.ends_with("/rerun") {
         serde_json::json!({"repo": "example-org/tool", "run": 9, "reason": "flaky runner"})
     } else if path.ends_with("/data") {
@@ -385,6 +400,9 @@ async fn every_route_accepts_a_token_with_its_right() {
             && !path.ends_with("/rerun")
             && !path.contains("/workflow-")
             && !path.ends_with("/inbox/ack")
+            // nothing goes out without the owner, and no questions are open
+            && !path.ends_with("/day-note/ask")
+            && !path.ends_with("/week-answer")
             // an unknown item: 404
             && !path.ends_with("/owner-actions/withdraw")
             && !path.ends_with("/skill-usage")

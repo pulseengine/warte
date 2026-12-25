@@ -268,21 +268,9 @@ async fn sign_in(s: &S, role: &str) -> (String, String) {
         .next()
         .unwrap()
         .to_string();
-    let html = client()
-        .get(format!("{}/api/dashboard/attention-partial", s.base))
-        .header("Cookie", &cookie)
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let csrf = html
-        .split(r#"data-csrf=""#)
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-        .unwrap_or_else(|| panic!("no csrf in {html}"))
-        .to_string();
+    // from the server's own key: a member has no page that carries it
+    let session = cookie.trim_start_matches("warte_session=");
+    let csrf = s.tokens.csrf_token(session);
     (cookie, csrf)
 }
 
@@ -591,7 +579,7 @@ async fn the_scan_queues_version_bumps_and_reads_each_head_once() {
     assert_eq!(s.gh.lock().unwrap().searches, 1);
     assert_eq!((r.file_checks, r.queued, r.skipped), (2, 1, 0));
     assert_eq!(s.gh.lock().unwrap().file_calls, 2);
-    let lanes = s.store().lanes(10).await;
+    let lanes = s.store().lanes(10).await.unwrap();
     assert_eq!(lanes.len(), 1);
     assert_eq!((lanes[0].pr, lanes[0].head_sha.as_str()), (1, "a1"));
 
@@ -604,7 +592,7 @@ async fn the_scan_queues_version_bumps_and_reads_each_head_once() {
     s.gh.lock().unwrap().prs[0] = pr_node(REPO, 1, "a2", "release/1.1", "main", "example-user");
     let r = s.scan().await;
     assert_eq!((r.file_checks, r.moved, r.queued), (1, 1, 0));
-    let lanes = s.store().lanes(10).await;
+    let lanes = s.store().lanes(10).await.unwrap();
     assert_eq!((lanes.len(), lanes[0].head_sha.as_str()), (1, "a2"));
 
     // a new head that is no bump withdraws it
@@ -615,7 +603,7 @@ async fn the_scan_queues_version_bumps_and_reads_each_head_once() {
         .insert((REPO.into(), 1), dep_files());
     let r = s.scan().await;
     assert_eq!(r.withdrawn, 1);
-    assert_eq!(s.store().lanes(10).await[0].status, "withdrawn");
+    assert_eq!(s.store().lanes(10).await.unwrap()[0].status, "withdrawn");
 }
 
 // rivet: verifies REQ-LANE-001
@@ -659,12 +647,12 @@ async fn a_started_lane_finishes_on_its_commit_and_file_checks_are_capped() {
         .files
         .insert((REPO.into(), 9), bump_files());
     s.scan().await;
-    let id = s.store().lanes(1).await[0].id;
+    let id = s.store().lanes(1).await.unwrap()[0].id;
     s.store().start(id, now()).await.unwrap();
     s.gh.lock().unwrap().prs = vec![pr_node(REPO, 9, "s2", "release/9", "main", "example-user")];
     let r = s.scan().await;
     assert_eq!((r.file_checks, r.queued, r.moved), (0, 0, 0));
-    let l = s.store().get(id).await.unwrap();
+    let l = s.store().get(id).await.unwrap().unwrap();
     assert_eq!((l.status.as_str(), l.head_sha.as_str()), ("running", "s1"));
 }
 
@@ -676,7 +664,7 @@ async fn the_cadence_thins_out_after_clean_lanes_and_records_skips() {
     for pr in 1..=3 {
         run_lane(&s, &runner, REPO, pr, report(vec![])).await;
     }
-    assert_eq!(s.store().streak(REPO).await, 3);
+    assert_eq!(s.store().streak(REPO).await.unwrap(), 3);
     // streak 3: every second candidate; the skipped one is recorded
     let mut g_prs = vec![];
     for n in [10u64, 11, 12] {
@@ -701,13 +689,14 @@ async fn the_cadence_thins_out_after_clean_lanes_and_records_skips() {
         .store()
         .lanes(10)
         .await
+        .unwrap()
         .iter()
         .map(|l| l.status.clone())
         .collect();
     assert_eq!(&statuses[..2], ["queued", "skipped"]);
 
     // capped and read-only lanes neither extend nor end the streak
-    let q = s.store().lanes(1).await[0].id;
+    let q = s.store().lanes(1).await.unwrap()[0].id;
     call(
         &s,
         &format!("/api/lanes/{q}/start"),
@@ -719,7 +708,7 @@ async fn the_cadence_thins_out_after_clean_lanes_and_records_skips() {
     ro["executions"] = json!([]);
     let (c, v) = call(&s, &format!("/api/lanes/{q}/report"), Some(&runner), ro).await;
     assert_eq!((c, v["status"].as_str()), (200, Some("read-only")));
-    assert_eq!(s.store().streak(REPO).await, 3);
+    assert_eq!(s.store().streak(REPO).await.unwrap(), 3);
 
     // an accepted finding resets the streak to 0: every candidate again
     let v = run_lane(
@@ -730,7 +719,7 @@ async fn the_cadence_thins_out_after_clean_lanes_and_records_skips() {
         report(vec![finding("low", "minor", false)]),
     )
     .await;
-    assert_eq!(s.store().streak(REPO).await, 4);
+    assert_eq!(s.store().streak(REPO).await.unwrap(), 4);
     s.assign("tool-session", &[REPO]).await;
     let sess = s.tok("tool-session", &["lanes:findings"]);
     let fid = v["findings"][0].as_i64().unwrap();
@@ -742,12 +731,46 @@ async fn the_cadence_thins_out_after_clean_lanes_and_records_skips() {
     )
     .await;
     assert_eq!(c, 200);
-    assert_eq!(s.store().streak(REPO).await, 0);
+    assert_eq!(s.store().streak(REPO).await.unwrap(), 0);
     s.gh.lock().unwrap().prs = vec![g_prs[2].clone()];
     assert_eq!(s.scan().await.queued, 1);
 }
 
 // ---------- the runner ----------
+
+// rivet: verifies REQ-OWNERACT-032
+#[tokio::test]
+async fn a_review_queue_that_cannot_be_read_is_not_an_empty_one() {
+    let s = start(Opts::default()).await;
+    let runner = s.tok("lane-runner", &["lanes:run"]);
+    let a = s.queue(REPO, 1).await;
+    let pending = || get_as(&s, "/api/lanes/pending", Some(&runner));
+    // planted: the lanes, then the findings the next lane probes again
+    for table in ["lanes", "lane_findings"] {
+        let away = format!("{table}_away");
+        for (from, to, code) in [(table, away.as_str(), 503), (away.as_str(), table, 200)] {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&s.pool)
+                .await
+                .unwrap();
+            let (c, v) = pending().await;
+            assert_eq!(c, code, "{from} to {to}: {v}");
+            if code == 200 {
+                assert_eq!(v["lanes"][0]["id"].as_i64(), Some(a), "{v}");
+            }
+            // a lane that cannot be read is not a lane that does not exist
+            if to == "lanes_away" {
+                let start = format!("/api/lanes/{a}/start");
+                let (c, v) = call(&s, &start, Some(&runner), json!({})).await;
+                assert_eq!(c, 500, "{v}");
+                let done = format!("/api/lanes/{a}/report");
+                let (c, v) = call(&s, &done, Some(&runner), report(vec![])).await;
+                assert_eq!(c, 500, "{v}");
+            }
+        }
+    }
+}
 
 // rivet: verifies REQ-LANE-003
 #[tokio::test]
@@ -804,7 +827,7 @@ async fn the_runner_polls_starts_and_reports_once() {
     );
     assert_eq!(l["caps"], json!({"minutes": 45, "tokens": 400000}));
     assert!(
-        s.store().last_poll().await.is_some(),
+        s.store().last_poll().await.unwrap().is_some(),
         "the poll is the heartbeat"
     );
 
@@ -970,7 +993,7 @@ async fn reports_end_read_only_or_capped_and_overdue_lanes_are_capped() {
         .await
         .unwrap();
     get_as(&s, "/api/lanes/pending", Some(&runner)).await;
-    assert_eq!(s.store().get(id).await.unwrap().status, "capped");
+    assert_eq!(s.store().get(id).await.unwrap().unwrap().status, "capped");
     let (c, v) = call(
         &s,
         &format!("/api/lanes/{id}/report"),
@@ -1006,7 +1029,7 @@ async fn reports_end_read_only_or_capped_and_overdue_lanes_are_capped() {
         .await
         .unwrap();
     get_as(&s, "/api/lanes/pending", Some(&runner)).await;
-    assert_eq!(s.store().get(id).await.unwrap().status, "running");
+    assert_eq!(s.store().get(id).await.unwrap().unwrap().status, "running");
     // rivet: verifies REQ-LANE-003
     // ...but past max_minutes by warte's clock its report ends it capped,
     // whatever minutes the runner claims, and its findings are stored
@@ -1022,7 +1045,7 @@ async fn reports_end_read_only_or_capped_and_overdue_lanes_are_capped() {
         (200, Some("capped"), Some(1)),
         "{v}"
     );
-    assert_eq!(s.store().get(id).await.unwrap().status, "capped");
+    assert_eq!(s.store().get(id).await.unwrap().unwrap().status, "capped");
 }
 
 fn saturated() -> warte::hub::model::Snapshot {
@@ -1412,6 +1435,7 @@ async fn a_fix_is_marked_only_on_evidence_github_confirms() {
         .store()
         .events(fid)
         .await
+        .unwrap()
         .into_iter()
         .map(|e| e.2)
         .collect();
@@ -1641,7 +1665,7 @@ async fn only_the_owner_rejects_or_closes_and_the_owner_may_accept_and_fix() {
     )
     .await;
     assert_eq!((c, v["status"].as_str()), (200, Some("fixed")), "{v}");
-    let ev = s.store().events(ids[0]).await;
+    let ev = s.store().events(ids[0]).await.unwrap();
     assert!(ev[0].3.starts_with("owner "), "{ev:?}");
 }
 
@@ -1785,7 +1809,7 @@ async fn confidential_findings_reach_only_the_owner_and_the_repos_session() {
     let (c, v) = get_as(&s, "/api/lanes", Some(&runner)).await;
     assert_eq!(c, 403);
     assert!(!v.to_string().contains(SECRET));
-    // a member sees that it exists, not what it says
+    // a member reads no list of findings
     let member = sign_in(&s, "member").await;
     let (c, v) = send(
         client()
@@ -1793,10 +1817,10 @@ async fn confidential_findings_reach_only_the_owner_and_the_repos_session() {
             .header("Cookie", &member.0),
     )
     .await;
-    assert_eq!(c, 200);
+    assert_eq!(c, 403);
     let text = v.to_string();
     assert!(!text.contains(SECRET), "{text}");
-    assert!(text.contains("public one"));
+    assert!(!text.contains("public one"), "{text}");
     // the owner sees it whole
     let owner = sign_in(&s, "owner").await;
     let (_, v) = send(
@@ -1822,6 +1846,7 @@ async fn confidential_findings_reach_only_the_owner_and_the_repos_session() {
         .store()
         .findings(None, 10)
         .await
+        .unwrap()
         .iter()
         .find(|f| f.confidential)
         .unwrap()
@@ -1944,9 +1969,9 @@ async fn repository_names_are_lowercased_once_and_a_head_is_recorded_before_its_
     // recorded (and counted) before the one files call
     assert_eq!((r.file_checks, r.queued), (1, 1), "{r:?}");
     assert_eq!(s.gh.lock().unwrap().file_calls, 1);
-    assert!(s.store().head_checked(REPO, "a1").await);
+    assert!(s.store().head_checked(REPO, "a1").await.unwrap());
     assert_eq!(s.store().checks_last_hour(now()).await, 1);
-    let lanes = s.store().lanes(10).await;
+    let lanes = s.store().lanes(10).await.unwrap();
     assert_eq!(lanes[0].repo, REPO);
 }
 
@@ -2064,12 +2089,13 @@ async fn my_actions_lists_findings_to_decide_and_those_holding_a_release_with_ow
     )));
     assert!(html.contains("api/lanes/findings/"), "the owner's script");
     assert!(html.contains("public one"));
-    // My actions is open to anyone signed in: no confidential text, even for the owner
+    // no confidential text in My actions, even for the owner
     assert!(!html.contains(SECRET), "{html}");
     assert!(html.contains("high confidential finding"));
-    // a member sees the chores, but neither the buttons nor the script
+    // a member sees neither the chores nor the buttons nor the script
     let html = partial(&s, p, &member).await;
-    assert!(html.contains("accept or reject adversarial finding"));
+    assert!(html.contains("Only the owner sees this."), "{html}");
+    assert!(!html.contains("accept or reject adversarial finding"));
     assert!(!html.contains("data-lane-action"), "{html}");
     assert!(!html.contains("api/lanes/findings/"));
     assert!(!html.contains(SECRET));

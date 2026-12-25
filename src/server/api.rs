@@ -30,6 +30,32 @@ pub fn build_routes() -> Router<AppState> {
             post(api_agent_decision_recorded),
         )
         .route("/agents/{id}/rerun", post(api_agent_rerun))
+        .route("/agents/{id}/day-note", post(crate::daynote::routes::write))
+        .route(
+            "/agents/{id}/day-note/goal",
+            post(crate::daynote::routes::propose),
+        )
+        .route(
+            "/agents/{id}/day-note/ask",
+            post(crate::daynote::routes::ask),
+        )
+        .route(
+            "/agents/{id}/day-note/read",
+            post(crate::daynote::routes::read),
+        )
+        .route(
+            "/agents/{id}/next-release",
+            post(crate::daynote::routes::next_release),
+        )
+        .route(
+            "/agents/{id}/week-answer",
+            post(crate::daynote::routes::answer),
+        )
+        .route(
+            "/agents/{id}/week-answers/read",
+            post(crate::daynote::routes::read_answers),
+        )
+        .route("/day-note", post(crate::daynote::routes::owner))
         .route(
             "/agents/{id}/workflow-changes",
             post(crate::wfchange::routes::submit),
@@ -325,6 +351,10 @@ pub fn build_routes() -> Router<AppState> {
             get(owner_actions_partial),
         )
         .route("/api/dashboard/decisions-partial", get(decisions_partial))
+        .route(
+            "/api/dashboard/day-note-partial",
+            get(crate::daynote::routes::partial),
+        )
         .route("/api/dashboard/seams-partial", get(seams_partial))
         .route("/api/dashboard/reviews-partial", get(reviews_partial))
         .route("/api/dashboard/outside-partial", get(outside_partial))
@@ -406,12 +436,13 @@ async fn api_queue(
                 v.repo = None;
             }
             if let Some(hub) = hub {
-                let repo = repo.map(String::from);
-                v.not_acquired = tokio::task::spawn_blocking(move || {
-                    not_acquired_week(&hub, now, repo.as_deref())
-                })
-                .await
-                .unwrap_or_default();
+                match not_acquired_week(&hub, now, repo).await {
+                    Ok(n) => v.not_acquired = n,
+                    Err(e) => {
+                        tracing::error!(error = %e, "jobs without a runner");
+                        v.not_acquired_unread = true;
+                    }
+                }
             }
             Json(v).into_response()
         }
@@ -420,14 +451,16 @@ async fn api_queue(
 }
 
 /// Not-acquired hosted jobs per pool and day, the last 7 UTC days (REQ-QUEUE-003).
-pub(crate) fn not_acquired_week(
+async fn not_acquired_week(
     hub: &crate::hub::Hub,
     now: i64,
     repo: Option<&str>,
-) -> Vec<crate::requeue::PoolDay> {
+) -> anyhow::Result<Vec<crate::requeue::PoolDay>> {
     use crate::hub::report::day_of;
-    let recs = hub.ledger_days(&day_of(now - 6 * 86_400), &day_of(now));
-    crate::requeue::counts(&recs, repo)
+    let recs = hub
+        .read_ledger(day_of(now - 6 * 86_400), day_of(now))
+        .await?;
+    Ok(crate::requeue::counts(&recs, repo))
 }
 
 async fn api_admission(
@@ -2062,8 +2095,11 @@ async fn list_access(
 
 // ── Dashboard ───────────────────────────────────────────────────────
 
-async fn dashboard_overview(State(state): State<AppState>) -> impl IntoResponse {
-    let agents = state.agents.list().await.unwrap_or_default();
+async fn dashboard_overview(State(state): State<AppState>) -> axum::response::Response {
+    let agents = match state.agents.list().await {
+        Ok(a) => a,
+        Err(e) => return unread(&e),
+    };
 
     let healthy = agents
         .iter()
@@ -2084,6 +2120,7 @@ async fn dashboard_overview(State(state): State<AppState>) -> impl IntoResponse 
         },
         "freshness": "green", // TODO: compute from actual data age
     }))
+    .into_response()
 }
 
 /// Whether a host's disks are low (REQ-PRESSURE-001): a verdict per volume
@@ -2148,10 +2185,10 @@ async fn api_expiry(State(state): State<AppState>, names: Names) -> axum::respon
 /// CI health trends, this week against the week before (REQ-PREDICT-005).
 async fn api_ci_health(State(state): State<AppState>, names: Names) -> axum::response::Response {
     match &state.hub {
-        Some(h) => {
-            let health = state.ci_health.get(h, crate::hub::now()).await;
-            Json(names.health(&health)).into_response()
-        }
+        Some(h) => match state.ci_health.get(h, crate::hub::now()).await {
+            Ok(health) => Json(names.health(&health)).into_response(),
+            Err(e) => ledger_unread(&e),
+        },
         None => plain(StatusCode::SERVICE_UNAVAILABLE, "no CI source configured"),
     }
 }
@@ -2229,6 +2266,10 @@ async fn api_attention_put(
     if !same_origin(&headers) || csrf != Some(state.tokens.csrf_token(&session).as_str()) {
         return plain(StatusCode::FORBIDDEN, "not from this page");
     }
+    // like every other change by a login (REQ-AUTH-008)
+    if who.role != crate::login::Role::Owner {
+        return plain(StatusCode::FORBIDDEN, "only the owner sets the hours");
+    }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "the body is not JSON");
     };
@@ -2269,10 +2310,10 @@ async fn api_runner_usage(
     if !names.shows(&repo) {
         return plain(StatusCode::NOT_FOUND, "no such public repository");
     }
-    let (f, u) = (from.clone(), until.clone());
-    let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&f, &u))
-        .await
-        .unwrap_or_default();
+    let recs = match hub.read_ledger(from.clone(), until.clone()).await {
+        Ok(r) => r,
+        Err(e) => return ledger_unread(&e),
+    };
     Json(crate::cihealth::usage::usage(&recs, &repo, &from, &until)).into_response()
 }
 
@@ -2281,10 +2322,13 @@ async fn api_incidents(State(state): State<AppState>, names: Names) -> axum::res
     match (&state.hub, &state.incidents) {
         (Some(h), Some(i)) => {
             let r = match i.latest() {
-                Some(r) => r,
+                Some(r) => Some(r),
                 None => i.refresh(h, crate::hub::now()).await,
             };
-            Json(names.incidents(&r)).into_response()
+            match r.filter(|_| !i.unread()) {
+                Some(r) => Json(names.incidents(&r)).into_response(),
+                None => plain(StatusCode::SERVICE_UNAVAILABLE, crate::hub::LEDGER_UNREAD),
+            }
         }
         _ => plain(StatusCode::SERVICE_UNAVAILABLE, "no CI source configured"),
     }
@@ -2411,20 +2455,19 @@ async fn api_architecture(State(state): State<AppState>) -> axum::response::Resp
 }
 
 /// Everything the night glance reads, now (REQ-GLANCE-001).
-async fn glance_now(state: &AppState) -> crate::glance::Glance {
+async fn glance_now(state: &AppState) -> anyhow::Result<crate::glance::Glance> {
     use crate::probe::pressure::{free_gb, Verdict};
     let now = crate::hub::now();
     let notices: Vec<serde_json::Value> = sqlx::query_as::<_, (String,)>(
         "SELECT content FROM agent_data WHERE data_type = 'notice.v1' ORDER BY captured_at DESC LIMIT 5000",
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default()
+    .await?
     .into_iter()
     .filter_map(|(c,)| serde_json::from_str(&c).ok())
     .collect();
     let red_mains = crate::dashboard::red_runs_now(state, now)
-        .await
+        .await?
         .into_iter()
         .filter(|r| r.kind == "main")
         .map(|r| (r.repo, r.workflow))
@@ -2433,10 +2476,15 @@ async fn glance_now(state: &AppState) -> crate::glance::Glance {
         Some(hub) => {
             let day = |t: i64| crate::hub::report::day_of(t);
             let (from, until) = (day(now - 7 * 86_400), day(now + 86_400));
-            let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
-                .await
+            let recs = hub.read_ledger(from, until).await?;
+            let known = state
+                .routing
+                .as_ref()
+                .and_then(|r| r.lock().ok().map(|s| s.branches.clone()))
                 .unwrap_or_default();
-            crate::glance::failed_releases(&recs)
+            let facts = state.briefing.as_ref().and_then(|b| b.latest());
+            let defaults = facts.map(|b| b.facts.default_branches);
+            crate::glance::failed_releases(&recs, &known, &defaults.unwrap_or_default())
         }
         None => vec![],
     };
@@ -2459,8 +2507,7 @@ async fn glance_now(state: &AppState) -> crate::glance::Glance {
     let heartbeats = state
         .agents
         .list()
-        .await
-        .unwrap_or_default()
+        .await?
         .into_iter()
         .map(|a| a.last_heartbeat.map(|t| t.timestamp()))
         .collect();
@@ -2474,13 +2521,13 @@ async fn glance_now(state: &AppState) -> crate::glance::Glance {
     let findings = crate::findings::Store::new(state.db.pool().clone());
     let security_findings = findings
         .open()
-        .await
+        .await?
         .into_iter()
         .filter(|o| o.finding.severity >= crate::findings::Severity::High)
         .map(|o| (o.host, o.finding.rule))
         .collect();
-    let silent_detectors = findings.silent(now).await;
-    crate::glance::glance(&crate::glance::Inputs {
+    let silent_detectors = findings.silent(now).await?;
+    Ok(crate::glance::glance(&crate::glance::Inputs {
         notices,
         red_mains,
         failed_releases,
@@ -2490,10 +2537,10 @@ async fn glance_now(state: &AppState) -> crate::glance::Glance {
         heartbeats,
         always_open,
         now,
-    })
+    }))
 }
 
-/// The night glance as JSON (REQ-GLANCE-001): signed-in only; without
+/// The night glance as JSON (REQ-GLANCE-001): the owner only; without
 /// [auth] it is 401, since it reads notices.
 async fn api_glance(State(state): State<AppState>) -> axum::response::Response {
     if state.login.is_none() {
@@ -2502,7 +2549,10 @@ async fn api_glance(State(state): State<AppState>) -> axum::response::Response {
             "the glance needs a login: configure [auth]",
         );
     }
-    Json(glance_now(&state).await).into_response()
+    match glance_now(&state).await {
+        Ok(g) => Json(g).into_response(),
+        Err(e) => unread(&e),
+    }
 }
 
 /// The night glance as one phone-sized page (REQ-GLANCE-001).
@@ -2513,19 +2563,47 @@ pub async fn glance_page(State(state): State<AppState>) -> axum::response::Respo
             "the glance needs a login: configure [auth]",
         );
     }
-    axum::response::Html(crate::glance::page(&glance_now(&state).await)).into_response()
+    match glance_now(&state).await {
+        Ok(g) => axum::response::Html(crate::glance::page(&g)).into_response(),
+        Err(e) => unread(&e),
+    }
 }
 
+/// The same for the CI ledger, where an empty list reads as "no failures".
+fn ledger_unread(e: &anyhow::Error) -> axum::response::Response {
+    tracing::error!(error = %e, "the CI ledger cannot be read");
+    plain(StatusCode::SERVICE_UNAVAILABLE, crate::hub::LEDGER_UNREAD)
+}
+
+/// What an API or a whole page answers when the store cannot be read: never
+/// an empty list, which reads as "nothing waits" (REQ-OWNERACT-032).
+pub(crate) fn unread(e: &impl std::fmt::Display) -> axum::response::Response {
+    tracing::error!(error = %e, "what waits for the owner could not be read");
+    plain(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "warte can't read its database right now. Something may be waiting for you.",
+    )
+}
+
+/// The same inside the dashboard, which tries again by itself. 200, because
+/// the dashboard keeps the view before it on an error.
+fn unread_view(e: &impl std::fmt::Display, title: &str, path: &str) -> axum::response::Response {
+    tracing::error!(error = %e, view = title, "what waits for the owner could not be read");
+    axum::response::Html(format!(
+        r##"<div class="overview" hx-get="api/dashboard/{path}" hx-trigger="load delay:30s" hx-target="#content"><h2>{title}</h2><p class="err" role="alert"><b>warte can't read its database right now.</b> Something may be waiting for you that this page can't show. It tries again every 30 seconds.</p></div>"##
+    ))
+    .into_response()
+}
+
+type Rows = Vec<(String, serde_json::Value)>;
+
 /// Every notice and answer row, for the decisions (REQ-DECIDE-001).
-async fn decision_rows(
-    state: &AppState,
-) -> (Vec<(String, serde_json::Value)>, Vec<serde_json::Value>) {
+async fn decision_rows(state: &AppState) -> Result<(Rows, Vec<serde_json::Value>), sqlx::Error> {
     let rows: Vec<(String, serde_json::Value)> = sqlx::query_as::<_, (String, String)>(
         "SELECT agent_id, content FROM agent_data WHERE data_type = 'notice.v1' ORDER BY captured_at DESC LIMIT 5000",
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default()
+    .await?
     .into_iter()
     .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
     .collect();
@@ -2533,12 +2611,11 @@ async fn decision_rows(
         "SELECT content FROM agent_data WHERE data_type = 'answer.v1' ORDER BY captured_at DESC LIMIT 5000",
     )
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default()
+    .await?
     .into_iter()
     .filter_map(|(c,)| serde_json::from_str(&c).ok())
     .collect();
-    (rows, answers)
+    Ok((rows, answers))
 }
 
 /// The decisions answered in the Answered window: those answered in warte
@@ -2549,15 +2626,14 @@ async fn answered_all(
     rows: &[(String, serde_json::Value)],
     answers: &[serde_json::Value],
     now: i64,
-) -> Vec<crate::decisions::Answered> {
+) -> Result<Vec<crate::decisions::Answered>, sqlx::Error> {
     let mut out = crate::decisions::answered_recent(rows, answers, now);
     let recorded: Vec<(String, serde_json::Value)> = sqlx::query_as::<_, (String, String)>(
         "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at ASC LIMIT 5000",
     )
     .bind(crate::decisions::recorded::KIND)
     .fetch_all(state.db.pool())
-    .await
-    .unwrap_or_default()
+    .await?
     .into_iter()
     .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
     .collect();
@@ -2571,7 +2647,7 @@ async fn answered_all(
             .unwrap_or(0)
     };
     out.sort_by_key(|a| std::cmp::Reverse(at(a)));
-    out
+    Ok(out)
 }
 
 fn always_open(state: &AppState) -> Vec<String> {
@@ -2584,7 +2660,7 @@ fn always_open(state: &AppState) -> Vec<String> {
         .unwrap_or_else(|| crate::glance::ALWAYS_OPEN.map(String::from).to_vec())
 }
 
-/// HTMX partial: the open decisions (REQ-DECIDE-001), signed-in only.
+/// HTMX partial: the open decisions (REQ-DECIDE-001), the owner only.
 pub async fn decisions_partial(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -2596,15 +2672,20 @@ pub async fn decisions_partial(
     else {
         return axum::response::Html(r#"<div class="overview"><h2>Decisions</h2><p class="empty">Answering the agents' decisions needs a login: configure <code>[auth]</code> and sign in.</p></div>"#.to_string()).into_response();
     };
-    let (rows, answers) = decision_rows(&state).await;
+    let (rows, answers) = match decision_rows(&state).await {
+        Ok(x) => x,
+        Err(e) => return unread_view(&e, "Decisions", "decisions-partial"),
+    };
     let ds = crate::decisions::open(&rows, &answers, &always_open(&state));
     let now = crate::hub::now();
-    let recent = answered_all(&state, &rows, &answers, now).await;
+    let recent = match answered_all(&state, &rows, &answers, now).await {
+        Ok(r) => r,
+        Err(e) => return unread_view(&e, "Decisions", "decisions-partial"),
+    };
     let closed = crate::decisions::closed_recent(&rows, &answers, now);
-    let last_seen = agents_last_seen(&state).await;
-    let picked = crate::owneractions::pickup::all(&state).await;
+    let (last_seen, picked, marks_line) = pickup_marks(&state).await;
     let csrf = state.tokens.csrf_token(&session);
-    axum::response::Html(crate::decisions::page(&crate::decisions::Board {
+    let page = crate::decisions::page(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
         closed: &closed,
@@ -2612,22 +2693,46 @@ pub async fn decisions_partial(
         picked: &picked,
         csrf: &csrf,
         now_s: now,
-    }))
-    .into_response()
+    });
+    axum::response::Html(format!("{marks_line}{page}")).into_response()
 }
 
 /// Each agents row's last heartbeat (REQ-DECIDE-003), epoch seconds. Not
 /// the rows posted on it: warte writes rows on an agent's row itself
 /// (answers, alerts, lanes), so they are no sign the agent lives.
-async fn agents_last_seen(state: &AppState) -> std::collections::BTreeMap<String, i64> {
-    state
-        .agents
-        .list()
-        .await
-        .unwrap_or_default()
+async fn agents_last_seen(
+    state: &AppState,
+) -> anyhow::Result<std::collections::BTreeMap<String, i64>> {
+    let agents = state.agents.list().await?;
+    Ok(agents
         .into_iter()
         .filter_map(|a| a.last_heartbeat.map(|t| (a.id, t.timestamp())))
-        .collect()
+        .collect())
+}
+
+/// Each agents row's last heartbeat, what the agents picked up, and the line
+/// that says it when one of the two cannot be read: "not picked up yet" would
+/// then be a guess (REQ-OWNERACT-032).
+async fn pickup_marks(
+    state: &AppState,
+) -> (
+    std::collections::BTreeMap<String, i64>,
+    std::collections::BTreeMap<(String, String), i64>,
+    &'static str,
+) {
+    let read = (
+        agents_last_seen(state).await,
+        crate::owneractions::pickup::all(state).await,
+    );
+    let line = match &read {
+        (Ok(_), Ok(_)) => "",
+        (seen, picked) => {
+            let (seen, picked) = (seen.as_ref().err(), picked.as_ref().err());
+            tracing::error!(?seen, ?picked, "pickup marks");
+            r#"<p class="empty">The agents' names, when they were last heard, or what they picked up can't be read right now.</p>"#
+        }
+    };
+    (read.0.unwrap_or_default(), read.1.unwrap_or_default(), line)
 }
 
 #[derive(Deserialize)]
@@ -2667,7 +2772,10 @@ async fn api_decisions_answer(
     let Ok(req) = serde_json::from_slice::<AnswerRequest>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not an answer");
     };
-    let (rows, answers) = decision_rows(&state).await;
+    let (rows, answers) = match decision_rows(&state).await {
+        Ok(x) => x,
+        Err(e) => return unread(&e),
+    };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let (agent_row, answer) = match crate::decisions::answer(
         &rows,
@@ -2712,7 +2820,8 @@ fn owner_ghe(state: &AppState) -> Option<String> {
     crate::owneractions::ghe_host(state.config.github.as_ref().map(|g| g.api_url.as_str()))
 }
 
-/// The agents row names, for the view.
+/// The agents row names, for the view; a view shows the row's id for a name
+/// that is missing.
 async fn agent_names(state: &AppState) -> std::collections::BTreeMap<String, String> {
     state
         .agents
@@ -2751,11 +2860,17 @@ async fn api_agent_owner_action(
     if let Err(e) = oa::check_push_refspec(&a, &dw).and_then(|()| a.check_visible()) {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
     }
-    let (_, mine) = inbox_scope(&state, &name).await;
+    let mine = match inbox_scope(&state, &name).await {
+        Ok((_, mine)) => mine,
+        Err(e) => return unread(&e),
+    };
     let Some(agent_row) = mine.iter().next().cloned() else {
         return plain(StatusCode::CONFLICT, "register the agent first");
     };
-    let f = oa::resolve::folded(&state).await;
+    let f = match oa::resolve::try_folded(&state).await {
+        Ok(f) => f,
+        Err(e) => return unread(&e),
+    };
     if let Some(d) = oa::duplicate_of(&f.open, &a, &dw) {
         return Json(serde_json::json!({"id": d.id, "status": "duplicate"})).into_response();
     }
@@ -2844,8 +2959,14 @@ async fn api_agent_owner_action_withdraw(
     let Ok(b) = serde_json::from_slice::<Body>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not {\"id\", \"reason\"}");
     };
-    let (_, mine) = inbox_scope(&state, &name).await;
-    let f = oa::resolve::folded(&state).await;
+    let mine = match inbox_scope(&state, &name).await {
+        Ok((_, mine)) => mine,
+        Err(e) => return unread(&e),
+    };
+    let f = match oa::resolve::try_folded(&state).await {
+        Ok(f) => f,
+        Err(e) => return unread(&e),
+    };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     match oa::withdraw(&f, &mine, &b.id, &b.reason, &now) {
         Err((code, why)) => plain(
@@ -2892,17 +3013,23 @@ async fn api_agent_decision_recorded(
     if let Err(e) = r.check(crate::hub::now()).and_then(|()| r.check_visible()) {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, &e);
     }
-    let (_, mine) = inbox_scope(&state, &name).await;
+    let mine = match inbox_scope(&state, &name).await {
+        Ok((_, mine)) => mine,
+        Err(e) => return unread(&e),
+    };
     let Some(agent_row) = mine.iter().next().cloned() else {
         return plain(StatusCode::CONFLICT, "register the agent first");
     };
-    let before: Vec<(String,)> =
+    let before: Result<Vec<(String,)>, _> =
         sqlx::query_as("SELECT content FROM agent_data WHERE data_type = ? AND agent_id = ?")
             .bind(KIND)
             .bind(&agent_row)
             .fetch_all(state.db.pool())
-            .await
-            .unwrap_or_default();
+            .await;
+    let before = match before {
+        Ok(b) => b,
+        Err(e) => return unread(&e),
+    };
     let used = before.iter().any(|(c,)| {
         serde_json::from_str::<serde_json::Value>(c)
             .ok()
@@ -2947,12 +3074,19 @@ async fn api_agent_rerun(
     if let Err(why) = crate::rerun::valid_reason(&req.reason) {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, why);
     }
-    let (_, mine) = inbox_scope(&state, &name).await;
+    let mine = match inbox_scope(&state, &name).await {
+        Ok((_, mine)) => mine,
+        Err(e) => return unread(&e),
+    };
     let Some(agent_row) = mine.iter().next().cloned() else {
         return plain(StatusCode::CONFLICT, "register the agent first");
     };
     let _one = b.rerun_lock.lock().await;
-    let prior = crate::rerun::count(&crate::rerun::load(&state).await, &req.repo, req.run);
+    // unread is not "never re-run": without the count the cap cannot hold
+    let prior = match crate::rerun::load(&state).await {
+        Ok(rows) => crate::rerun::count(&rows, &req.repo, req.run),
+        Err(e) => return unread(&e),
+    };
     let done = match b
         .rerun(
             &name,
@@ -3007,9 +3141,15 @@ async fn api_agent_owner_actions(
     auth: Option<axum::Extension<crate::auth::AuthInfo>>,
 ) -> axum::response::Response {
     use crate::owneractions as oa;
-    let (_, mine) = inbox_scope(&state, &name).await;
+    let mine = match inbox_scope(&state, &name).await {
+        Ok((_, mine)) => mine,
+        Err(e) => return unread(&e),
+    };
     // the poster sees its stale items too (REQ-OWNERACT-007)
-    let f = oa::resolve::folded(&state).await;
+    let f = match oa::resolve::try_folded(&state).await {
+        Ok(f) => f,
+        Err(e) => return unread(&e),
+    };
     let items: Vec<&oa::Item> = f
         .open
         .iter()
@@ -3060,7 +3200,10 @@ async fn api_agent_answers_wait(
     if let Err(e) = req.check() {
         return plain(StatusCode::BAD_REQUEST, &e);
     }
-    let (_, rows) = inbox_scope(&state, &name).await;
+    let rows = match inbox_scope(&state, &name).await {
+        Ok((_, rows)) => rows,
+        Err(e) => return unread(&e),
+    };
     if rows.is_empty() {
         return plain(StatusCode::NOT_FOUND, "unknown agent");
     }
@@ -3092,11 +3235,16 @@ async fn api_agent_answers_wait(
     }
 }
 
-/// The open owner actions (REQ-OWNERACT-002), signed-in only: each with the
+/// The open owner actions (REQ-OWNERACT-002), the owner only: each with the
 /// posting agent's name, its state and what it waits on, and the refused
 /// rows counted by reason. Stale items are the poster's only (REQ-OWNERACT-007).
 async fn api_owner_actions(State(state): State<AppState>, who: Reader) -> axum::response::Response {
-    let (f, chores, names) = ranked_chores(&state, owner_reads(&state, &who)).await;
+    let read = ranked_chores(&state, owner_reads(&state, &who)).await;
+    let (f, chores, names) = match read {
+        Ok((f, c, n, None)) => (f, c, n),
+        Ok((.., Some(e))) => return ledger_unread(&e),
+        Err(e) => return unread(&e),
+    };
     let open: Vec<serde_json::Value> = f
         .open
         .iter()
@@ -3110,7 +3258,7 @@ async fn api_owner_actions(State(state): State<AppState>, who: Reader) -> axum::
     Json(serde_json::json!({"open": open, "chores": chores, "refused": f.refused})).into_response()
 }
 
-/// HTMX partial: My actions (REQ-OWNERACT-002), signed-in only.
+/// HTMX partial: My actions (REQ-OWNERACT-002), the owner only.
 pub async fn owner_actions_partial(
     State(state): State<AppState>,
     reader: Reader,
@@ -3125,15 +3273,23 @@ pub async fn owner_actions_partial(
         return axum::response::Html(r#"<div class="overview"><h2>My actions</h2><p class="empty">Your actions need a login: configure <code>[auth]</code> and sign in.</p></div>"#.to_string()).into_response();
     };
     let csrf = state.tokens.csrf_token(&session);
-    let (f, chores, names) = ranked_chores(&state, owner_reads(&state, &reader)).await;
-    let (drows, answers) = decision_rows(&state).await;
+    let read = async {
+        let c = ranked_chores(&state, owner_reads(&state, &reader)).await?;
+        Ok::<_, anyhow::Error>((c, decision_rows(&state).await?))
+    };
+    let ((f, chores, names, red_unread), (drows, answers)) = match read.await {
+        Ok(x) => x,
+        Err(e) => return unread_view(&e, "My actions", "owner-actions-partial"),
+    };
     let mut ds = crate::decisions::open(&drows, &answers, &always_open(&state));
     ds.sort_by_key(|d| crate::decisions::prio(d).0);
     let now = crate::hub::now();
-    let recent = answered_all(&state, &drows, &answers, now).await;
+    let recent = match answered_all(&state, &drows, &answers, now).await {
+        Ok(r) => r,
+        Err(e) => return unread_view(&e, "My actions", "owner-actions-partial"),
+    };
     let closed = crate::decisions::closed_recent(&drows, &answers, now);
-    let last_seen = agents_last_seen(&state).await;
-    let picked = crate::owneractions::pickup::all(&state).await;
+    let (last_seen, picked, marks_line) = pickup_marks(&state).await;
     let decisions = crate::decisions::view(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
@@ -3161,12 +3317,41 @@ pub async fn owner_actions_partial(
     keys.extend(f.refused.iter().map(|(r, n)| format!("f:{r}:{n}")));
     // a pickup (REQ-OWNERACT-024) updates the marks
     keys.push(format!("p:{}", picked.len()));
+    if !marks_line.is_empty() {
+        keys.push("p:unread".into());
+    }
     let owner = who.role == crate::login::Role::Owner;
     let ending = match owner {
         true => crate::display::routes::note(&state, now).await,
         false => String::new(),
     };
     keys.push(format!("n:{ending}"));
+    // REQ-DAYNOTE-001: a note or goal that goes nowhere without the owner
+    let hint = match crate::daynote::waiting(state.db.pool()).await {
+        Ok((n, g)) if owner && (n.is_some() || g.is_some()) => {
+            keys.push(format!(
+                "w:{:?}:{:?}",
+                n.map(|n| n.version),
+                g.map(|g| g.version)
+            ));
+            r##"<p class="dn-hint">A briefing waits for your OK. <a href="#briefing">Open the briefing</a></p>"##
+        }
+        Err(e) if owner => {
+            tracing::warn!("day note: {e}");
+            keys.push("w:unread".into());
+            r#"<p class="empty">Whether a briefing waits for your OK can't be read right now.</p>"#
+        }
+        _ => "",
+    };
+    // the rest of the list stays: the ledger is a file of its own
+    let red_line = match red_unread {
+        Some(e) => {
+            tracing::error!(error = %e, "red default branches cannot be read");
+            keys.push("red:unread".into());
+            r#"<p class="empty">Whether a main is red can't be read right now.</p>"#
+        }
+        None => "",
+    };
     let rev = oa::revision(keys.iter().map(String::as_str));
     let blocked = oa::blocked_view(&f, &names);
     let closed = oa::closed_view_marked(&f, &names, now, owner, Some((&picked, &last_seen)));
@@ -3174,27 +3359,38 @@ pub async fn owner_actions_partial(
         &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
     );
     let html = oa::held::mark(&html, &state.held_done.held(crate::hub::now()));
-    axum::response::Html(ending + &oa::with_rev(&html, &rev)).into_response()
+    let html = match owner {
+        true => oa::held::mark_unsaved(&html, &state.held_done.not_saved()),
+        false => html,
+    };
+    let body = oa::with_rev(&html, &rev);
+    axum::response::Html(format!("{ending}{hint}{red_line}{marks_line}{body}")).into_response()
 }
 
 /// Every chore on the owner, ranked (REQ-OWNERACT-005): the open posted
 /// items, and what warte collects itself: red default-branch workflows,
 /// critical security findings, and from the review scan the green pull
 /// requests waiting for the owner's merge and the review requests. Those come
-/// from the owner's queue, so they are left out unless `owner_reads`.
+/// from the owner's queue, so they are left out unless `owner_reads`. An error
+/// when one of these cannot be read, never a shorter list (REQ-OWNERACT-032);
+/// for the red workflows it is the last part, so a page can show the rest.
 async fn ranked_chores(
     state: &AppState,
     owner_reads: bool,
-) -> (
+) -> anyhow::Result<(
     crate::owneractions::Folded,
     Vec<crate::owneractions::priority::Chore>,
     std::collections::BTreeMap<String, String>,
-) {
+    Option<anyhow::Error>,
+)> {
     use crate::owneractions as oa;
     let now = crate::hub::now();
-    let f = oa::resolve::folded(state).await;
+    let f = oa::resolve::try_folded(state).await?;
     let names = agent_names(state).await;
-    let red = crate::dashboard::red_runs_within(state, now, 14).await;
+    let (red, red_unread) = match crate::dashboard::red_runs_within(state, now, 14).await {
+        Ok(r) => (r, None),
+        Err(e) => (vec![], Some(e)),
+    };
     let org = crate::routing::run::org_of(state);
     let ctx = oa::priority::Ctx {
         red_runs: red
@@ -3222,7 +3418,7 @@ async fn ranked_chores(
     collected.extend(
         crate::findings::Store::new(state.db.pool().clone())
             .open()
-            .await
+            .await?
             .iter()
             .filter(|o| o.finding.severity == crate::findings::Severity::Critical)
             .map(|o| oa::priority::finding(o, now)),
@@ -3241,23 +3437,23 @@ async fn ranked_chores(
     if let Some(w) = &state.workflow_push {
         let items = w
             .store
-            .in_states(&[
+            .try_in_states(&[
                 crate::wfchange::store::SUBMITTED,
                 crate::wfchange::store::PUSHED,
             ])
-            .await;
+            .await?;
         collected.extend(crate::wfchange::view::chores(&items, now));
     }
     // adversarial findings to decide, and those holding a release (REQ-LANE-006)
     if let Some(c) = &state.config.lanes {
         let s = crate::lanes::store::Store::new(state.db.pool().clone(), c.shadow_lanes);
         collected.extend(crate::lanes::views::chores(
-            &s.findings(None, 1000).await,
+            &s.findings(None, 1000).await?,
             now,
         ));
     }
     let chores = oa::chores(&f, &names, &ctx, collected);
-    (f, chores, names)
+    Ok((f, chores, names, red_unread))
 }
 
 #[derive(Deserialize)]
@@ -3334,7 +3530,10 @@ async fn api_owner_action_done(
             None => {}
         }
     }
-    let f = oa::resolve::folded(&state).await;
+    let f = match oa::resolve::try_folded(&state).await {
+        Ok(f) => f,
+        Err(e) => return unread(&e),
+    };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let (agent_row, done) = match oa::mark_done(&f.open, &req.id, &now) {
         Ok(x) => x,
@@ -3379,6 +3578,7 @@ async fn pass_on_held(
 ) -> Option<Result<serde_json::Value, (StatusCode, &'static str)>> {
     use crate::owneractions as oa;
     let json = |d: &oa::Done| serde_json::to_value(d).unwrap_or(serde_json::Value::Null);
+    let unsaved = (StatusCode::SERVICE_UNAVAILABLE, oa::held::UNSAVED);
     let _storing = state.held_done.storing.lock().await;
     let (agent_row, done) = match state.held_done.take(id, seq) {
         oa::held::Take::Store(a, d) => (a, d),
@@ -3389,18 +3589,28 @@ async fn pass_on_held(
                 "A later press of yours counts. Reload to see it.",
             )))
         }
+        oa::held::Take::Unsaved => return Some(Err(unsaved)),
         oa::held::Take::None => return None,
     };
     // the agent may have withdrawn it, or its condition closed it, meanwhile
-    let open = oa::resolve::folded(state).await.open;
+    let open = match oa::resolve::try_folded(state).await {
+        Ok(f) => f.open,
+        // unread is not closed (REQ-OWNERACT-033)
+        Err(e) => {
+            tracing::error!(%id, %e, "a held Done not stored: the steps cannot be read");
+            state.held_done.unsaved(id);
+            return Some(Err(unsaved));
+        }
+    };
     if !open.iter().any(|i| i.id == id) {
         state.held_done.forget(id);
         return Some(Err((StatusCode::CONFLICT, "it closed by itself meanwhile")));
     }
     let content = json(&done);
     if !oa::resolve::put(state, &agent_row, oa::DONE_KIND, &content).await {
-        state.held_done.forget(id);
-        return Some(Err((StatusCode::INTERNAL_SERVER_ERROR, "database error")));
+        tracing::error!(%id, "a held Done not stored: writing it failed");
+        state.held_done.unsaved(id);
+        return Some(Err(unsaved));
     }
     // an item waiting on this one is ready now (REQ-OWNERACT-007)
     oa::resolve::refresh(state).await;
@@ -3478,7 +3688,10 @@ async fn api_owner_action_reopen(
     let Ok(req) = serde_json::from_slice::<OwnerActionDoneRequest>(&body) else {
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a reopen request");
     };
-    let f = oa::resolve::folded(&state).await;
+    let f = match oa::resolve::try_folded(&state).await {
+        Ok(f) => f,
+        Err(e) => return unread(&e),
+    };
     let i = match oa::reopenable(&f, &req.id, crate::hub::now()) {
         Ok(i) => i,
         Err(e) => return plain(StatusCode::CONFLICT, &e),
@@ -3528,7 +3741,7 @@ async fn api_report_seam_check(
     }
 }
 
-/// HTMX partial: the Seams view (#76), signed-in only: seam issues can come
+/// HTMX partial: the Seams view (#76), the owner only: seam issues can come
 /// from private repositories.
 pub async fn seams_partial(State(state): State<AppState>) -> axum::response::Response {
     if state.login.is_none() {
@@ -3537,7 +3750,11 @@ pub async fn seams_partial(State(state): State<AppState>) -> axum::response::Res
     let r = crate::reports::Store::new(state.db.pool().clone())
         .get(&crate::reports::SEAM_CHECK)
         .await;
-    axum::response::Html(crate::reports::seams_view(r.as_ref(), crate::hub::now())).into_response()
+    match r {
+        Ok(r) => axum::response::Html(crate::reports::seams_view(r.as_ref(), crate::hub::now()))
+            .into_response(),
+        Err(e) => unread_view(&e, "Seams", "seams-partial"),
+    }
 }
 
 /// Who may read the reviews (REQ-PRREVIEW-001): with `[auth]` the login gate
@@ -3679,6 +3896,7 @@ pub async fn reviews_partial(
     axum::response::Html(body).into_response()
 }
 
+/// Empty when they cannot be read: the queue then lists more, never less.
 async fn queue_done_marks(state: &AppState) -> crate::reviews::DoneMarks {
     sqlx::query_as::<_, (String, String)>("SELECT url, updated_at FROM queue_done")
         .fetch_all(state.db.pool())
@@ -3900,7 +4118,7 @@ async fn api_security_accept(
     }
 }
 
-/// HTMX partial: open security findings (REQ-FINDINGS-001), signed-in only.
+/// HTMX partial: open security findings (REQ-FINDINGS-001), the owner only.
 pub async fn security_partial(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -3910,8 +4128,12 @@ pub async fn security_partial(
     };
     let ident = login.identity_of(&headers, crate::hub::now());
     let store = crate::findings::Store::new(state.db.pool().clone());
-    let open = store.open().await;
-    let silent = store.silent(crate::hub::now()).await;
+    let (open, silent) = match (store.open().await, store.silent(crate::hub::now()).await) {
+        (Ok(o), Ok(s)) => (o, s),
+        (Err(e), _) | (_, Err(e)) => {
+            return unread_view(&e, "Security findings", "security-partial")
+        }
+    };
     let csrf = ident
         .filter(|(_, who)| who.role == crate::login::Role::Owner)
         .map(|(s, _)| state.tokens.csrf_token(&s));
@@ -4005,9 +4227,13 @@ async fn api_alert_triage_pending(
     if runner {
         store.polled(now).await;
     }
+    let alerts = match store.pending(now).await {
+        Ok(a) => a,
+        Err(e) => return unread(&e),
+    };
     Json(serde_json::json!({
         "schema": crate::alerttriage::SCHEMA,
-        "alerts": store.pending(now).await,
+        "alerts": alerts,
     }))
     .into_response()
 }
@@ -4046,6 +4272,10 @@ async fn api_alert_triage_verdict(
         Err(crate::alerttriage::VerdictError::NotFound) => {
             plain(StatusCode::NOT_FOUND, "no such alert")
         }
+        Err(crate::alerttriage::VerdictError::Db) => plain(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "warte can't use its database right now. The verdict is not stored.",
+        ),
     }
 }
 
@@ -4080,13 +4310,19 @@ async fn api_alert_owner_verdict(
         return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a verdict");
     };
     let store = crate::alerttriage::Store::new(state.db.pool().clone());
-    if store
+    match store
         .owner(&v.id, v.verdict, &who.name, crate::hub::now())
         .await
     {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        plain(StatusCode::NOT_FOUND, "no such alert")
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => plain(StatusCode::NOT_FOUND, "no such alert"),
+        Err(e) => {
+            tracing::error!(error = %e, "an alert mark is not stored");
+            plain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "warte can't use its database right now. The mark is not stored.",
+            )
+        }
     }
 }
 
@@ -4109,7 +4345,7 @@ async fn api_outside(State(state): State<AppState>, who: Reader) -> axum::respon
 }
 
 /// Flake rate per job over 14 days (REQ-FLAKE-001): flaky and watch jobs,
-/// their reports, and infra re-runs. Signed-in only, like the work views.
+/// their reports, and infra re-runs. The owner only, like the work views.
 async fn api_ci_flaky(State(state): State<AppState>, names: Names) -> axum::response::Response {
     if !reviews_allowed(&state) {
         return plain(
@@ -4117,8 +4353,10 @@ async fn api_ci_flaky(State(state): State<AppState>, names: Names) -> axum::resp
             "the flake rate needs [auth], or a warte bound to loopback",
         );
     }
-    let Some((st, left)) = flake_now(&state, &names).await else {
-        return plain(StatusCode::NOT_FOUND, "no ground station on this warte");
+    let (st, left) = match flake_now(&state, &names).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return plain(StatusCode::NOT_FOUND, "no ground station on this warte"),
+        Err(e) => return ledger_unread(&e),
     };
     (omitted(left), Json(crate::routing::flaky::view(&st))).into_response()
 }
@@ -4129,17 +4367,17 @@ async fn api_ci_flaky(State(state): State<AppState>, names: Names) -> axum::resp
 async fn flake_now(
     state: &AppState,
     names: &Names,
-) -> Option<(crate::routing::flaky::FlakeState, usize)> {
-    let hub = state.hub.clone()?;
+) -> anyhow::Result<Option<(crate::routing::flaky::FlakeState, usize)>> {
+    let Some(hub) = &state.hub else {
+        return Ok(None);
+    };
     let now = crate::hub::now();
     let day = crate::hub::report::day_of;
     let (from, until) = (
         day(now - crate::routing::flaky::WINDOW_DAYS * 86_400),
         day(now),
     );
-    let recs = tokio::task::spawn_blocking(move || hub.ledger_days(&from, &until))
-        .await
-        .unwrap_or_default();
+    let recs = hub.read_ledger(from, until).await?;
     let mut st = state
         .routing
         .as_ref()
@@ -4150,17 +4388,25 @@ async fn flake_now(
     st.counts.jobs.retain(|c| names.shows(&c.repo));
     st.counts.infra.retain(|repo, _| names.shows(repo));
     let left = all - st.counts.jobs.len() - st.counts.infra.len();
-    Some((st, left))
+    Ok(Some((st, left)))
 }
 
 /// HTMX partial: the Flaky jobs table under CI history (REQ-FLAKE-005),
-/// signed-in only. Without a ground station it is empty.
+/// the owner only. Without a ground station it is empty.
 pub async fn flaky_partial(
     State(state): State<AppState>,
     names: Names,
 ) -> axum::response::Response {
-    let Some((st, left)) = flake_now(&state, &names).await else {
-        return axum::response::Html(String::new()).into_response();
+    let (st, left) = match flake_now(&state, &names).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return axum::response::Html(String::new()).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "flaky jobs");
+            return axum::response::Html(
+                r#"<section class="panel"><h3>Flaky jobs</h3><p class="empty">The CI ledger can't be read right now.</p></section>"#,
+            )
+            .into_response();
+        }
     };
     let org = crate::routing::run::org_of(&state);
     axum::response::Html(crate::routing::flaky::table(
@@ -4173,7 +4419,7 @@ pub async fn flaky_partial(
 }
 
 /// Red workflows and their routing (REQ-ROUTE-001): ids, links and times,
-/// never error text. Signed-in only, like the work views.
+/// never error text. The owner only, like the work views.
 async fn api_ci_red(State(state): State<AppState>, names: Names) -> axum::response::Response {
     if !reviews_allowed(&state) {
         return plain(
@@ -4225,20 +4471,20 @@ pub async fn outside_partial(
 async fn inbox_scope(
     state: &AppState,
     name: &str,
-) -> (
+) -> anyhow::Result<(
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeSet<String>,
-) {
-    let agents = state.agents.list().await.unwrap_or_default();
+)> {
+    let agents = state.agents.list().await?;
     let mine = agents
         .iter()
         .filter(|a| a.name == name)
         .map(|a| a.id.clone())
         .collect();
-    (
+    Ok((
         crate::routing::owners(&agents, &crate::routing::run::org_of(state)),
         mine,
-    )
+    ))
 }
 
 #[derive(Deserialize, Default)]
@@ -4267,35 +4513,61 @@ async fn api_agent_inbox(
     };
     let kinds = req
         .kinds
-        .unwrap_or_else(|| crate::routing::INBOX_KINDS.map(String::from).to_vec());
+        .unwrap_or_else(|| crate::routing::UNNAMED_KINDS.map(String::from).to_vec());
     let unsupported: Vec<&String> = kinds
         .iter()
         .filter(|k| !crate::routing::INBOX_KINDS.contains(&k.as_str()))
         .collect();
+    // REQ-DAYNOTE-003: the weekly questions this agent still owes an answer
+    let week: Vec<serde_json::Value> = if kinds.iter().any(|k| k == crate::daynote::INBOX_KIND) {
+        let owed = crate::daynote::owed(state.db.pool(), &name, crate::hub::now()).await;
+        let owed = match owed {
+            Ok(r) => r,
+            Err(e) => return unread(&e),
+        };
+        owed.map(|r| {
+            serde_json::json!({
+                "kind": crate::daynote::INBOX_KIND,
+                "id": format!("week-{}", r.round),
+                "asked_at": r.at,
+                "closes_at": r.at + crate::daynote::ROUND_S,
+                "questions": crate::daynote::QUESTIONS.map(|q| q.1),
+            })
+        })
+        .into_iter()
+        .collect()
+    } else {
+        vec![]
+    };
     let Some(routing) = &state.routing else {
         return Json(
-            serde_json::json!({"items": [], "unsupported": unsupported, "routing": false}),
+            serde_json::json!({"items": week, "unsupported": unsupported, "routing": false}),
         )
         .into_response();
     };
-    let (owners, mine) = inbox_scope(&state, &name).await;
+    let (owners, mine) = match inbox_scope(&state, &name).await {
+        Ok(x) => x,
+        Err(e) => return unread(&e),
+    };
     let mut rows: Vec<serde_json::Value> = vec![];
     for id in &mine {
-        rows.extend(
-            sqlx::query_as::<_, (String,)>(
-                "SELECT content FROM agent_data WHERE agent_id = ? AND data_type = 'ci-red.v1' ORDER BY captured_at DESC LIMIT 500",
-            )
-            .bind(id)
-            .fetch_all(state.db.pool())
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(c,)| serde_json::from_str(&c).ok()),
-        );
+        let read = sqlx::query_as::<_, (String,)>(
+            "SELECT content FROM agent_data WHERE agent_id = ? AND data_type = 'ci-red.v1' ORDER BY captured_at DESC LIMIT 500",
+        )
+        .bind(id)
+        .fetch_all(state.db.pool())
+        .await;
+        match read {
+            Ok(r) => rows.extend(
+                r.into_iter()
+                    .filter_map(|(c,)| serde_json::from_str(&c).ok()),
+            ),
+            Err(e) => return unread(&e),
+        }
     }
     let st = routing.lock().map(|g| g.clone()).unwrap_or_default();
     let now = crate::hub::now();
-    let mut items = vec![];
+    let mut items = week;
     if kinds.iter().any(|k| k == "ci-red.v1") {
         items.extend(crate::routing::inbox(&st, &owners, &mine, &rows, now));
         // REQ-ROUTE-010: what escalated, for the coordinator
@@ -4363,7 +4635,10 @@ async fn api_agent_inbox_ack(
     let Some(routing) = &state.routing else {
         return plain(StatusCode::NOT_FOUND, "no [routing] configured");
     };
-    let (owners, mine) = inbox_scope(&state, &name).await;
+    let (owners, mine) = match inbox_scope(&state, &name).await {
+        Ok(x) => x,
+        Err(e) => return unread(&e),
+    };
     let st = routing.lock().map(|g| g.clone()).unwrap_or_default();
     let (kind, got) = if req.id.starts_with("flake-") {
         (

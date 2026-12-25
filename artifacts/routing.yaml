@@ -7,7 +7,7 @@ artifacts:
     title: "A workflow red on the default branch or on a schedule reaches the agent that owns its repository"
     status: verified
     release: v1.6.65
-    description: "warte SHALL, every five minutes, take the workflows whose latest finished run failed on a public repository's default branch (push or workflow_dispatch) or on a schedule (REQ-BRIEF-007's rule over 14 days of the ledger) and write one ci-red.v1 row on the agent that owns the repository: the agent whose repo is it, else the agent named after it. A repo claim SHALL count only for a repository of the configured org, and a repository claimed by two agents, or claimed by one while another is named after it, SHALL have no owner, so its red runs escalate. The row SHALL carry the run id and link, the head SHA, the failing jobs with their failed step, and the error lines (REQ-ROUTE-002). A workflow SHALL be routed once per red spell: a later failed run updates it silently, a later passing run ends it, and red again starts a new spell."
+    description: "With `[routing]` configured, and only then, warte SHALL, every five minutes, take the workflows whose latest finished run failed on a public repository's default branch (push or workflow_dispatch) or on a schedule (REQ-BRIEF-007's rule over 14 days of the ledger) and write one ci-red.v1 row on the agent that owns the repository: the agent whose repo is it, else the agent named after it. A repo claim SHALL count only for a repository of the configured org, and a repository claimed by two agents, or claimed by one while another is named after it, SHALL have no owner, so its red runs escalate. The row SHALL carry the run id and link, the head SHA, the failing jobs with their failed step, and the error lines (REQ-ROUTE-002). A workflow SHALL be routed once per red spell: a later failed run updates it silently, a later passing run ends it, and red again starts a new spell."
     fields:
       category: functional
       priority: should
@@ -347,3 +347,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-19T00:10:00Z
+
+  - id: REQ-ROUTE-012
+    type: requirement
+    title: "A failed release is counted although its record names no tag"
+    status: verified
+    release: v1.6.88
+    description: "Asked by the coordinator 2026-12-19. The night glance SHALL take the tag of a release run from the branches routing looked up (REQ-ROUTE-008) when the ledger's record has none. Routing SHALL also look up the pushed runs of the last 7 days of a release workflow with a failed one. Each workflow of a tag SHALL be judged on its own: one that passed does not clear another that failed. A run GitHub no longer has SHALL NOT be counted, nor one on the default branch, which is a red main. Limits: GitHub names branch and tag in one field, so a release workflow that ran on another branch counts as a tag; routing looks up at most a set number of runs a pass, those that decide a red main first, so a failed release can appear some passes later. Branches are looked up, and default branches known, only for public repositories: elsewhere a failed release without a tag in its record is not listed, and only main counts as the default branch."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-ROUTE-008
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T01:00:00Z
+
+  - id: TEST-ROUTE-012
+    type: verification
+    title: "A failed release without a tag counts once its tag is looked up, and a vanished run never"
+    status: verified
+    release: v1.6.88
+    description: "tests/glance.rs a_failed_release_whose_record_names_no_tag_is_counted_once_looked_up: without the looked-up tag nothing is listed, with it the release is, and a run GitHub no longer has is not."
+    links:
+      - type: verifies
+        target: REQ-ROUTE-012
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T01:00:00Z

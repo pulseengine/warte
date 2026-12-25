@@ -114,7 +114,14 @@ pub struct Helper {
     pub log: PathBuf,
     pub git_base: String,
     pub api_base: String,
+    /// The pause before the next try when warte has no database or cannot be
+    /// reached between the claim and its report.
+    pub pause: std::time::Duration,
 }
+
+/// The pause of `warte push-helper` ([`Helper::pause`]).
+pub const PAUSE: std::time::Duration = std::time::Duration::from_secs(10);
+const TRIES: u32 = 6;
 
 struct Log {
     prev: String,
@@ -167,8 +174,23 @@ async fn raw_post(h: &Helper, path: &str, body: Value) -> Result<(u16, Vec<u8>),
     Ok((s, r.bytes().await.map(|b| b.to_vec()).unwrap_or_default()))
 }
 
+/// [`raw_post`], again after a pause while warte answers 503 or cannot be
+/// reached: the claim is taken already, so a passing fault must not end it.
+async fn patient_post(h: &Helper, path: &str, body: &Value) -> Result<(u16, Vec<u8>), String> {
+    let mut tries = 1;
+    loop {
+        let r = raw_post(h, path, body.clone()).await;
+        if tries >= TRIES || !matches!(r, Ok((503, _)) | Err(_)) {
+            return r;
+        }
+        tries += 1;
+        tokio::time::sleep(h.pause).await;
+    }
+}
+
 /// One pass: claim, check, push, revoke, report. 0 pushed, 3 nothing to do,
-/// 1 refused or failed (reported to warte), 2 warte unreachable.
+/// 1 refused or failed (reported to warte), 2 warte unreachable or without
+/// its database: nothing is pushed or refused then.
 pub async fn once(h: &Helper) -> i32 {
     let (s, body) = match raw_post(h, "workflow-push/claim", json!({})).await {
         Ok(x) => x,
@@ -210,7 +232,23 @@ pub async fn once(h: &Helper) -> i32 {
     };
     let mut log = Log::new(anchor);
     log.add(format!("claimed item {item} {repo} {sha}"));
-    let outcome = push_one(h, item, repo, branch, sha, base, digest, token).await;
+    let bundle = match patient_post(h, "workflow-push/bundle", &json!({"item": item})).await {
+        Ok((200, b)) => Ok(b),
+        r @ (Ok((503, _)) | Err(_)) => {
+            // no refusal: the change stays approved. warte holds the token
+            // too and revokes it.
+            let why = r.err().unwrap_or("warte can't read its database".into());
+            log.add(format!("no bundle for item {item}: {why}; nothing pushed"));
+            append_local(&h.log, &log.entries);
+            eprintln!("push-helper: change {item}: {why}; nothing was pushed or refused");
+            return UNREACHABLE;
+        }
+        Ok((s, _)) => Err(format!("warte answered {s} to the bundle request")),
+    };
+    let outcome = match bundle {
+        Ok(b) => push_one(h, item, repo, branch, sha, base, digest, token, b).await,
+        Err(e) => Err(e),
+    };
     match &outcome {
         Ok(()) => log.add(format!("pushed {sha} to {repo} {branch}")),
         Err(e) => log.add(format!("refused item {item}: {e}")),
@@ -226,7 +264,7 @@ pub async fn once(h: &Helper) -> i32 {
         "error": outcome.as_ref().err(),
         "log": log.entries,
     });
-    match raw_post(h, "workflow-push/report", report).await {
+    match patient_post(h, "workflow-push/report", &report).await {
         Ok((204, _)) => {}
         Ok((s, b)) => eprintln!(
             "push-helper: warte answered {s} to the report: {}",
@@ -256,11 +294,8 @@ async fn push_one(
     base: &str,
     digest: &str,
     token: &str,
+    bundle: Vec<u8>,
 ) -> Result<(), String> {
-    let (s, bundle) = raw_post(h, "workflow-push/bundle", json!({"item": item})).await?;
-    if s != 200 {
-        return Err(format!("warte answered {s} to the bundle request"));
-    }
     let got: String = Sha256::digest(&bundle)
         .iter()
         .map(|b| format!("{b:02x}"))
