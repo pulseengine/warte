@@ -42,7 +42,7 @@ pub struct Glance {
 /// What the glance reads, gathered by the server.
 #[derive(Debug, Default, Clone)]
 pub struct Inputs {
-    /// The `notice.v1` contents, every revision.
+    /// The `notice.v1` contents of the decisions, every revision.
     pub notices: Vec<Value>,
     /// (repository, workflow) red on the default branch now.
     pub red_mains: Vec<(String, String)>,

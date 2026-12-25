@@ -2,7 +2,18 @@
 
 Newest first. Releases up to v1.3.0 were merged while the rivet CI gate was red (#34); their "Cuttable" claims were checked only by a local rivet.
 
-## Unreleased
+## v1.6.89 — 2026-12-29
+
+One database migration (030, only adds a table and an index). To go back to v1.6.88, stop warte and run `warte schema-back --to 29` with this version first; nothing stored is lost. The index stays and does no harm. Take a backup before the update all the same. Memory: `warte serve` release build on an empty loopback test instance over plain HTTP, 8 runs each, after 4000 admission requests and 400 reads (without CI data, admission and queue answer 503): 30392 KB (v1.6.88) and 32112 KB (v1.6.89) median resident set when loaded, 29288 and 31808 KB idle; single runs of both versions lie between 28320 and 32624 KB when loaded. With 8670 invented stored rows and 180 page loads, 3 runs each: 70144 and 63120 KB.
+
+- **The way and Releases are in the code, not open** (REQ-WAY-006). Both pages stay out of the menu and are planned for v1.6.90; with `[way]` in the config warte only reads the projects and writes to its log what it read.
+- **Owner steps are stored only through their own route and stay as posted** (REQ-OWNERACT-036). `POST /api/agents/{id}/data` answers 403 for `owner-action.v1`; `warte agent action post` and `withdraw` work as before. For another command, withdraw the step and post a new one. Memory: none kept.
+- **Decisions and My actions load faster when many notices are stored** (REQ-STORE-006). An index on kind and time replaces a sort on every load. Memory: none kept; on disk one index entry per stored row.
+- **The list no longer misses an open decision when many newer notices are stored** (REQ-DECIDE-015). The pages for decisions, My actions and the night glance read every decision, answer and owner step. Before, they read the newest 5000 notices of every kind. Memory: only rows of decisions are read, for the time of one request.
+- **My actions counts the outdated steps it leaves out** (REQ-OWNERACT-031), each by name without its command. "No decision waits for you." now reads "No decision card is open.": a briefing can still wait for an OK. Limits: a stored decision that no longer parses is left out without a word.
+- **A decision can carry a diagram and a background page** (REQ-DECIDE-014). An agent posts `notice-attachment.v1` beside its decision: 2 to 6 steps, drawn as boxes with arrows, and a Markdown page that stays folded until you open it. The list says that there is background and how long it takes to read. The page is shown as text with simple formatting; HTML and images are not run or loaded. No migration. Memory: nothing is kept in memory.
+- **Decisions show by project or by time** (REQ-DECIDE-013). Projects gives each project its own column, urgent ones first, then the ones you starred; Timeline sorts them into Urgent, Today, This week and Older. Finished decisions open read-only with your answer. Stars are kept per login on the server. There is a place for the shared goal and each project's next step, empty until warte has them. Migration 030 adds one table for the stars. Memory: nothing is kept in memory.
+- **Decisions and chores are a short list, and open one at a time** (REQ-DECIDE-012). Each item is one line with its title, who asked, its age, the minutes a decision takes to read, and Open. An opened item fills the page in large type with Previous, Next and Back; "Go through them one by one" starts at the first. A decision's answer buttons work after the tick "I've read this"; a chore shows its steps in words. A reload stays on the item, and buttons that can't be used are dimmed. Only the opened item counts towards the reading time an agent gets with the answer.
 
 ## v1.6.88 — 2026-12-26
 

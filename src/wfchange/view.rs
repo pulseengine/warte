@@ -171,6 +171,7 @@ pub fn chores(items: &[Item], now: i64) -> Vec<crate::owneractions::priority::Ch
             why,
             unblocks: Some(unblocks.into()),
             reversible: false,
+            undo_said: Some(false),
             command: None,
             url: Some(url),
             from: "warte".into(),

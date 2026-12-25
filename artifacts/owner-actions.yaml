@@ -172,10 +172,10 @@ artifacts:
 
   - id: REQ-OWNERACT-007
     type: requirement
-    title: "Each open owner action is ready, blocked or stale; the owner sees ready items, a folded count of blocked ones, and never stale ones"
+    title: "Each open owner action is ready, blocked or stale; the owner sees ready items, a folded count of blocked ones, and only the count of stale ones"
     status: verified
     release: v1.6.77
-    description: "At intake and in the 10-minute pass warte SHALL compute each open item's state: blocked when an after condition does not hold or is unknown, recording the first such condition; stale when a newer push item from any agent for the same repository and branch, open or resolved, carries another expect_sha, or when the branch on GitHub is neither at expect_sha nor descends from it; else ready. Each distinct condition SHALL be read at most once per pass however many items share it, with the resolver's account scope and read-only App tokens, and at most 120 reads SHALL be made an hour, of which the items of one agent SHALL use at most 40 (each read charged to the agent whose item needed it); past that the last stored answer SHALL stand, and a condition without one SHALL be unknown. Migration 023 SHALL store the states, the answers per condition and the sent notice windows. My actions SHALL rank only ready items as before, and fold the blocked ones under a details element headed 'N blocked', one line each naming the item and the condition it waits on, with no command and no button. Stale items SHALL never be shown to the owner, nor listed at GET /api/owner-actions; the posting agent SHALL see them, with state and reason, in `warte agent action list` and its list route. GET /api/owner-actions SHALL give state and waiting_on per item. An agent SHALL hold at most 100 open items for a v3 post and 20 for a v1 or v2 post; stale items SHALL not count and SHALL not be the item a new post duplicates, and a push with another expect_sha SHALL be a new item."
+    description: "At intake and in the 10-minute pass warte SHALL compute each open item's state: blocked when an after condition does not hold or is unknown, recording the first such condition; stale when a newer push item from any agent for the same repository and branch, open or resolved, carries another expect_sha, or when the branch on GitHub is neither at expect_sha nor descends from it; else ready. Each distinct condition SHALL be read at most once per pass however many items share it, with the resolver's account scope and read-only App tokens, and at most 120 reads SHALL be made an hour, of which the items of one agent SHALL use at most 40 (each read charged to the agent whose item needed it); past that the last stored answer SHALL stand, and a condition without one SHALL be unknown. Migration 023 SHALL store the states, the answers per condition and the sent notice windows. My actions SHALL rank only ready items as before, and fold the blocked ones under a details element headed 'N blocked', one line each naming the item and the condition it waits on, with no command and no button. Stale items SHALL never be shown to the owner as something to do (REQ-OWNERACT-031 counts and names them, without command or button), nor listed at GET /api/owner-actions; the posting agent SHALL see them, with state and reason, in `warte agent action list` and its list route. GET /api/owner-actions SHALL give state and waiting_on per item. An agent SHALL hold at most 100 open items for a v3 post and 20 for a v1 or v2 post; stale items SHALL not count and SHALL not be the item a new post duplicates, and a push with another expect_sha SHALL be a new item."
     fields:
       category: functional
       priority: should
@@ -787,6 +787,132 @@ artifacts:
       model: claude-opus-5-5
       timestamp: 2026-12-18T23:10:00Z
 
+  - id: REQ-OWNERACT-028
+    type: requirement
+    title: A Done without its effect is noticed, and the agent that posted the step hears it
+    status: approved
+    release: v1.6.90
+    description: "A step SHALL say how warte can see that it is done. Besides merge, run, branch and tag, done_when SHALL accept a label set on an issue or pull request. A new post with done_when manual SHALL give a reason in one line, or it is refused; stored steps keep their meaning. When the owner marks a step done that has a condition warte can check, warte SHALL check it and, when it still does not hold after 30 minutes, SHALL tell the posting agent that the effect is missing, once per step. The owner SHALL not be asked again by warte, and the step is not reopened by it. An answer warte cannot read SHALL count as unknown, never as done or missing. Known gap: a manual step stays unchecked; its reason says why. Memory: none kept."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T19:40:00Z
+
+  - id: TEST-OWNERACT-028
+    type: verification
+    title: A missing label is reported once to the agent, an unreadable answer never
+    status: approved
+    release: v1.6.90
+    description: "Planned, tests/owner_actions.rs: a step marked done whose label is missing is reported to its agent once and not shown to the owner again; with the label set nothing is sent; an unreadable answer reports neither; manual without a reason is refused and an old stored one still reads."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-028
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T19:40:00Z
+
+  - id: REQ-OWNERACT-029
+    type: requirement
+    title: A step names its repository and stops on the wrong machine
+    status: approved
+    release: v1.6.90
+    description: "warte SHALL refuse a step whose command calls gh for a repository without naming it, and SHALL say how to name it. Named means -R or --repo with owner/name, a full link to the item, or gh api with repos/owner/name in its path. gh calls that concern no repository, such as gh auth status, pass. Each gh call in a chain is checked on its own. A step for one machine, thus any machine label except any, SHOULD check first that it runs there and print WRONG MAC: run this on the <machine> before it changes or asks for anything; the documentation SHALL give that form, and warte agent action post SHALL warn, not refuse, when a command has none. Memory: none kept."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T19:40:00Z
+
+  - id: TEST-OWNERACT-029
+    type: verification
+    title: gh without a repository is refused in every form, and the named ones pass
+    status: approved
+    release: v1.6.90
+    description: "Planned, crates/warte-check: gh pr merge 12 is refused, also as the second call of a chain and inside quotes of a shell call; -R, --repo, --repo=, a full link and gh api repos/owner/name pass; gh auth status passes; a machine step without a check is warned about and still posted."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-029
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T19:40:00Z
+
+  - id: REQ-OWNERACT-030
+    type: requirement
+    title: A step that did not work, or a note on it, reaches the agent that posted it
+    status: approved
+    release: v1.6.90
+    description: "When the owner marks a step as failed or leaves a note on it, the agent that posted it SHALL get that the way it gets the answer to a card: warte agent answers wait SHALL wake for it, with the item's id, its outcome and the note, and SHALL lose none between two waits. warte agent action list SHALL show such items first, as failed, note from the owner, until the agent has read them. A step marked done without a note SHALL not wake a wait. A note is data for the agent, never an instruction beyond the step. Why: a wait wakes for card answers only, so an agent that looks for success alone does not see a failure or the reason the owner gave. Related: REQ-OWNERACT-028 covers a Done without its effect. Memory: none kept beyond the open waits."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-001
+      - type: refines
+        target: REQ-DECIDE-011
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T06:50:00Z
+
+  - id: TEST-OWNERACT-030
+    type: verification
+    title: A failed step and a note wake the posting agent; a plain Done does not
+    status: approved
+    release: v1.6.90
+    description: "Planned, through the real routes: a failed outcome with a note ends a running wait and prints the item, the outcome and the note; one that arrived between two waits is found with the cursor; another agent's wait stays asleep; a Done without a note wakes nobody, a Done with one does; the list shows failed and noted items first until read."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-030
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T06:50:00Z
+
+  - id: REQ-OWNERACT-031
+    type: requirement
+    title: My actions says how many outdated steps it leaves out, and names each
+    status: verified
+    release: v1.6.89
+    description: "My actions SHALL say under every tab how many open steps it does not list because they no longer apply (REQ-OWNERACT-007), and SHALL name each on a click with its project, its reason, who posted it and why it is outdated, without its command, a link or a button. The Decisions tab without a card SHALL say that no decision card is open, in the page and after the last answer in the same words, and not that nothing waits. When warte cannot read its database, REQ-OWNERACT-032 holds. Why: a step that disappears without a word is worse than an ugly one, and a briefing can wait for an OK without being a card. Memory: none kept; the page counts what it already read."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T15:37:00Z
+
+  - id: TEST-OWNERACT-031
+    type: verification
+    title: Outdated steps are counted without their command, and no card is said in one wording
+    status: verified
+    release: v1.6.89
+    description: "tests/owner_actions.rs: two outdated steps are counted and named with their reason in words, their text escaped, without command, link or button, and none gives no line. tests/decisions.rs: the page and its script print the same words when no card is open. tests/auth.rs, through the real routes: a push that a newer one replaced is counted on the owner's page and its command is not in it."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-031
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T15:37:00Z
+
   - id: REQ-OWNERACT-032
     type: requirement
     title: A database that cannot be read never looks like nothing waits for the owner
@@ -852,3 +978,99 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-6
       timestamp: 2026-12-24T17:00:00Z
+
+  - id: REQ-OWNERACT-036
+    type: requirement
+    title: An owner step is stored only through its own route and stays as posted
+    status: verified
+    release: v1.6.89
+    description: "warte SHALL store an owner step (owner-action.v1) only through the steps' own route, where warte gives the id and runs the checks. The generic data route SHALL answer 403 for that kind, for every token, and name the route. A posted step SHALL keep its command and its text until it closes; for another command the agent withdraws the step and posts a new one. Why: the owner runs the command shown. Memory: none kept."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T12:06:00Z
+
+  - id: TEST-OWNERACT-036
+    type: verification
+    title: The generic data route takes no owner step from any token
+    status: verified
+    release: v1.6.89
+    description: "tests/auth.rs an_owner_step_is_stored_only_through_its_own_route_and_stays_as_posted: the posting agent, another agent and a token for any agent each send a step with the id of an open one to the generic route; each gets 403, and My actions shows the one step as posted. On the steps' own route the token for any agent gets 403 too, for posting and for withdrawing. Withdrawing it and posting another works as before."
+    links:
+      - type: verifies
+        target: REQ-OWNERACT-036
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T12:06:00Z
+
+  - id: REQ-STORE-006
+    type: requirement
+    title: Stored rows of one kind are read newest first without a sort
+    status: verified
+    release: v1.6.89
+    description: "agent_data SHALL have an index on data_type and captured_at, so that Decisions, My actions and the night glance read one kind of row, newest first, without sorting them. Migration 030 creates it; it is one an older version can live with (REQ-STORE-005). Memory: none kept; on disk one index entry per row."
+    fields:
+      category: non-functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-STORE-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T12:14:00Z
+
+  - id: TEST-STORE-006
+    type: verification
+    title: The plan for one kind, newest first, has no sort
+    status: verified
+    release: v1.6.89
+    description: "tests/migrations.rs rows_of_one_kind_are_read_newest_first_without_a_sort: SQLite's own plan for the read has no temporary sort, and has one for an order that no index holds."
+    links:
+      - type: verifies
+        target: REQ-STORE-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T12:14:00Z
+
+  - id: REQ-OWNERACT-034
+    type: requirement
+    title: An empty My actions says since when, and for which project
+    status: approved
+    release: v1.6.90
+    description: "When nothing waits for the owner, My actions SHALL say since when, and SHALL list, folded shut, every project that ever asked with what still waits or since when nothing does. The sentence SHALL stand only when nothing else is on the page and everything it speaks of could be read. Before the code, a table test SHALL name everything that can stand on the page or fail to be read, and what the sentence says in each case. Why: an empty page is only useful when it can be believed. Memory: to be stated with the code."
+    fields:
+      category: functional
+      priority: should
+    links:
+      - type: refines
+        target: REQ-OWNERACT-031
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T10:44:00Z
+
+  - id: REQ-OWNERACT-035
+    type: requirement
+    title: A stored decision that cannot be read is said, not left out
+    status: approved
+    release: v1.6.90
+    description: "When a stored notice, answer or step no longer parses, or more are stored than warte reads at once, My actions and Decisions SHALL say how many could not be read, name the agent that posted each where that is known, and SHALL NOT say that no decision card is open. Why: a decision that is lost without a word is the worst case for these pages. Memory: none kept; the page counts what it reads."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-032
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T11:18:00Z

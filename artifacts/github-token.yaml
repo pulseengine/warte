@@ -440,3 +440,34 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-11T19:00:00Z
+
+  - id: REQ-GHTOKEN-013
+    type: requirement
+    title: A run whose jobs got no machine may be re-run more than once, and no other run
+    status: draft
+    release: v1.6.90
+    description: "Proposed; it changes the owner decision behind REQ-GHTOKEN-011 (once per run) and needs the owner's yes before it is built. A re-run SHALL not count against that limit when, in the run's latest attempt, every failed, cancelled or timed-out job has no runner, no step, and GitHub's own annotation that it was not acquired by a runner. The annotation is required: a job somebody cancelled in the queue has no runner and no step either. If one such job ran a step, or warte cannot read one of the three facts, the limit of REQ-GHTOKEN-011 SHALL apply. Such re-runs SHALL be at most 4 per run and at least 30 minutes after the previous attempt ended, over all agents, and a refusal SHALL say when the next one is possible. The reason, the row, the audit line and the rules for event and rights stay as they are; the row SHALL say no machine. Reading the annotations SHALL use a one-repository token with read rights only. Why: a hosted machine shortage says nothing about the code, and each further attempt cost the owner a step by hand."
+    fields:
+      category: security
+      priority: should
+    links:
+      - type: refines
+        target: REQ-GHTOKEN-011
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T09:00:00Z
+
+  - id: TEST-GHTOKEN-013
+    type: verification
+    title: Only a run without a machine is re-run again, bounded in number and time
+    status: draft
+    release: v1.6.90
+    description: "Planned, against the mock GitHub: a run whose one cancelled job has runner 0, no steps and the annotation is re-run a second time after 30 minutes and refused before, with the time named; the fifth such re-run is refused. Refused as today: the same job without the annotation (cancelled by a person), with one step run, with a second job that failed on its own, with an annotation that cannot be read, and a run started by hand. Each condition gets a planted fault."
+    links:
+      - type: verifies
+        target: REQ-GHTOKEN-013
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T09:00:00Z

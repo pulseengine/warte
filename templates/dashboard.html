@@ -24,7 +24,9 @@
       <button class="nav-group" data-group="compliance">Compliance<span class="nav-badge" aria-hidden="true" hidden></span></button>
     </nav>
     <nav class="nav nav-views" data-group="now" aria-label="Now">
+      <button hx-get="api/dashboard/way-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>The way</button>
       <button hx-get="api/dashboard/north-star-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">North Star</button>
+      <button hx-get="api/dashboard/releases-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>Releases</button>
       <button hx-get="api/dashboard/overview-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn active" data-default>Overview</button>
       <button hx-get="api/dashboard/day-note-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn" data-no-refresh>Briefing</button>
       <button hx-get="api/dashboard/outages-partial" hx-target="#content" hx-swap="innerHTML" class="nav-btn">Outages</button>
@@ -179,17 +181,19 @@
     document.addEventListener('DOMContentLoaded', function () { htmx.trigger(fromHash(), 'click'); });
     // Empty views leave the row and the row says so; a link to one still opens
     // it. Red and amber counts sit on the groups (REQ-DASH-019).
-    var warteHidden = [];
+    var warteHidden = [], warteClosed = [];
     function warteHiddenNote() {
       var note = document.getElementById('nav-hidden-note');
       var open = rows.find(function (r) { return !r.hidden; });
-      var names = open ? Array.prototype.slice.call(open.querySelectorAll('.nav-btn[hidden]')).map(function (b) { return b.textContent.trim(); }) : [];
-      note.hidden = names.length === 0;
+      var names = open ? Array.prototype.slice.call(open.querySelectorAll('.nav-btn[hidden]')).filter(function (b) { return warteClosed.indexOf(slug(b).slice(1)) < 0; }).map(function (b) { return b.textContent.trim(); }) : [];
+      note.hidden = names.length === 0 || window.warteRole === 'owner';
       note.textContent = names.length ? 'hidden while empty: ' + names.join(', ') : '';
     }
     function warteNavState() {
       fetch('api/dashboard/nav-state').then(function (r) { return r.json(); }).then(function (s) {
-        warteHidden = s.hidden || [];
+        // a closed page is not named as empty (REQ-WAY-006)
+        warteClosed = s.closed || [];
+        warteHidden = (s.hidden || []).concat(warteClosed);
         buttons.forEach(function (b) {
           b.hidden = b !== current && warteHidden.indexOf(slug(b).slice(1)) >= 0;
         });
@@ -248,7 +252,8 @@
       var el = document.getElementById("who");
       if (!m.auth || !el) return;
       if (m.user) {
-        el.textContent = m.user.name + " · " + m.user.role + " · ";
+        window.warteRole = m.user.role; warteHiddenNote();
+        el.textContent = (m.user.name === m.user.role ? "" : m.user.name + " · ") + m.user.role + " · ";
         // REQ-ATTN-001: the signed-in user's own attention schedule
         var h = document.createElement("a"); h.href = "#my-hours"; h.textContent = "My hours";
         h.setAttribute("hx-get", "api/dashboard/attention-partial"); h.setAttribute("hx-target", "#content");

@@ -55,6 +55,11 @@ async function open(page: Page, html: string) {
   await page.goto(`${ORIGIN}/`);
 }
 
+// REQ-DECIDE-012: the list has one line per item; its buttons are on the
+// item's own page, and a decision's answers wait for the tick.
+const openFirst = (page: Page, card: string) => page.locator(`${card} .fx-open`).first().click();
+const back = (page: Page) => page.locator(".fx-bar .fx-back").click();
+
 const calls = (page: Page) =>
   page.evaluate(() => [(window as any).__calls, (window as any).__runaway] as [number, boolean]);
 
@@ -64,15 +69,20 @@ test.describe("My actions in a browser", () => {
   test("an answer, a Done with Undo and a Reopen leave the tab counter settled", async ({ page }) => {
     await open(page, PAGE);
     await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await openFirst(page, ".decision");
+    await page.locator(".decision .fx-tick input").check();
     await page.locator(".decision button[data-option]").first().click();
     await expect(page.locator(".decision .d-answered")).toContainText("Answered");
+    await back(page);
 
     await page.locator('.oa-tab[data-tab="chores"]').click();
+    await openFirst(page, "li.owner-action");
     await page.locator("li.owner-action button[data-done]").first().click();
     await page.locator("li.owner-action .oa-form .oa-ok").click();
     await expect(page.locator("li.owner-action .oa-undo")).toBeVisible();
     await page.locator("li.owner-action .oa-undo").click();
     await expect(page.locator("li.owner-action .status").first()).toHaveText("Not done.");
+    await back(page);
 
     await page.locator('.oa-tab[data-tab="closed"]').click();
     await page.locator("li.owner-action-closed button[data-reopen]").click();
@@ -145,10 +155,10 @@ test.describe("My actions stays current while open", () => {
     await expect(page.locator("#new-item")).toHaveText("gh pr merge 99");
   });
 
-  test("with a fold open it only shows a bar, and Show updates", async ({ page }) => {
+  test("with a decision open it only shows a bar, and Show updates", async ({ page }) => {
     await live(page, () => CHANGED);
     await page.locator('.oa-tab[data-tab="decisions"]').click();
-    await page.locator(".decision details.d-more summary").first().click();
+    await openFirst(page, ".decision");
     await page.clock.runFor(31_000);
     await expect(page.locator(".oa-new")).toContainText("New or changed items");
     expect(await swaps(page)).toBe(0);
@@ -156,10 +166,28 @@ test.describe("My actions stays current while open", () => {
     await expect.poll(() => swaps(page)).toBe(1);
   });
 
+  test("an answer that did not go through is never replaced", async ({ page }) => {
+    await live(page, () => CHANGED);
+    await page.route(`${ORIGIN}/api/decisions/answer`, (route) =>
+      route.fulfill({ status: 500, body: "database error" }));
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await openFirst(page, ".decision");
+    const card = page.locator(".decision");
+    await card.locator(".fx-tick input").check();
+    await card.locator("button[data-option]").first().click();
+    await expect(card.locator(".decision-status")).toHaveClass(/err/);
+    await page.locator(".fx-back").click();
+    await page.clock.runFor(31_000);
+    await expect(page.locator(".oa-new")).toContainText("New or changed items");
+    expect(await swaps(page)).toBe(0);
+    await expect(card.locator(".decision-status")).toBeVisible();
+  });
+
   test("an Undo counting down is never replaced", async ({ page }) => {
     await live(page, () => CHANGED);
     await page.clock.runFor(25_000);
     await page.locator('.oa-tab[data-tab="chores"]').click();
+    await openFirst(page, "li.owner-action");
     await page.locator("li.owner-action button[data-done]").first().click();
     await page.locator("li.owner-action .oa-form .oa-ok").click();
     await expect(page.locator("li.owner-action .oa-undo")).toBeVisible();
@@ -167,6 +195,61 @@ test.describe("My actions stays current while open", () => {
     await expect(page.locator(".oa-new")).toBeVisible();
     expect(await swaps(page)).toBe(0);
     await expect(page.locator("li.owner-action .oa-undo")).toBeVisible();
+  });
+
+  test("a note typed on an open decision holds the update, seen or not", async ({ page }) => {
+    await live(page, () => CHANGED);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await openFirst(page, ".decision");
+    const note = page.locator(".decision input[name=note]");
+    await note.fill("only after Monday");
+    await back(page);
+    await page.clock.runFor(31_000);
+    await expect(page.locator(".oa-new")).toContainText("New or changed items");
+    expect(await swaps(page)).toBe(0);
+    await expect(note).toHaveValue("only after Monday");
+  });
+
+  test("a Done that was refused stays said, on the next item and in the list", async ({ page }) => {
+    await live(page, () => CHANGED);
+    await page.route(`${ORIGIN}/api/owner-actions/done`, (route) =>
+      JSON.parse(route.request().postData() || "{}").held
+        ? route.fulfill({ status: 409, body: "this is still open" })
+        : route.fulfill({ status: 202, contentType: "application/json", body: '{"hold_s": 10}' }),
+    );
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    await openFirst(page, "li.owner-action");
+    const card = page.locator("li.owner-action").first();
+    await card.locator("button[data-done]").click();
+    await card.locator(".oa-form .oa-ok").click();
+    await expect(card.locator(".oa-undo")).toBeVisible();
+    await page.locator(".fx-next").click();
+    await expect(page.locator(".fx-failed")).toBeHidden();
+    await page.clock.runFor(11_000);
+    await expect(page.locator(".fx-failed")).toContainText("Not sent");
+    await back(page);
+    await page.clock.runFor(31_000);
+    await expect(page.locator(".oa-new")).toBeVisible();
+    expect(await swaps(page)).toBe(0);
+    await expect(card.locator(".status")).toContainText("still open");
+  });
+
+  test("a fold opened on the way to a chore closes again, and the page updates", async ({ page }) => {
+    await live(page, () => CHANGED);
+    await page.locator("li.owner-action").nth(1).evaluate((li) => {
+      const fold = document.createElement("details");
+      fold.id = "older";
+      li.replaceWith(fold);
+      fold.append(li);
+    });
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    await page.locator('.oa-panel[data-tab="chores"] .fx-go').click();
+    await page.locator(".fx-next").click();
+    await expect(page.locator("#older")).toHaveAttribute("open", "");
+    await back(page);
+    await expect(page.locator("#older")).not.toHaveAttribute("open", "");
+    await page.clock.runFor(31_000);
+    await expect.poll(() => swaps(page)).toBe(1);
   });
 
   test("the phone filter is kept for the next update", async ({ page }) => {
@@ -195,11 +278,13 @@ test.describe("A finished chore keeps its place", () => {
     await expect(cards).toHaveCount(2);
     const first = cards.nth(0);
     const id = await first.getAttribute("data-id");
+    await openFirst(page, "li.owner-action");
     await first.locator("button[data-done]").click();
     await expect(first.locator(".oa-form textarea")).toBeFocused();
     await first.locator(".oa-form textarea").fill("error: stale info\nrejected");
     await first.locator(".oa-form .oa-failed").click();
     await expect(first.locator(".oa-undo")).toBeVisible();
+    await back(page);
     const below = (await cards.nth(1).boundingBox())!.y;
     const height = (await first.boundingBox())!.height;
     await page.clock.runFor(11_000);
@@ -216,12 +301,44 @@ test.describe("A finished chore keeps its place", () => {
     expect(Math.abs((await cards.nth(1).boundingBox())!.y - below)).toBeLessThan(1);
   });
 
+  for (const next of [false, true]) {
+    test(`finished on its own page, then ${next ? "Next" : "back"}: a normal line in the list`, async ({ page }) => {
+      await page.clock.install();
+      await open(page, PAGE);
+      await page.locator('.oa-tab[data-tab="chores"]').click();
+      await openFirst(page, "li.owner-action");
+      const card = page.locator("li.owner-action").first();
+      await card.locator("button[data-done]").click();
+      await card.locator(".oa-form .oa-ok").click();
+      await expect(card.locator(".oa-undo")).toBeVisible();
+      if (next) await page.locator(".fx-next").click();
+      await page.clock.runFor(11_000);
+      await expect(card.locator(".oa-stub-text")).toHaveCount(1);
+      await back(page);
+      const [high, hidden] = await card.evaluate((e) => [e.clientHeight, e.scrollHeight - e.clientHeight]);
+      expect(high).toBeLessThan(100);
+      expect(hidden).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("Didn't work stands first in the form it opened", async ({ page }) => {
+    await open(page, PAGE);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    await openFirst(page, "li.owner-action");
+    const card = page.locator("li.owner-action").first();
+    await card.locator(".fx-bad").click();
+    const bad = (await card.locator(".oa-failed").boundingBox())!;
+    const ok = (await card.locator(".oa-ok").boundingBox())!;
+    expect(bad.x + bad.width + 8).toBeLessThanOrEqual(ok.x);
+  });
+
   test("Cancel closes the form and sends nothing", async ({ page }) => {
     const sent: string[] = [];
     page.on("request", (r) => { if (r.url().endsWith("/api/owner-actions/done")) sent.push(r.url()); });
     await open(page, PAGE);
     await page.locator('.oa-tab[data-tab="chores"]').click();
     const first = page.locator("li.owner-action").first();
+    await openFirst(page, "li.owner-action");
     await first.locator("button[data-done]").click();
     await first.locator(".oa-form .oa-cancel").click();
     await expect(first.locator(".oa-form")).toHaveCount(0);
@@ -362,6 +479,7 @@ test.describe("A Done that warte still holds", () => {
     );
     await page.locator('.oa-tab[data-tab="chores"]').click();
     const card = page.locator("li.owner-action").first();
+    await openFirst(page, "li.owner-action");
     await card.locator("button[data-done]").click();
     await card.locator(".oa-form textarea").fill("stale info");
     await card.locator(".oa-form .oa-failed").click();
@@ -410,4 +528,232 @@ test.describe("A Done that warte still holds", () => {
     await page.clock.runFor(12_000);
     expect(sent).toEqual([["/api/owner-actions/undo", { id, seq: 7 }]]);
   });
+});
+
+// rivet: verifies REQ-DECIDE-012
+test.describe("The list and the focus page", () => {
+  test("the list has one line per item; Open shows one item and nothing else", async ({ page }) => {
+    await open(page, PAGE);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    const card = page.locator(".decision");
+    await expect(card.locator(".d-title")).toBeVisible();
+    await expect(card.locator(".fx-read")).toContainText("to read");
+    await expect(card.locator(".question")).toBeHidden();
+    await expect(card.locator("button[data-option]").first()).toBeHidden();
+    await openFirst(page, ".decision");
+    await expect(card.locator(".question")).toBeVisible();
+    await expect(card.locator("ul.options")).toBeVisible();
+    await expect(page.locator(".fx-n")).toHaveText("Decision 1 of 1");
+    await expect(page.locator(".oa-tabs")).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".oa-tabs")).toBeVisible();
+    await expect(card.locator(".question")).toBeHidden();
+  });
+
+  test("the answers wait for the tick", async ({ page }) => {
+    const sent: any[] = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api/decisions/answer")) sent.push(JSON.parse(r.postData() || "{}"));
+    });
+    await open(page, PAGE);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await openFirst(page, ".decision");
+    const answer = page.locator(".decision button[data-option]").first();
+    await expect(answer).toHaveAttribute("aria-disabled", "true");
+    await answer.click({ force: true });
+    await expect(page.locator(".decision .decision-status")).toContainText("first");
+    expect(sent).toEqual([]);
+    await page.locator(".decision .fx-tick input").check();
+    await answer.click();
+    await expect(page.locator(".decision .d-answered")).toContainText("Answered");
+    expect(sent.length).toBe(1);
+    expect(sent[0].reading.visits).toBe(1);
+  });
+
+  test("one by one: Next, Previous and Later walk the chores, a reload stays on the item", async ({ page }) => {
+    await open(page, PAGE);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    await page.locator('.oa-panel[data-tab="chores"] .fx-go').click();
+    const n = page.locator(".fx-n");
+    await expect(n).toHaveText("Chore 1 of 2");
+    await expect(page.locator(".fx-prev")).toBeHidden();
+    await expect(page.locator("li.owner-action:visible .oa-steps li")).toHaveCount(3);
+    await page.locator(".fx-next").click();
+    await expect(n).toHaveText("Chore 2 of 2");
+    await page.reload();
+    await expect(n).toHaveText("Chore 2 of 2");
+    await page.locator(".fx-prev").click();
+    await expect(n).toHaveText("Chore 1 of 2");
+    await page.locator("li.owner-action:visible .fx-later").click();
+    await expect(n).toHaveText("Chore 2 of 2");
+    await page.locator("li.owner-action:visible .fx-later").click();
+    await expect(page.locator(".oa-tabs")).toBeVisible();
+    expect((await calls(page))[1]).toBe(false);
+  });
+
+  test("a chore whose form is open can be opened again from the list", async ({ page }) => {
+    await open(page, PAGE);
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    await openFirst(page, "li.owner-action");
+    const card = page.locator("li.owner-action").first();
+    await card.locator("button[data-done]").click();
+    await card.locator(".oa-form textarea").fill("half a note");
+    await page.locator(".fx-back").click();
+    await card.locator(".fx-open").click();
+    await expect(card.locator(".oa-form textarea")).toBeVisible();
+    await expect(card.locator(".oa-form textarea")).toHaveValue("half a note");
+  });
+
+  test("an answer that did not go through is said on the next item and in the list", async ({ page }) => {
+    const two = PAGE.replace(/<div class="decision".*?<\/details><\/div>/s, (c) =>
+      c + c.replace(/data-notice="[^"]*"/, 'data-notice="second"'));
+    await open(page, two);
+    let answer = () => {};
+    const held = new Promise<void>((r) => (answer = r));
+    await page.route(`${ORIGIN}/api/decisions/answer`, async (route) => {
+      await held;
+      await route.fulfill({ status: 500, body: "database error" });
+    });
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await openFirst(page, ".decision");
+    const first = page.locator(".decision:visible");
+    const id = await first.getAttribute("data-notice");
+    await first.locator(".fx-tick input").check();
+    await first.locator("button[data-option]").first().click();
+    await page.locator(".fx-next").click();
+    await expect(page.locator(".fx-failed")).toBeHidden();
+    answer();
+    await expect(page.locator(".fx-failed")).toContainText("Not answered");
+    await page.locator(".fx-back").click();
+    const card = page.locator(`.decision[data-notice="${id}"]`);
+    await expect(card.locator(".decision-status")).toBeVisible();
+    // from a chore the button leads to the decision, under its own tab
+    await page.locator('.oa-tab[data-tab="chores"]').click();
+    await openFirst(page, "li.owner-action");
+    await page.locator(".fx-failed").click();
+    await expect(card.locator(".question")).toBeVisible();
+    await page.locator(".fx-back").click();
+    await expect(page.locator('.oa-tab[data-tab="decisions"]')).toHaveAttribute("aria-selected", "true");
+    expect((await calls(page))[1]).toBe(false);
+  });
+});
+
+// rivet: verifies REQ-DECIDE-013
+test.describe("The overview", () => {
+  // the fixture's one decision, and copies of it in other projects
+  const CARD = /<div class="decision".*?<\/details><\/div>/s;
+  const card = (id: string, project: string, asked: number, urgent = false) =>
+    PAGE.match(CARD)![0]
+      .replace('class="decision"', `class="decision${urgent ? " urgent" : ""}"`)
+      .replace(/data-notice="[^"]*"/, `data-notice="${id}"`)
+      .replace(/data-project="[^"]*"/, `data-project="${project}"`)
+      .replace(/data-asked="[^"]*"/, `data-asked="${asked}"`);
+  const now = Math.floor(Date.now() / 1000);
+  const many = PAGE.replace(CARD, () =>
+    card("n1", "example-org/tool", now) +
+    card("n2", "example-org/app", now - 20 * 86400) +
+    card("n3", "example-org/zoo", now - 30 * 86400, true));
+  const heads = (page: Page) => page.locator(".bd-head h4");
+
+  test("projects: urgent first, then starred, then waiting; one by one follows that order", async ({ page }) => {
+    await open(page, many);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await expect(heads(page)).toHaveText(["example-org/zoo", "example-org/site", "example-org/app", "example-org/tool"]);
+    await expect(page.locator(".bd-n")).toHaveText(["1 waiting", "nothing waits", "1 waiting", "1 waiting"]);
+    await expect(page.locator('.oa-tab[data-tab="decisions"] .n')).toHaveText("(3)");
+    await expect(page.locator(".bd-goal")).toContainText("Shared goal");
+    await expect(page.locator(".bd-next")).toHaveText(["Next step: v0.2 next week"]);
+    await page.locator('.oa-panel[data-tab="decisions"] .fx-go').click();
+    await expect(page.locator(".fx-n")).toHaveText("Decision 1 of 3");
+    await expect(page.locator(".decision:visible")).toHaveAttribute("data-notice", "n3");
+    await expect(page.locator(".bd-bar")).toBeHidden();
+    await page.locator(".fx-next").click();
+    await expect(page.locator(".decision:visible")).toHaveAttribute("data-notice", "n2");
+    expect((await calls(page))[1]).toBe(false);
+  });
+
+  test("timeline: sorted by age, and kept over a reload", async ({ page }) => {
+    await open(page, many);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await page.locator('.bd-bar [data-view="timeline"]').click();
+    const bands = ["Urgent", "Today", "Older: check they still apply"];
+    await expect(heads(page)).toHaveText(bands);
+    await page.reload();
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await expect(heads(page)).toHaveText(bands);
+    await expect(page.locator('.bd-bar [data-view="timeline"]')).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("a star answered late leaves the open decision alone", async ({ page }) => {
+    let answer = () => {};
+    const held = new Promise<void>((r) => (answer = r));
+    await open(page, many);
+    await page.route(`${ORIGIN}/api/decisions/star`, async (route) => {
+      await held;
+      await route.fulfill({ status: 204, body: "" });
+    });
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await page.getByRole("button", { name: "Star example-org/tool" }).click();
+    await openFirst(page, ".decision");
+    const sent = page.waitForResponse(/decisions\/star/);
+    answer();
+    await sent;
+    await page.waitForTimeout(200);
+    await expect(page.locator(".decision:visible")).toHaveCount(1);
+    await expect(page.locator(".bd-head:visible")).toHaveCount(0);
+    await back(page);
+    await expect(page.getByRole("button", { name: "Star example-org/tool" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("without a waiting decision there is no button to go through them", async ({ page }) => {
+    await open(page, PAGE);
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    const go = page.locator('.oa-panel[data-tab="decisions"] .fx-go');
+    await expect(go).toBeVisible();
+    await openFirst(page, ".decision");
+    await page.locator(".decision .fx-tick input").check();
+    await page.locator(".decision button[data-option]").first().click();
+    // the answered card leaves after 2 s
+    await expect(go).toHaveCount(1);
+    await expect(page.locator(".oa-tabs")).toBeVisible({ timeout: 5000 });
+    await expect(go).toBeHidden();
+  });
+
+  test("a star is sent once; a refused one stays off and says so", async ({ page }) => {
+    const sent: any[] = [];
+    let status = 204;
+    await open(page, many);
+    await page.route(`${ORIGIN}/api/decisions/star`, (route) => {
+      sent.push(JSON.parse(route.request().postData() || "{}"));
+      return route.fulfill({ status, body: status === 204 ? "" : "too many starred projects" });
+    });
+    await page.locator('.oa-tab[data-tab="decisions"]').click();
+    await page.getByRole("button", { name: "Star example-org/tool" }).click();
+    await expect(heads(page).nth(2)).toHaveText("example-org/tool");
+    expect(sent).toEqual([{ project: "example-org/tool", on: true }]);
+    status = 409;
+    const app = page.getByRole("button", { name: "Star example-org/app" });
+    await app.click();
+    await expect(page.locator(".bd-head").filter({ hasText: "example-org/app" })).toContainText("not saved: too many starred projects");
+    await expect(app).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+// rivet: verifies REQ-DECIDE-014
+test("background: the list names it, the opened decision draws the steps and folds the page", async ({ page }) => {
+  await open(page, PAGE);
+  await page.locator('.oa-tab[data-tab="decisions"]').click();
+  await expect(page.locator(".decision .at-chip")).toHaveText("Background, 1 minute");
+  await expect(page.locator(".at-steps")).toBeHidden();
+  await openFirst(page, ".decision");
+  await expect(page.locator(".at-steps > li")).toHaveCount(3);
+  // the opened card stands in the middle, also when it sits in a project column
+  const box = (await page.locator(".decision").boundingBox())!;
+  const left = box.x, right = page.viewportSize()!.width - box.x - box.width;
+  expect(Math.abs(left - right)).toBeLessThan(30);
+  await expect(page.locator(".at-steps")).toBeVisible();
+  await expect(page.locator(".at-text")).toBeHidden();
+  await page.locator(".at-page > summary").click();
+  await expect(page.locator(".at-text")).toContainText("stops");
+  await expect(page.locator(".at-text a")).toHaveAttribute("rel", "noopener noreferrer");
 });

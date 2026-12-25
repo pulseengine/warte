@@ -139,11 +139,16 @@ pub const RELEASED_MIGRATIONS: &[(i64, &str, &str)] = &[
         "028_token_withdrawals.sql",
         "70b1224d993bd7b638be3fd9bec6d79e8a01781b2250330cdd76fdbbb11db5c87471c7a95b26b892f634f55f369eb49d",
     ),
+    (
+        29,
+        "029_day_notes.sql",
+        "dee02ceb8b91e1bf62e5f7080557c7d52e56d1770c68ef6beaa9e1cdbe8e6212cbd28d2687de6be25b8026c2e68f2705",
+    ),
 ];
 
 /// The migrations an older version can live with: they only create what is
 /// missing, so that version ignores them and they can run a second time.
-pub const STEP_BACK: &[i64] = &[29];
+pub const STEP_BACK: &[i64] = &[29, 30];
 
 /// Let an older version start on this database: forget the migrations after
 /// `to` and keep their tables with everything in them (REQ-STORE-005). Returns

@@ -168,7 +168,7 @@ states, never ages. On a change:
 - **idle:** the page updates in place and keeps the tab, the phone filter
   and the scroll position;
 - **mid-action** (an Undo counting down, a click in flight, a note being
-  typed, text selected or a Details fold open): only a "New or changed
+  typed, text selected or a decision open): only a "New or changed
   items. Show" bar appears, and nothing moves until it is clicked.
 
 Since v1.6.85 (REQ-OWNERACT-027) a Done or Didn't work goes to warte at once,
@@ -178,6 +178,20 @@ Undo. With no page open, warte passes it on by itself. If warte restarts in
 those seconds, the item stays open; an open page says so and keeps the note.
 If warte can't store the answer, the card says "Not saved" and keeps the note
 until the next press, for up to 7 days (REQ-OWNERACT-033).
+
+Since v1.6.89 (REQ-DECIDE-012) decisions and chores are one line each.
+Open, or "Go through them one by one", shows a single item in large type with
+Previous, Next and Back (or Escape). Later and "Skip for now" go to the next
+item and leave this one open. A reload stays on the opened item. A chore's
+page says what to do in numbered steps, then the command, Done, and the
+remaining facts.
+
+Since v1.6.89 (REQ-DECIDE-013) decisions are arranged by project or by time.
+Press the star on a project to keep it near the front and wider; stars follow
+your login to every device. Finished decisions open under "done" or in the
+timeline, read-only.
+Where an agent adds it (REQ-DECIDE-014), a decision shows its steps as a
+diagram and a background page you can unfold; the list says how long it is.
 
 - **Decisions** come first: every open needs-decision notice, with its rank,
   the question, and the case against the recommendation. That is the text
@@ -332,8 +346,9 @@ duplicate, even when its done_when is the same.
 - My actions ranks only **ready** items, as before.
 - Below them a folded "N blocked" lists one line per blocked item: what it is
   and the condition it waits on. It shows no command and no button.
-- Stale items are never shown to the owner, and `GET /api/owner-actions`
-  leaves them out.
+- Under every tab "N outdated steps not listed" counts the stale items and, on
+  a click, names each with why it is outdated, without its command.
+  `GET /api/owner-actions` leaves them out.
 - `GET /api/owner-actions` gives `state` and `waiting_on` for each item.
 
 The posting agent sees its stale items, with their reason, in

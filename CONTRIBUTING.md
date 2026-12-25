@@ -10,6 +10,9 @@ before you write code. Report a security problem privately: use "Report a
 vulnerability" on the repository's Security page if it is offered. Otherwise
 open an issue that only asks for a private contact, without details.
 
+Using AI tools is fine; the same rules apply to every change, see our
+[AI policy](https://pulseengine.eu/ai-policy/).
+
 ## Build and test
 
 You need the Rust version that `.github/workflows/ci.yml` names, and

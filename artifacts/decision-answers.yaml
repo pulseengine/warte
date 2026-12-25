@@ -270,3 +270,144 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-5
       timestamp: 2026-12-17T08:00:00Z
+
+  - id: REQ-DECIDE-012
+    type: requirement
+    title: Decisions and chores show as a short list, and one at a time on a focus page
+    status: verified
+    release: v1.6.89
+    description: "Owner decision 20261218T223228-045240, answer all, step 1 of 3 (owner 2026-12-18: the cards are condensed and hard to read, and the approved 2026-12-10 design was never built). My actions and the Decisions page SHALL list each open decision and chore as its title, who asked, its age, for a decision the minutes it takes to read, and Open. Open, or Go through them one by one, SHALL show that item alone in large type (18 px, at most 880 px wide) with its place in the pile, Previous, Next and Back. A decision SHALL show its text, each option with For and Against, the note, and the tick I've read this; the answer buttons do nothing until the tick is set, and the page says so. A chore SHALL show why, numbered steps, the command with Copy, Done and Later, and the remaining facts last. The focus page is the same card with the rest of the view hidden, not a second rendering. A reload or the automatic refresh SHALL stay on the opened item. Buttons that cannot be used are dimmed. A chore's title is the first sentence of its reason, a title that is no sentence gets its kind in front; steps that read alike fold under the newest, none is lost; who asked stands in the line that always shows; a step is said to be undoable only when the agent said so, and a merge without a statement not to be. The reading record (REQ-DECIDE-006) counts only the opened item, not titles in the list, and the page says that the time is sent. Without script every card shows in full. Memory: none on the server; one sessionStorage entry per tab."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-DECIDE-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:00:00Z
+
+  - id: TEST-DECIDE-012
+    type: verification
+    title: The list hides the text, Open shows one item, the tick unlocks the answers, and a reload stays on the item
+    status: verified
+    release: v1.6.89
+    description: "tests/playwright/my-actions.spec.ts, The list and the focus page: one line per item with the question and answers hidden; Open hides the tabs and shows the question and options, Escape returns; an answer before the tick sends nothing, after it exactly one with one visit; Next, Previous, Later and a reload keep the place among the chores, and the page's observers settle. The existing My actions tests run through the new flow. tests/decisions.rs the_focus_page_is_the_card_itself: each view carries the focus script once, every card its reading time."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-012
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T00:00:00Z
+
+  - id: REQ-DECIDE-013
+    type: requirement
+    title: Open decisions show by project or by time, with stars per login and a place for the goal
+    status: verified
+    release: v1.6.89
+    description: "Owner decision 20261218T223228-045240, answer all, step 2 of 3. The Decisions view SHALL offer Projects and Timeline; the choice is kept in the browser. Projects SHALL group decisions by the notice's repo, else its agent, one column per project: projects with an urgent decision first, then starred ones, which are wider and show the question, then the others with something waiting, then quiet ones that are starred or have a next step; finished decisions fold under done (n). Timeline SHALL show Urgent, Today, This week and Older: check they still apply, newest first, with finished decisions dimmed in place. A finished decision opens read-only with the answer, the note and the reading time. A project's colour follows from its name. Stars are stored on the server per login (migration 030, the sign-in's subject, at most 100), readable and changeable only by that login, from this origin with its CSRF token. The view SHALL show the shared goal above the groups and each project's next step in its column when warte has them, and nothing in their place otherwise; neither has a source yet. The cards are the ones the list renders, moved by a script, and one by one follows the order on screen. Without script every card shows in one list. Memory: none kept on the server; at most 100 short rows a login on disk."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-DECIDE-012
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T01:00:00Z
+
+  - id: TEST-DECIDE-013
+    type: verification
+    title: Groups, stars of one login only, and a goal only when there is one
+    status: verified
+    release: v1.6.89
+    description: "tests/auth.rs the_owner_stars_projects_for_that_login_only_and_only_from_this_page: no session, no or another session's CSRF token, a foreign origin, an empty, long or multi-line name, an extra field and a 101st star are refused; another role is refused, and another owner login neither sees nor removes the star. tests/decisions.rs the_overview_names_each_decisions_project_and_shows_a_goal_only_when_there_is_one: the project falls back to the agent, every text is escaped, and the arranging script comes before the focus script. tests/playwright/my-actions.spec.ts, The overview: the columns and their order, Timeline kept over a reload, and a star that is sent once and stays off when the server refuses."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-013
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T01:00:00Z
+
+  - id: REQ-DECIDE-014
+    type: requirement
+    title: A decision can carry steps drawn as a diagram and a background page
+    status: verified
+    release: v1.6.89
+    description: "Owner decision 20261218T223228-045240, answer all, step 3 of 3. An agent MAY post notice-attachment.v1 beside its decision: {schema_version 1, notice_id, revision, steps (2 to 6, label up to 40 characters, note up to 120), page {title up to 100, markdown up to 20000}}, steps or page or both; warte SHALL refuse any other shape with 422. The list SHALL name the background and its reading time; the opened decision SHALL draw the steps as numbered boxes with arrows and fold the page. Only rows posted on the asking agent's own row count, and on the page only the owner role sees them; a token that may read every agent's rows reads them there, as it reads the decision itself. The newest row for the shown revision wins, else the latest earlier revision, marked Background not updated for this revision. The page is data: every text is escaped, only headings, paragraphs, lists, quotes, tables, code, bold and https links are drawn, a link names its host, and images and HTML show as text. The page does not count towards expected_s: reading it is optional. Memory: none kept; the rows of the open decisions are read per view."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-DECIDE-012
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T01:30:00Z
+
+  - id: TEST-DECIDE-014
+    type: verification
+    title: Markup in a background page stays text, the limits hold, and another agent's background never shows
+    status: verified
+    release: v1.6.89
+    description: "tests/decisions.rs a_background_page_is_text_whatever_markup_it_carries: each form that is drawn, and planted script, image, frame, attribute and javascript, data and http links that must stay text; 20000 characters of marks alone finish quickly. an_attachment_is_checked_and_shows_with_the_revision_it_was_written_for: each limit, the choice of revision, and the mark on an older one. tests/auth.rs background_shows_only_when_the_asking_agent_posted_it: 422 for a wrong shape, another agent's row is ignored, the newest wins, and a signed-in login without the owner role sees the decision without its background. tests/playwright/my-actions.spec.ts, background: named in the list, steps drawn, page folded."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-014
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-5
+      timestamp: 2026-12-19T01:30:00Z
+
+  - id: REQ-DECIDE-015
+    type: requirement
+    title: An open decision or step is listed however many other rows are stored
+    status: verified
+    release: v1.6.89
+    description: "The pages for decisions, My actions and the night glance SHALL read every row of every decision, every answer, and every owner step and its resolution, without a limit on the number of rows. A row belongs to a decision when any row with its notice id asks for one, so a newer row of another kind closes it. A stored row that is no JSON SHALL NOT keep the others from being read. Before, the newest 5000 notices of every kind were read. Memory: only rows of decisions are read into memory, for the time of one request."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-032
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T11:25:00Z
+
+  - id: TEST-DECIDE-015
+    type: verification
+    title: An old open decision and an old step stay listed under 5001 newer rows
+    status: verified
+    release: v1.6.89
+    description: "tests/auth.rs an_open_decision_and_step_stay_listed_under_thousands_of_newer_rows, through the real routes: one open decision and one open step, then 5001 newer notices of another kind, 5001 newer steps that break the rules and one row that is no JSON; both stay on Decisions, My actions, the API and the night glance. A decision withdrawn, answered or turned into another kind in a newer row stays gone. Seen red on the code before."
+    links:
+      - type: verifies
+        target: REQ-DECIDE-015
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T11:25:00Z
+
+  - id: REQ-DECIDE-016
+    type: requirement
+    title: An answer nobody picked up is shown to the owner
+    status: approved
+    release: v1.6.90
+    description: "When no agent has picked up an answer within 24 hours, the pages for decisions SHALL show it to the owner by name with 'not picked up yet', and warte SHALL tell the coordinator. Picked up is not carried out: the page SHALL NOT let the one look like the other. Why: a session can be offline when the answer comes. Memory: none kept; the page counts what it reads."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-OWNERACT-032
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T11:25:00Z

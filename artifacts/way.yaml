@@ -1,0 +1,280 @@
+# Where we are: the way to the goal, read from recorded results.
+artifacts:
+  - id: REQ-WAY-001
+    type: requirement
+    title: The owner sees on one page how far the way to the goal is, what moved and what holds up the rest
+    status: approved
+    release: v1.6.90
+    description: "warte SHALL show the owner role one page with three distances: the far goal, the steps towards it, and the releases being worked on now, with a line from each release to the steps it feeds. Work that feeds no step is counted and named as such. Below it: what moved in the last seven days, or since this reader's last look when that is longer ago, with a mark on what came after a look within those days; what holds up the rest with who said so and when, marked as perhaps out of date when a result for that step has the same or a later day; and the effort per week in product, safety and security, and upkeep. The grouping comes from a field or label; a change without one counts as not sorted and is never guessed from its title; while no change carries a label the effort is left out; the reader does not read labels yet, so it is always left out in v1.6.89. While no result is recorded the page says so; a sentence of the operator, for example who starts and when, always stands on top. The page works at phone width and in dark mode."
+    fields:
+      category: functional
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T14:38:00Z
+
+  - id: REQ-WAY-002
+    type: requirement
+    title: A step's state comes from recorded results, never from what somebody says
+    status: approved
+    release: v1.6.90
+    description: "warte SHALL derive a step's state from the recorded results of the requirement that defines it (rivet results: run id, time, environment, commit, status) and from nothing else. never: no result, or only skipped and blocked ones. begun: some result exists; the colour names the furthest environment it ran in (computer, emulator, practice board, the drone's own board, which alone reads real board), and a failing result says failing until the same test passes later, with a proven result, in a place at least as real (on the drone's board, when the place of the failure is not known); a skipped or blocked run repairs nothing. This is stricter than rivet, which takes only the latest record. A colour comes only from a result that names its place, its commit and its run beside its date; any other result shows as begun without a colour, or as failing. A result names its own place, and when the colour comes from another result that one is named with its place, date and commit too. No step is shown as passed as a whole (REQ-WAY-007). Where every result of a step is a proven pass and nothing that may hold another one is unread, the step says: measured; whether the whole step counts as passed isn't judged yet. What could not be read does not read as nothing done yet: a step without a record that it may hold says on itself \"couldn't be read\", without a colour, and is named above the picture; that is each step the project's entries name, or every step when its entries could not be read. The page never says that no project records the goal while one could not be read. An unknown environment is shown by its name without a colour, and so is a board whose name is not recorded. No evidence looks different from failed. The page explains the circle's shape (nothing, something has run, last test failed) apart from its colour (where at best). Each state shows the date, the environment and the commit it comes from; a begun step without a colour says what is missing; a result whose commit does not contain the part's newest release reads older version, and version not compared when GitHub does not know the commit. A result on the requirement itself counts like one on a test that verifies it; an entry whose id fits nothing is shown as record not understood and is never left out, and so is a result dated in the future, which counts for nothing. The same test name in two projects is two tests. A result lends no colour, and the page says why, when the file it cites is not in the repository (private, not checked) or has another checksum, when the CI run it names does not confirm it or has not finished, when two entries have its id, or when the project itself says that it does not count yet. A CI run that GitHub does not know here takes no colour, since GitHub forgets old runs, but the page says that it could not be checked. Each result links to its record. A project without any record is named as missing. A project that could not be read keeps its last reading, with the reason and its time; one not read for 24 hours is marked old, and one never read is named. warte never shows a percentage of a step."
+    fields:
+      category: functional
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T14:38:00Z
+
+  - id: REQ-WAY-003
+    type: requirement
+    title: A picture or video on the page is the recorded file, and an empty frame says that there is none
+    status: approved
+    release: v1.6.90
+    description: "warte SHALL show a picture, chart or video as a result only when a rivet verification artifact names it as cited source with a sha256 and the file has that checksum. Beside it stand the artifact's id, the date, the environment, the commit and the artifact's own limits. A missing, private or different file shows a frame that says so, also when an earlier reading had the right one, and warte then stops serving its copy and deletes it (a cache that no route serves keeps what it read for at most 30 days); a result that did not run or is dated in the future shows no file; a step without a result shows a frame that says nothing has run yet. A drawn or generated picture never stands in for a result."
+    fields:
+      category: functional
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T14:38:00Z
+
+  - id: REQ-WAY-004
+    type: requirement
+    title: One click behind the way, the product is shown from the inside, part by part
+    status: approved
+    release: v1.6.90
+    description: "warte SHALL show the parts of the product as declared in the project's rivet artifacts, grouped by the processor they run on, each part with the state REQ-WAY-002 gives it. A declared part without a result is shown as never run and is not left out."
+    fields:
+      category: functional
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T14:38:00Z
+
+  - id: REQ-LOOK-001
+    type: requirement
+    title: A page looks in the running program as in the picture that was approved
+    status: approved
+    release: v1.6.90
+    description: "For the where-we-are page, the decisions and the chores, a picture shown for approval SHALL come from the running warte program with its own templates and style sheet, not from a separate drawing. The approved picture is kept with its checksum as cited source of the verifying artifact. A browser test SHALL render the page as warte serves it, at desktop and phone width, light and dark, and fail when it differs from the approved picture beyond a stated tolerance. A wanted change needs a new approved picture. After an update the live page is compared once more by eye, and the result is recorded with its date."
+    fields:
+      category: functional
+      priority: must
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T14:38:00Z
+
+  - id: DD-WAY-001
+    type: design-decision
+    title: Evidence stays in each project's rivet; warte reads it and keeps no second record
+    status: approved
+    release: v1.6.90
+    description: "Results are rivet's recorded results (results/*.yaml: run id, timestamp, environment, commit, status per artifact), files are cited sources with a sha256. warte reads both itself, with its own GitHub App and read only, from the head of each project's default branch, and keeps the last reading and its time. No route takes a result, so nothing an agent sends can change a colour. Tags carry the meaning (goal, step, hold, release goal), so rivet needs no field for it. Changed on 2026-12-24: before, each project's agent sent a report from its own checkout; the coordinator decided the change."
+    fields:
+      rationale: "Tried with rivet 0.43.3 on 2026-12-23 in a throwaway project: a failing record reads failing, no record reads no-evidence, a passing one names its environment, and a file changed after the stamp fails rivet validate --strict-cited-sources. trace-results gives neither time nor environment, and coverage gives the environment only for passing results, so warte reads the run records themselves."
+      alternatives: "An own evidence table in warte: a second truth beside rivet, lost to every reader outside warte. States typed in by hand: what this page exists to replace. A report sent by each project's agent: a colour would rest on the word of the one who did the work, and nobody could follow it back to a commit."
+    links:
+      - type: satisfies
+        target: REQ-WAY-001
+      - type: satisfies
+        target: REQ-WAY-002
+      - type: satisfies
+        target: REQ-WAY-003
+      - type: satisfies
+        target: REQ-WAY-004
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T14:38:00Z
+
+  - id: TEST-WAY-002
+    type: verification
+    title: Never, begun and failing follow from the records, whatever somebody marked
+    status: approved
+    release: v1.6.90
+    description: "src/way/mod.rs: skipped and blocked records leave a step at never even when its requirement is verified; a pass is begun, whatever the requirement says; all green only when every result is a proven pass; the newest failing result of any test outweighs every pass, also at the same moment; the colour is the furthest place, and an unknown word has none. src/way/view.rs: no_step_is_called_passed_and_all_green_results_say_what_is_not_judged; no colour without a place, a commit and a run; a failure names its own place; one test name in two projects; a date in the future; what_could_not_be_read_does_not_look_like_nothing_done_yet: a step without a record and a goal, each beside something unread; the mark stands on the steps the project's entries name and on no other, and on all when the entries are unread. tests/playwright/way.spec.ts: the colours the browser paints, against the line that names their result."
+    links:
+      - type: verifies
+        target: REQ-WAY-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T14:48:00Z
+
+  - id: TEST-WAY-001
+    type: verification
+    title: The page counts its sentence from the states and names what feeds no step, what is not sorted and what it did not understand
+    status: approved
+    release: v1.6.90
+    description: "src/way/view.rs: the sentence on top is counted from the states; each step has its date, place, commit and version in the list below the picture, and no evidence does not read failed; an entry for an unknown step, a report that does not parse and one older than a day are named; a release without a step and changes without a label are counted as such; what a project sends is text. src/way/report.rs: a report of another name, version or status word is named, not dropped. tests/auth.rs: only the owner role reads the page and its files. tests/playwright/way.spec.ts, on the page of tests/way_fixture.rs with invented results: nothing covers anything or leaves the screen at 1440, 1100 and 390 px, the menu on a phone, a missing file, and what moved: seven days on the first look, marks after a look within them, and back to an older look. src/way/view.rs also: a statement as old as a result for its step is marked, a project without records is named, a goal too long for its place stands whole in the list below, and a step without a colour says what is missing."
+    links:
+      - type: verifies
+        target: REQ-WAY-001
+      - type: verifies
+        target: REQ-WAY-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T16:01:00Z
+
+  - id: TEST-WAY-003
+    type: verification
+    title: A recorded file is shown only with its record and its checksum
+    status: approved
+    release: v1.6.90
+    description: "src/way/report.rs: a changed file, a wrong name and a file that is no picture or video are not served. src/way/view.rs: a file without a record and a missing one show a frame that says so; a shown one has the artifact, date, place and limits beside it. src/way/routes.rs: a part of a file stays inside it."
+    links:
+      - type: verifies
+        target: REQ-WAY-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-23T16:01:00Z
+
+  - id: TEST-WAY-004
+    type: verification
+    title: The page reads each project's records from its default branch, and nothing else gives a colour
+    status: approved
+    release: v1.6.90
+    description: "tests/way_reader.rs, against a small server that answers like GitHub, with invented projects: the goal, the steps in their order, the hold and the lowest open release come from the tags; only the project that defines the way can define it; a file outside the results folder counts for nothing; an unknown status, a missing time, broken YAML and an entry that does not exist are named; a CI run of another commit, or a red one for a pass, takes the colour; so does a private or changed file, and only a file with its checksum is kept; a project that cannot be read, or whose file list came incomplete, keeps its last reading; an unchanged file is not asked for twice; the token asks for reading only; a name that could leave its folder is refused at start."
+    links:
+      - type: verifies
+        target: REQ-WAY-001
+      - type: verifies
+        target: REQ-WAY-002
+      - type: verifies
+        target: REQ-WAY-003
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T15:37:00Z
+
+  - id: REQ-RELEASES-001
+    type: requirement
+    title: One page shows what each project does next, from its own rivet files
+    status: approved
+    release: v1.6.90
+    description: "Asked by the owner 2026-12-23. warte SHALL show the owner role one card per project with the release worked on (the lowest one after the newest release that is out), its goal in the project's own words, how many entries are ready of how many, the steps of the way it feeds and what is still open, then the later releases, the number of open entries without a release and of those left open in releases that are out. The goal SHALL stand first and large; the open entries and those two counts SHALL be folded shut under how many entries there are and how many are ready, and anything that could not be read SHALL stay outside the fold. The numbers SHALL come from the artifacts on the project's default branch, counted as rivet release status counts, with ready-when from rivet.yaml; the goal is the one entry with the tag release-goal and is not counted. A project that also counts by coverage SHALL say that more may be ready. No goal, several goals, a release name that has no place in the order, and a project or file that could not be read SHALL each be said and never look like nothing planned. An open entry SHALL say what hangs on it: the steps it feeds and the open entries that link to it, and without a link that this is not recorded. It SHALL be marked when its type stands for a loss, a hazard, a constraint, a scenario, safety or security, or when it is linked with such an entry. Nothing an agent sends changes the page. Limit: what does not link is not known. Memory: at most 200 open entries a release in the project's report on disk, none kept in memory."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WAY-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T18:30:00Z
+
+  - id: TEST-RELEASES-001
+    type: verification
+    title: The next release, its counts and its gaps are what the files say
+    status: approved
+    release: v1.6.90
+    description: "src/way/plan.rs: v0.10.0 comes after v0.9.0, also with a name before the number; a release that is out is never next; the goal is not counted and two goals are none; ready-when is followed; an entry linked with a constraint is marked; 203 open entries are counted although 200 are named. src/way/releases.rs: every part stands on the card, an unread plan, file or project never reads as nothing planned, and an entry without links says that this is not recorded. tests/auth.rs: another role and nobody see none of it."
+    links:
+      - type: verifies
+        target: REQ-RELEASES-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T18:30:00Z
+
+  - id: REQ-WAY-005
+    type: requirement
+    title: A version that is not in the project's main branch is said to be one
+    status: approved
+    release: v1.6.90
+    description: "For each result whose run names a commit, warte SHALL ask GitHub whether the project's default branch contains it, and where it does not, or GitHub does not know the commit, the page SHALL say on the step itself, beside the version, and on the result's row in \"What moved\" that it isn't in the project's main branch. What the mark means SHALL stand once above the picture. Where GitHub gives no answer it SHALL say that this couldn't be checked. The result SHALL stay and keep its colour. A note in brackets behind the commit SHALL NOT hide it. A missing commit is looked for again when the branch moves. Limit: a commit that was squashed is missing, although its content may be in the branch. Memory: one short entry for each commit."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WAY-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T20:42:00Z
+
+  - id: TEST-WAY-005
+    type: verification
+    title: A version on a branch, one GitHub does not know, one in the main branch
+    status: approved
+    release: v1.6.90
+    description: "tests/way_reader.rs a_version_outside_the_main_branch_is_found_until_it_is_merged: the three cases, a note in brackets and a word that is no commit; each is asked once while the branch stays; a 502 leaves it open; a merged commit loses the mark. src/way/view.rs a_version_nobody_can_look_up_is_marked_and_keeps_its_colour."
+    links:
+      - type: verifies
+        target: REQ-WAY-005
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T20:42:00Z
+
+  - id: REQ-WAY-007
+    type: requirement
+    title: A step counts as passed only with a proven pass from the main branch
+    status: approved
+    release: v1.6.90
+    description: "The page SHALL show a step as passed only when, besides REQ-WAY-002, the requirement is verified, nothing that may hold a result of it is unread, a proven pass at the very place whose colour it shows was measured with a commit that GitHub confirms to be in the project's default branch, and every failure of it was repaired by such a pass. A commit that couldn't be checked SHALL NOT count. Such a step SHALL keep its colour and mark (REQ-WAY-005) and say in words what is missing: measured, but not in the main branch yet, or that this couldn't be checked."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WAY-002
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T09:50:00Z
+
+  - id: TEST-WAY-007
+    type: verification
+    title: One table over all combinations decides when a step is passed
+    status: approved
+    release: v1.6.90
+    description: "Planned, written before the code: a table test over place, main branch (yes, no, not checked), failure and repair, older results left out, and unread files."
+    links:
+      - type: verifies
+        target: REQ-WAY-007
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T09:50:00Z
+
+  - id: REQ-WAY-006
+    type: requirement
+    title: The way is read before it is shown
+    status: verified
+    release: v1.6.89
+    description: "While `[way] open` is not true for The way, or `releases_open` for Releases, warte SHALL read the projects and write to its log, for each project once, the commit, how many results it read or why it could not, and SHALL show that page to nobody and its entry in the menu to nobody, nor name it there as empty, the owner included, nor the recorded files while The way is closed. Memory: one name for each project."
+    fields:
+      category: functional
+      priority: must
+    links:
+      - type: refines
+        target: REQ-WAY-001
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T08:39:00Z
+
+  - id: TEST-WAY-006
+    type: verification
+    title: Closed, the owner sees nothing of the way
+    status: verified
+    release: v1.6.89
+    description: "tests/way_reader.rs the_way_is_shown_only_when_it_is_open: the owner asks for both pages, a recorded file and the menu, with neither page open and with either one open. tests/auth.rs, through the real routes with both closed: the menu of the owner, a member, a viewer, an agent and nobody names neither page as open; the owner reads that it is not open yet, a member and a viewer that only the owner sees it, and an agent and nobody are asked to sign in."
+    links:
+      - type: verifies
+        target: REQ-WAY-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T08:39:00Z

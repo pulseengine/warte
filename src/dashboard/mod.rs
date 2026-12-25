@@ -490,6 +490,15 @@ pub async fn nav_state(State(state): State<crate::server::AppState>, names: Name
     if friction.0 == 0 {
         hidden.push("friction");
     }
+    // closed is not empty: these leave the row without a word (REQ-WAY-006)
+    let way = state.config.way.as_ref();
+    let mut closed = Vec::new();
+    if !way.is_some_and(|w| w.open) {
+        closed.push("the-way");
+    }
+    if !way.is_some_and(|w| w.releases_open) {
+        closed.push("releases");
+    }
     // REQ-DASH-021: the badges count the lines of each view's "Needs a look"
     let look = look::of(&state, now);
     let count = |items: &[look::Item]| {
@@ -546,6 +555,7 @@ pub async fn nav_state(State(state): State<crate::server::AppState>, names: Name
     axum::Json(serde_json::json!({
         "attention": attention,
         "hidden": hidden,
+        "closed": closed,
         "badges": badges,
         "views": views,
     }))

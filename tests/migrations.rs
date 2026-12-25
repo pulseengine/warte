@@ -224,3 +224,34 @@ async fn an_older_version_starts_again_after_schema_back_and_nothing_is_lost() {
     .unwrap();
     assert_eq!(schema_back(&config, "28").0, 1);
 }
+
+// rivet: verifies REQ-STORE-006
+#[tokio::test]
+async fn rows_of_one_kind_are_read_newest_first_without_a_sort() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::connect(&dir.path().join("state.db"))
+        .await
+        .unwrap();
+    let plan = |order: &'static str| {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT agent_id, content FROM agent_data \
+             WHERE data_type = 'notice.v1' ORDER BY {order} DESC"
+        );
+        let pool = db.pool().clone();
+        async move {
+            sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(sql))
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| r.3)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+    // negative control: an order no index holds is sorted
+    let sorted = plan("content").await;
+    assert!(sorted.contains("TEMP B-TREE"), "{sorted}");
+    let p = plan("captured_at").await;
+    assert!(!p.contains("TEMP B-TREE"), "{p}");
+}

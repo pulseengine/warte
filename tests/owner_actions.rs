@@ -386,7 +386,7 @@ fn the_view_escapes_the_command_and_never_runs_or_links_it() {
     assert!(html.contains("from a1") && html.contains("“someone-else”"));
     assert!(!html.contains("href=\"echo"));
     let empty = warte::owneractions::view(&fold(&[], &[], None, NOW), &names, "tok");
-    assert!(empty.contains("Nothing waits for you."));
+    assert!(empty.contains("No chore on this list."));
 }
 
 // rivet: verifies REQ-OWNERACT-003
@@ -818,6 +818,7 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
         "",
         "tok",
         true,
+        "",
     );
     // the sublevel: one tab per section, in order, each section in its panel
     let tabs: Vec<usize> = ["decisions", "chores", "blocked", "closed"]
@@ -848,8 +849,11 @@ fn warte_ranks_every_chore_and_a_poster_cannot_raise_its_own() {
     assert!(d < ch, "decisions first");
     assert!(html.contains("P1: red main: run 77 on example-org/tool"));
     assert!(html.contains(r#"unblocks: <span class="mark">not said</span>"#));
-    assert!(html.contains("can be undone: no") && html.contains("can be undone: yes"));
-    assert!(html.contains("Chores: P1 1, P2 2, P3 1, P4 5."), "{html}");
+    assert!(html.contains("can be undone: not said") && !html.contains("can be undone: yes"));
+    assert!(
+        html.contains("9 open: 1 urgent, 3 soon, 5 not urgent."),
+        "{html}"
+    );
     assert!(!html.contains("<i>change"), "titles escaped");
 }
 
@@ -862,6 +866,8 @@ fn decisions_view(open: &[warte::decisions::Decision]) -> String {
         picked: &Default::default(),
         csrf: "tok",
         now_s: 0,
+        overview: &Default::default(),
+        attached: &Default::default(),
     })
 }
 
@@ -891,7 +897,10 @@ fn a_decision_shows_its_case_against_or_a_red_mark() {
     };
     let html = decisions_view(std::slice::from_ref(&d));
     assert!(html.contains("P2: needs your decision"));
-    assert!(html.contains("<b>Against:</b> &lt;script&gt;"), "{html}");
+    assert!(
+        html.contains("against the recommendation</b> &lt;script&gt;"),
+        "{html}"
+    );
     let none = warte::decisions::Decision {
         notice: json!({"id": "n2", "revision": 1, "title": "t", "question": "q",
                        "recommended_why": "it is faster", "options": []}),
@@ -1707,7 +1716,10 @@ fn my_actions_shows_ready_items_folds_the_blocked_and_hides_the_stale() {
     assert!(!html.contains("BLOCKED-CMD"), "{html}");
     assert!(!html.contains("STALE-CMD") && !html.contains("superseded"));
     assert_eq!(html.matches("data-done>Done").count(), 1);
-    assert!(html.contains("P2 1"), "only the ready item is counted");
+    assert!(
+        html.contains("1 open: 1 soon."),
+        "only the ready item is counted"
+    );
     // the poster still has the stale item, with its state
     let s = f.open.iter().find(|i| i.id == "s1").unwrap();
     let v = serde_json::to_value(s).unwrap();
@@ -2087,7 +2099,7 @@ fn decisions_are_answered_in_my_actions_only_and_the_menu_has_no_second_page() {
 // rivet: verifies REQ-OWNERACT-027
 #[test]
 fn the_tab_counter_writes_only_changes_and_done_waits_ten_seconds_for_undo() {
-    let html = warte::owneractions::ranked_view("", &[], "", &BTreeMap::new(), "", "tok", true);
+    let html = warte::owneractions::ranked_view("", &[], "", &BTreeMap::new(), "", "tok", true, "");
     // each count write is guarded; an unguarded one re-fed the observer and
     // froze the page on the first change (checked by hand in Chrome: frozen
     // before, a Done, its countdown and Undo after)
@@ -2475,6 +2487,90 @@ fn the_pickup_mark_says_picked_up_or_not_yet_and_turns_amber_after_a_day() {
         late.contains(r#"class="pickup late""#) && late.contains("agent not seen"),
         "{late}"
     );
+}
+
+// rivet: verifies REQ-DECIDE-012
+#[test]
+fn a_merge_without_a_statement_still_warns_that_it_cannot_be_undone() {
+    let push = OwnerAction {
+        action: Action::Push,
+        command: "git push origin feat/x".into(),
+        url: None,
+        done_when: "manual".into(),
+        ..good()
+    };
+    let line = |a: OwnerAction| {
+        let rows = vec![(
+            "row-a1".to_string(),
+            stored("i1", "2026-12-03T09:00:00Z", &a),
+        )];
+        let html = warte::owneractions::view(&fold(&rows, &[], None, NOW), &BTreeMap::new(), "tok");
+        let at = html.find(r#"<p class="oa-meta">"#).expect("the quiet line");
+        html[at..at + html[at..].find("</p>").unwrap()].to_string()
+    };
+    // nobody said anything: warte's own ranking counts a merge as final
+    assert!(line(good()).ends_with("· cannot be undone"));
+    // and says nothing about a push, which nobody vouched for
+    assert!(!line(push.clone()).contains("undone"));
+    // the agent's word, either way
+    let says = |yes| OwnerAction {
+        reversible: Some(yes),
+        ..v2(push.clone(), "u")
+    };
+    assert!(line(says(true)).ends_with("· can be undone"));
+    assert!(line(says(false)).ends_with("· cannot be undone"));
+}
+
+// ---------- what an empty page rests on ----------
+
+/// An action of `repo`, by the agents row `row`.
+fn step_of(row: &str, id: &str, repo: &str, at: &str) -> (String, Value) {
+    let v = json!({"id": id, "received_at": at, "item": {"schema_version": 1, "action": "merge",
+        "repo": repo, "machine": "any", "command": format!("gh SECRET-{id}"),
+        "url": format!("https://github.com/{repo}/pull/1"), "why": "why <b>it</b>",
+        "done_when": "manual"}});
+    (row.into(), v)
+}
+
+// rivet: verifies REQ-OWNERACT-031
+#[test]
+fn an_outdated_step_is_counted_and_named_but_cannot_be_done() {
+    use warte::owneractions::{apply_states, fold, standing::outdated, READY, STALE};
+    let rows = [
+        step_of("r1", "s1", "example-org/tool", "2026-03-01T10:00:00Z"),
+        step_of("r1", "s2", "example-org/tool", "2026-03-02T10:00:00Z"),
+        step_of("r2", "s3", "example-org/app", "2026-03-03T10:00:00Z"),
+    ];
+    let now = 1_772_600_000;
+    let mut f = fold(&rows, &[], None, now);
+    assert_eq!(f.open.len(), 3, "{:?}", f.refused);
+    assert_eq!(outdated(&f, &BTreeMap::new(), now), "", "none: no line");
+    let states = [
+        ("s1", STALE, Some("superseded by s2")),
+        ("s2", READY, None),
+        (
+            "s3",
+            STALE,
+            Some("main on example-org/app is no longer at or after expect_sha"),
+        ),
+    ];
+    let states = states
+        .iter()
+        .map(|(i, s, w)| (i.to_string(), (s.to_string(), w.map(String::from))))
+        .collect();
+    apply_states(&mut f, &states);
+    let names = BTreeMap::from([("r1".to_string(), "agent-1".to_string())]);
+    let html = outdated(&f, &names, now);
+    assert!(
+        html.contains("<summary>2 outdated steps not listed</summary>"),
+        "{html}"
+    );
+    assert!(html.contains("replaced by a newer step") && html.contains("its branch has moved on"));
+    assert!(html.contains("from agent-1, posted"));
+    assert!(html.contains("why &lt;b&gt;it&lt;/b&gt;"), "{html}");
+    for no in ["SECRET-", "<button", "<a ", "s2"] {
+        assert!(!html.contains(no), "{no} in {html}");
+    }
 }
 
 /// The one item's stored state and since when it is in it.

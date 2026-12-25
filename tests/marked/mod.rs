@@ -103,6 +103,12 @@ const WANTED: &[Wanted] = &[
         "the coordinator reads what every agent stored",
     ),
     (
+        ANY,
+        "/api/agents/{id}/data",
+        "attached-note attached-page attached-step attached-title",
+        "the steps and the page of a decision, read where the decision is read",
+    ),
+    (
         "alerts:triage",
         "/api/alerts/triage/pending",
         "alert-new-context alert-new-key alert-new-text",
@@ -193,6 +199,7 @@ const SHOWN_NOWHERE: &[(&str, &str)] = &[
         "attention-other-doc attention-subject",
         "somebody else's hours",
     ),
+    ("star-login star-other-project", "somebody else's stars"),
     (
         "change-new-bundle change-no-bundle change-yes-bundle",
         "for the push helper; the page shows the diff",
@@ -312,6 +319,7 @@ fn addresses(route: &str, own: &str) -> Vec<String> {
             format!("/api/agents/{}/data?limit=500", plant::VICTIM),
             format!("/api/agents/{}/data?limit=500", plant::ALERTS),
         ],
+        "/api/way/files/{sha256}" => vec![route.replace("{sha256}", &plant::way_file().0)],
         r if r.contains("{id}") => one(&[&v, own]),
         r => vec![r
             .replace("{agent_id}", plant::VICTIM)

@@ -542,6 +542,9 @@ const NOT_PLANTED: &[&str] = &[
     "/api/dashboard/seams-partial",
     "/api/dashboard/reviews-partial",
     "/api/dashboard/outside-partial",
+    "/api/dashboard/way-partial",
+    "/api/dashboard/releases-partial",
+    "/api/way/files/abc",
     "/api/dashboard/security-partial",
     "/api/dashboard/architecture-partial",
     "/workflow-changes",
@@ -563,7 +566,8 @@ fn every_address() -> Vec<String> {
         .iter()
         .chain(SIGNED_IN_OR_RIGHT.iter().map(|(p, _)| p))
     {
-        v.push(p.replace("{id}", "hushed-id").replace("{agent_id}", REPO));
+        let p = p.replace("{id}", "hushed-id").replace("{agent_id}", REPO);
+        v.push(p.replace("{sha256}", "abc"));
     }
     v
 }

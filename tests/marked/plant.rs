@@ -110,6 +110,14 @@ fn rows() -> Vec<(&'static str, &'static str, Value)> {
             notice("n-gone", "needs-decision", "withdrawn", "gone"),
         ),
         (
+            VICTIM,
+            "notice-attachment.v1",
+            json!({"schema_version": 1, "notice_id": "n-open", "revision": 1,
+                "steps": [{"label": w("attached-step"), "note": w("attached-note")},
+                          {"label": "Then", "note": ""}],
+                "page": {"title": w("attached-title"), "markdown": w("attached-page")}}),
+        ),
+        (
             ALERTS,
             "notice.v1",
             notice("n-alert", "blocked", "open", "alert"),
@@ -299,6 +307,15 @@ async fn database(pool: &SqlitePool) {
             json!({"subject": who, "updated_at": iso(t),
             "doc": {"schema_version": 1, "timezone": "UTC", "windows": [],
                     "note": w(&format!("attention-{n}-doc"))}}),
+        )
+        .await;
+    }
+    // a project the owner starred and one that somebody else did
+    for (who, n) in [("u1".to_string(), "own"), (w("star-login"), "other")] {
+        put(
+            pool,
+            "decision_stars",
+            json!({"login": who, "project": w(&format!("star-{n}-project")), "starred_at": t}),
         )
         .await;
     }
@@ -971,6 +988,40 @@ fn architecture() -> Value {
     a
 }
 
+/// A recorded picture and its checksum.
+pub fn way_file() -> (String, Vec<u8>) {
+    use sha2::Digest;
+    let bytes = [b"\x89PNG ".as_slice(), w("way-file").as_bytes()].concat();
+    let hash = sha2::Sha256::digest(&bytes);
+    (hash.iter().map(|b| format!("{b:02x}")).collect(), bytes)
+}
+
+/// What warte read of one project, for The way and for Releases.
+fn way(dir: &Path) -> warte::way::report::WayConfig {
+    let f = |x: &str| w(&format!("way-{x}"));
+    let at = iso(now() - 600);
+    let report = json!({"schema_version": 1, "project": "app", "sent_at": at,
+        "way": {"goal": f("goal"), "to": f("to"),
+            "steps": [{"id": "REQ-1", "no": "1", "title": f("step")}],
+            "hold": {"step": "REQ-1", "why": f("why"), "said_by": f("by"), "said_at": at}},
+        "results": [{"step": "REQ-1", "title": f("result"), "artifact": "TEST-1",
+            "run": "r1", "at": at, "status": "pass"}],
+        "plan": {"newest": "v0.1.0", "behind": 0, "unplanned": 0, "ahead": [
+            {"version": "v0.2.0", "goal": f("release"), "goals": 1, "ready": 0, "total": 1,
+             "open": [{"id": "A-1", "title": f("entry"), "status": "draft"}]}]}});
+    write(&dir.join("reports/app.json"), &report);
+    let (sha, bytes) = way_file();
+    std::fs::create_dir_all(dir.join("files")).unwrap();
+    std::fs::write(dir.join("files").join(sha), bytes).unwrap();
+    warte::way::report::WayConfig {
+        dir: dir.to_path_buf(),
+        note: f("note"),
+        open: true,
+        releases_open: true,
+        ..Default::default()
+    }
+}
+
 /// The server, its state filled, and the tokens of the readers.
 pub async fn serve(
     iss: &str,
@@ -993,6 +1044,7 @@ pub async fn serve(
     let mut auth = cfg(iss);
     auth.owner_only = owner_only;
     let config = warte::config::Config {
+        way: Some(way(&at("way"))),
         names: Some(warte::names::NamesConfig {
             org: "example-org".into(),
             api_url: "http://127.0.0.1:9".into(),
@@ -1253,8 +1305,31 @@ const NOT_A_ROW: &[(&str, &str)] = &[
     ("week-questions.v1", "the four fixed questions in an inbox"),
 ];
 
+/// Every text of an attachment is marked. The patterns name every field, so a
+/// new one does not compile here until it is planted.
+fn attachment_is_marked() {
+    use warte::decisions::attach::{parse, Attachment, Page, Step};
+    let row = rows().into_iter().find(|r| r.1 == "notice-attachment.v1");
+    let a = parse(&row.expect("an attachment").2.to_string()).unwrap();
+    let Attachment {
+        schema_version: _,
+        notice_id: _,
+        revision: _,
+        steps,
+        page,
+    } = a;
+    let Step { label, note } = steps[0].clone();
+    let Page { title, markdown } = page.expect("a page");
+    let texts = [label, note, title, markdown];
+    assert_eq!(
+        texts,
+        ["step", "note", "title", "page"].map(|n| w(&format!("attached-{n}")))
+    );
+}
+
 /// Every column and every kind of row holds a marked word or is on a list.
 pub async fn complete(pool: &SqlitePool) {
+    attachment_is_marked();
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_sqlx_%'",
     )
