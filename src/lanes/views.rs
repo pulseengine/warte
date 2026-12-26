@@ -139,6 +139,7 @@ pub fn chores(findings: &[Finding], now: i64) -> Vec<Chore> {
             why,
             unblocks: Some(unblocks.into()),
             reversible: false,
+            undo_said: Some(false),
             command: None,
             url: None,
             from: "warte".into(),

@@ -32,9 +32,11 @@ pub const ATTENTION_PATH: &str = "/api/attention";
 /// Writes made with a login, not a token: each handler checks the session,
 /// the origin and the session's CSRF token itself (REQ-ATTN-001,
 /// REQ-DECIDE-001, REQ-OWNERACT-002). (method, path).
-pub const LOGIN_WRITES: [(&str, &str); 21] = [
+pub const LOGIN_WRITES: [(&str, &str); 22] = [
     ("PUT", ATTENTION_PATH),
     ("POST", "/api/decisions/answer"),
+    // the owner's own starred projects (REQ-DECIDE-013)
+    ("POST", "/api/decisions/star"),
     // the owner writes, confirms or refuses the briefing (REQ-DAYNOTE-001)
     ("POST", "/api/day-note"),
     ("POST", "/api/security/accept"),

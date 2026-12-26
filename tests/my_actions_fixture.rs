@@ -78,10 +78,27 @@ fn render() -> String {
     let cs = chores(&f, &names, &ctx, vec![]);
     let d = warte::decisions::Decision {
         agent_row: "r1".into(),
-        notice: json!({"id": "n1", "revision": 1, "kind": "needs-decision", "title": "Pick one",
+        notice: json!({"id": "n1", "revision": 1, "kind": "needs-decision", "title": "Pick one", "repo": "example-org/tool",
                        "question": "Which?", "recommended": "a", "recommended_why": "it is smaller",
                        "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]}),
         urgent: false,
+    };
+    let attached = BTreeMap::from([(
+        "n1".to_string(),
+        warte::decisions::attach::parse(
+            &json!({"schema_version": 1, "notice_id": "n1", "revision": 1,
+                "steps": [{"label": "Request", "note": "the agent asks"}, {"label": "Review"},
+                          {"label": "Release", "note": "after your answer"}],
+                "page": {"title": "How the two differ", "markdown":
+                    "## Today\n\nThe tool **stops** at the first fault.\n\n| Option | Effort |\n|---|---|\n| A | small |\n\n- see [the guide](https://docs.example/guide)\n"}})
+            .to_string(),
+        )
+        .unwrap(),
+    )]);
+    let overview = warte::decisions::board::Overview {
+        stars: ["example-org/site".to_string()].into(),
+        goal: Some("The first component runs on a real board".into()),
+        next: BTreeMap::from([("example-org/site".to_string(), "v0.2 next week".to_string())]),
     };
     let decisions = warte::decisions::view(&warte::decisions::Board {
         open: std::slice::from_ref(&d),
@@ -91,9 +108,20 @@ fn render() -> String {
         picked: &Default::default(),
         csrf: "tok",
         now_s: now,
+        overview: &overview,
+        attached: &attached,
     });
     let closed = closed_view(&f, &names, now, true);
-    let v = ranked_view(&decisions, &cs, "", &BTreeMap::new(), &closed, "tok", true);
+    let v = ranked_view(
+        &decisions,
+        &cs,
+        "",
+        &BTreeMap::new(),
+        &closed,
+        "tok",
+        true,
+        "",
+    );
     // REQ-OWNERACT-020: with a revision, so the page polls itself
     let v = with_rev(&v, "0000000000000001");
     format!(

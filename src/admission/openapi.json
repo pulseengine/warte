@@ -201,7 +201,7 @@
     },
     "/api/dashboard/nav-state": {
       "get": {
-        "summary": "What the menu shows: the views that are empty, and the red and amber counts per group; no names",
+        "summary": "What the menu shows: the views that are empty, the pages that are closed, and the red and amber counts per group; no names",
         "responses": {
           "200": {
             "description": "the answer as JSON",
@@ -907,6 +907,46 @@
             "description": "not the owner role"
           },
           "404": {"description": "no [reviews] configured"}
+        }
+      }
+    },
+    "/api/way/files/{sha256}": {
+      "get": {
+        "summary": "A recorded picture or video of the way page by its checksum; owner role only",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "provider": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the file (PNG, JPEG or MP4)",
+            "content": {
+              "application/octet-stream": {
+                "schema": {}
+              }
+            }
+          },
+          "401": {
+            "description": "not signed in"
+          },
+          "403": {
+            "description": "not the owner role"
+          },
+          "404": {"description": "no [way] configured, or no file with that content"}
         }
       }
     },

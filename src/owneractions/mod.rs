@@ -11,6 +11,7 @@ pub mod notice;
 pub mod pickup;
 pub mod priority;
 pub mod resolve;
+pub mod standing;
 
 /// An open item whose conditions all hold: shown to the owner (REQ-OWNERACT-007).
 pub const READY: &str = "ready";
@@ -408,12 +409,12 @@ pub fn view(f: &Folded, agent_names: &BTreeMap<String, String>, csrf: &str) -> S
     };
     let chores = chores(f, agent_names, &ctx, vec![]);
     let blocked = blocked_view(f, agent_names);
-    ranked_view("", &chores, &blocked, &f.refused, "", csrf, false)
+    ranked_view("", &chores, &blocked, &f.refused, "", csrf, false, "")
 }
 
 /// The blocked items, folded (REQ-OWNERACT-007): one line each, what the
 /// item is and the condition it waits on. No command and no button: it is
-/// not the owner's turn yet. Stale items are never shown.
+/// not the owner's turn yet. Stale items are in [`standing::outdated`].
 pub fn blocked_view(f: &Folded, agent_names: &BTreeMap<String, String>) -> String {
     let esc = crate::dashboard::fleet::esc;
     let blocked: Vec<&Item> = f.open.iter().filter(|i| i.state == BLOCKED).collect();
@@ -618,6 +619,7 @@ pub fn chores(
 /// (`decisions`, already rendered), then Chores by machine, each with its rank
 /// and the reason, why, what it unblocks and whether it can be undone. A
 /// command is shown verbatim with a copy button, never run or linked.
+#[allow(clippy::too_many_arguments)] // one rendered part each
 pub fn ranked_view(
     decisions: &str,
     chores: &[priority::Chore],
@@ -626,8 +628,14 @@ pub fn ranked_view(
     closed: &str,
     csrf: &str,
     owner: bool,
+    standing: &str,
 ) -> String {
     let esc = crate::dashboard::fleet::esc;
+    // under every tab
+    let standing = match standing {
+        "" => String::new(),
+        s => format!(r#"<div class="oa-standing">{s}</div>"#),
+    };
     let refused = if refused.is_empty() {
         String::new()
     } else {
@@ -647,18 +655,25 @@ pub fn ranked_view(
     let summary = if chores.is_empty() {
         String::new()
     } else {
-        let parts: Vec<String> = (1..=4)
-            .filter(|r| counts[*r] > 0)
-            .map(|r| format!("P{r} {}", counts[r]))
-            .collect();
-        format!(r#"<p class="dim">Chores: {}.</p>"#, parts.join(", "))
+        let parts: Vec<String> = [
+            (counts[1], "urgent"),
+            (counts[2] + counts[3], "soon"),
+            (counts[4], "not urgent"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, w)| format!("{n} {w}"))
+        .collect();
+        format!(
+            r#"<p class="dim">{} open: {}.</p>"#,
+            chores.len(),
+            parts.join(", ")
+        )
     };
     let groups: String = priority::by_machine(chores)
         .into_iter()
         .map(|(m, items)| {
-            let cards: String = items
-                .iter()
-                .map(|c| {
+            let card = |c: &priority::Chore| {
                     let posted_by = c
                         .posted_by
                         .as_deref()
@@ -677,12 +692,21 @@ pub fn ranked_view(
                         .as_deref()
                         .map(|u| {
                             format!(
-                                r#" · <a href="{}" rel="noopener noreferrer" target="_blank">{}</a>"#,
+                                r#"<a href="{}" rel="noopener noreferrer" target="_blank">{}</a>"#,
                                 esc(u),
                                 if u.starts_with("https://") { "open on GitHub ↗" } else { "open" }
                             )
                         })
                         .unwrap_or_default();
+                    let (head, kind, rest) = words(c);
+                    let why: Vec<String> = [esc(&rest), link]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let why = match why.join(" · ") {
+                        w if w.is_empty() => w,
+                        w => format!(r#"<span class="oa-dash"> — </span>{w}"#),
+                    };
                     let computer = if c.computer {
                         r#" <span class="mark computer">computer needed</span>"#
                     } else {
@@ -697,11 +721,29 @@ pub fn ranked_view(
                         .as_deref()
                         .map(|cmd| {
                             format!(
-                                r#"<pre class="command"><code>{}</code></pre><p><button type="button" class="btn-small" data-copy>Copy</button> <span class="mark">runs as you</span>{computer}{marks}</p>"#,
+                                r#"<div class="oa-cmd"><pre class="command"><code>{}</code></pre><button type="button" class="btn-small" data-copy>Copy</button></div><p class="oa-marks"><span class="mark">runs as you</span>{computer}{marks}</p>"#,
                                 esc(&warte_check::visible::shown_command(cmd))
                             )
                         })
                         .unwrap_or_default();
+                    // REQ-DECIDE-012: the steps in words, on the focus page
+                    let own = c.done_when.as_deref().is_some_and(|d| d != "manual") || c.id.is_none();
+                    let last = if own {
+                        "That's all. warte sees it and closes this by itself."
+                    } else {
+                        "Then press Done here."
+                    };
+                    let steps = match (&c.command, &c.url) {
+                        (Some(_), _) => format!(
+                            r#"<p class="d-lbl">What to do</p><ol class="oa-steps"><li>Open a terminal on {}.</li><li>Paste this command:{command}</li><li>{last}</li></ol>"#,
+                            esc(&machine(&c.machine))
+                        ),
+                        (None, Some(u)) if c.lane.is_none() => format!(
+                            r#"<p class="d-lbl">What to do</p><ol class="oa-steps"><li>Open <a href="{}" rel="noopener noreferrer" target="_blank">the page that does it</a>.</li><li>{last}</li></ol>"#,
+                            esc(u)
+                        ),
+                        _ => String::new(),
+                    };
                     let done = match (&c.id, &c.lane) {
                         (Some(_), _) => r#"<p><button type="button" class="btn-small" data-done>Done</button></p>"#.to_string(),
                         // an adversarial finding: its buttons, for the owner only
@@ -723,33 +765,59 @@ pub fn ranked_view(
                         _ => r#"<p class="dim">warte closes it when the condition clears.</p>"#.to_string(),
                     };
                     format!(
-                        r#"<li class="owner-action p{}{}{}" data-id="{}"><p class="prio">{}</p><p><b>{}</b> — {}{}{}</p><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">from {}{} · <span class="age">posted {}</span>{}</p>{command}{done}<p class="status" role="status"></p></li>"#,
+                        r#"<li class="owner-action p{}{}{}" data-id="{}"><p class="prio">{}</p><p class="oa-line"><b class="oa-title">{}</b><span class="oa-why">{}</span></p><p class="oa-meta">{}{}{}</p>{steps}{done}<details class="oa-facts"><summary>More: who asked, when, what it unblocks</summary><p class="dim">unblocks: {} · can be undone: {}</p><p class="dim">{} · from {}{} · <span class="age">posted {}</span>{}</p></details><p class="status" role="status"></p></li>"#,
                         c.prio.rank,
                         if c.stale { " stale" } else { "" },
                         if c.computer { " computer" } else { "" },
                         esc(c.id.as_deref().unwrap_or("")),
                         esc(&c.prio.reason),
-                        esc(&c.title),
-                        esc(&c.why),
+                        esc(&head),
+                        why,
+                        if kind.is_empty() {
+                            String::new()
+                        } else {
+                            format!(r#"<span class="oa-kind">{}</span>"#, esc(&kind))
+                        },
+                        esc(&quiet_line(c, crate::hub::now())),
                         if c.stale { r#" <span class="mark">stale</span>"# } else { "" },
-                        link,
                         unblocks,
-                        if c.reversible { "yes" } else { "no" },
+                        match c.undo_said {
+                            Some(true) => "yes",
+                            Some(false) => "no",
+                            None => "not said",
+                        },
+                        esc(&c.title),
                         esc(&c.from),
                         posted_by,
                         crate::timefmt::ago_html_ts(&c.at, crate::hub::now()),
                         c.done_when
                             .as_deref()
+                            .filter(|d| *d != "manual")
                             .map(|d| format!(" · done when {}", esc(d)))
                             .unwrap_or_default(),
                     )
+            };
+            let cards: String = same_words(&items)
+                .iter()
+                .map(|g| match g.split_first() {
+                    Some((c, [])) => card(c),
+                    Some((c, older)) => format!(
+                        r#"{}<li class="oa-older"><details><summary>{} older with the same reason</summary><ul class="owner-actions">{}</ul></details></li>"#,
+                        card(c),
+                        older.len(),
+                        older.iter().map(|c| card(c)).collect::<String>()
+                    ),
+                    None => String::new(),
                 })
                 .collect();
-            format!(r#"<h4>{}</h4><ul class="owner-actions">{cards}</ul>"#, esc(&m))
+            format!(
+                r#"<h4>{}</h4><ul class="owner-actions">{cards}</ul>"#,
+                esc(machine(&m).trim_start_matches("the "))
+            )
         })
         .collect();
     let chores_html = if chores.is_empty() {
-        r#"<h3>Chores</h3><p class="empty">Nothing waits for you.</p>"#.to_string()
+        r#"<h3>Chores</h3><p class="empty">No chore on this list.</p>"#.to_string()
     } else {
         // REQ-OWNERACT-018: hide what only the computer can do
         let phone = if chores.iter().any(|c| c.computer) {
@@ -761,15 +829,17 @@ pub fn ranked_view(
             r#"<h3>Chores</h3><p>By machine, most urgent first. A command is shown, never run; read it before you paste it.</p>{phone}{summary}{groups}"#
         )
     };
+    let focus_js = crate::decisions::focus::js("owner-actions");
     let blocked = if blocked.is_empty() {
         r#"<p class="empty">Nothing is blocked.</p>"#
     } else {
         blocked
     };
     format!(
-        r##"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions">{tabs}</nav><section class="oa-panel" data-tab="decisions" role="tabpanel">{decisions}</section><section class="oa-panel" data-tab="chores" role="tabpanel">{chores_html}{refused}</section><section class="oa-panel" data-tab="blocked" role="tabpanel">{blocked}</section><section class="oa-panel" data-tab="closed" role="tabpanel">{closed}</section><script>
+        r##"<div class="overview" id="owner-actions" data-csrf="{csrf}"><h2>My actions</h2><nav class="oa-tabs" role="tablist" aria-label="My actions">{tabs}</nav><section class="oa-panel" data-tab="decisions" role="tabpanel">{decisions}</section><section class="oa-panel" data-tab="chores" role="tabpanel">{chores_html}{refused}</section><section class="oa-panel" data-tab="blocked" role="tabpanel">{blocked}</section><section class="oa-panel" data-tab="closed" role="tabpanel">{closed}</section>{standing}<script>
 {TABS_JS}
 {LIVE_JS}
+{focus_js}
 (function () {{
   var root = document.getElementById("owner-actions");
   if (!root) return;
@@ -792,7 +862,8 @@ pub fn ranked_view(
     var done = li.querySelector("button[data-done]"), kept = li.dataset.note || "";
     if (done) done.addEventListener("click", function () {{
       if (li.querySelector(".oa-form")) return;
-      var btns = li.querySelectorAll("button");
+      // Open stays usable: the list can be shown while the form is open
+      var btns = li.querySelectorAll("button:not(.fx-open)");
       btns.forEach(function (x) {{ x.disabled = true; }});
       // REQ-OWNERACT-021: how it went, with an optional note for the agent
       var form = document.createElement("div");
@@ -827,7 +898,7 @@ pub fn ranked_view(
       }});
       }}
     }});
-    function enable(on) {{ li.querySelectorAll("button").forEach(function (x) {{ x.disabled = !on; }}); }}
+    function enable(on) {{ li.querySelectorAll("button:not(.fx-open)").forEach(function (x) {{ x.disabled = !on; }}); }}
     function fail(t) {{ li.classList.remove("held", "failed"); s.className = "status err"; s.textContent = t; enable(true); }}
     function post(path, body, ok, lost) {{
       fetch("api/owner-actions/" + path, {{method: "POST", headers: {{"Content-Type": "application/json", "X-Warte-CSRF": root.dataset.csrf}}, body: JSON.stringify(body)}})
@@ -854,8 +925,8 @@ pub fn ranked_view(
         clearInterval(tick); undo.disabled = true;
         // REQ-OWNERACT-022: pinned before the Undo button goes, so the card
         // never shrinks from here on
-        var h = li.getBoundingClientRect().height;
-        li.style.boxSizing = "border-box"; li.style.minHeight = h + "px";
+        var h = root.dataset.fx === "focus" ? 0 : li.getBoundingClientRect().height;
+        if (h) {{ li.style.boxSizing = "border-box"; li.style.minHeight = h + "px"; }}
         post("done", {{id: li.dataset.id, held: true, seq: seq}}, function () {{ stub(outcome, noted, h); }}, function () {{
           // warte holds it and passes it on without this page
           s.textContent = "Can't reach warte right now. It has your answer and passes it on by itself.";
@@ -871,7 +942,7 @@ pub fn ranked_view(
     function stub(outcome, noted, h) {{
       li.classList.remove("held");
       li.classList.add("done", "oa-stub");
-      li.style.height = h + "px";
+      if (h) li.style.height = h + "px";
       while (li.firstChild) li.removeChild(li.firstChild);
       var p = document.createElement("p");
       p.className = "oa-stub-text"; p.setAttribute("role", "status");
@@ -965,7 +1036,7 @@ const TABS_JS: &str = r##"(function () {
   var root = document.getElementById("owner-actions");
   if (!root) return;
   var sel = {
-    decisions: [".decisions > .decision:not(.done)", ".decisions > .decision.urgent:not(.done)"],
+    decisions: [".decisions .decision:not(.done)", ".decisions .decision.urgent:not(.done)"],
     chores: ["li.owner-action:not(.done)", "li.owner-action.p1:not(.done)"],
     blocked: ["li.owner-action-blocked", null],
     closed: ["li.owner-action-closed", null]
@@ -1023,6 +1094,10 @@ const LIVE_JS: &str = r##"(function () {
     // REQ-OWNERACT-022: a done stub or an open result form holds the list still
     if (root.querySelector(".oa-stub, .oa-form")) return false;
     if (root.querySelector("button:disabled")) return false;
+    // an answer that did not go through: the message and the note stay
+    if (root.querySelector(".decision-status.err:not(:empty), li.owner-action .status.err:not(:empty)")) return false;
+    // nor a note typed on a card that is still open, seen or not
+    if (Array.prototype.some.call(root.querySelectorAll(".decision:not(.done) input[name=note]"), function (n) { return n.value.trim(); })) return false;
     if (root.querySelector("details[open]")) return false;
     var a = document.activeElement;
     if (a && root.contains(a) && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type === "text"))) return false;
@@ -1076,6 +1151,143 @@ const LIVE_JS: &str = r##"(function () {
   document.addEventListener("visibilitychange", vis);
 })();"##;
 
+/// A posted step's `merge org/repo#5` in words, and its project with the owner
+/// (REQ-DECIDE-012); none for a title that is already a sentence.
+fn kind(title: &str) -> Option<(String, &str)> {
+    let (verb, on) = title.split_once(' ')?;
+    if on.contains(' ') || !on.contains('/') {
+        return None;
+    }
+    // with its owner: another account can have a project of the same name
+    let (repo, pr) = match on.split_once('#') {
+        Some((r, n)) => (r, format!("pull request {n}")),
+        None => (on, "a pull request".into()),
+    };
+    let what = match verb {
+        "push" => "Push a branch".into(),
+        "merge" => format!("Merge {pr}"),
+        "review" => format!("Review {pr}"),
+        "rerun" => "Run a check again".into(),
+        "setting" => "Change a setting".into(),
+        "label" => format!("Put a label on {pr}"),
+        "tag-go" => "Give the go for a release tag".into(),
+        "confirm" => "Confirm a step".into(),
+        _ => return None,
+    };
+    Some((what, repo))
+}
+
+/// A headline longer than this many characters is cut at its colon.
+const HEAD_LONG: usize = 80;
+
+/// The first sentence of the agent's reason, up to a `;` or a full stop, and
+/// the rest of it.
+fn first_sentence(why: &str) -> (&str, &str) {
+    let why = why.trim();
+    let stop = why.match_indices(". ").map(|(i, _)| i).find(|i| {
+        // not after `e.g`
+        !why[..*i].rsplit(' ').next().unwrap_or("").contains('.')
+    });
+    let cut = match (why.find(';'), stop) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b).unwrap_or(why.len()),
+    };
+    // a long one ends at its colon, when enough stands before it
+    let cut = match why[..cut].find(": ") {
+        Some(i) if why[..cut].chars().count() > HEAD_LONG && i >= 20 => i,
+        _ => cut,
+    };
+    let rest = why.get(cut + 1..).unwrap_or("").trim();
+    (why[..cut].trim_end().trim_end_matches('.'), rest)
+}
+
+/// What a chore shows: its headline, the kind and project below it, and the
+/// rest of the reason. A posted step's own words are the headline; what warte
+/// collected has a title of its own.
+fn words(c: &priority::Chore) -> (String, String, String) {
+    match kind(&c.title) {
+        Some((what, repo)) => match first_sentence(&c.why) {
+            ("", _) => (format!("{what} in {repo}"), String::new(), String::new()),
+            (head, rest) => (
+                head.into(),
+                format!("{what} · {repo}"),
+                crate::decisions::capital(rest),
+            ),
+        },
+        None => (c.title.clone(), String::new(), c.why.clone()),
+    }
+}
+
+/// The chores of one machine with those that read the same (urgency, headline,
+/// kind, project and marks), come from the same agent and claim the same name put together, newest
+/// first; each group where its oldest one stood. One agent's step never stands
+/// in front of another's.
+fn same_words<'a>(items: &[&'a priority::Chore]) -> Vec<Vec<&'a priority::Chore>> {
+    /// Urgency, headline, kind with project, agent, the name it claims, marks.
+    type Key<'k> = (
+        u8,
+        String,
+        String,
+        &'k str,
+        Option<&'k str>,
+        &'k [&'static str],
+    );
+    let mut out: Vec<(Key<'a>, Vec<&'a priority::Chore>)> = Vec::new();
+    for c in items.iter().copied() {
+        let (head, kind, _) = words(c);
+        let by = c.posted_by.as_deref();
+        let key = (c.prio.rank, head, kind, c.from.as_str(), by, &c.red[..]);
+        match out.iter_mut().find(|(k, _)| c.id.is_some() && *k == key) {
+            Some((_, v)) => v.push(c),
+            None => out.push((key, vec![c])),
+        }
+    }
+    out.into_iter()
+        .map(|(_, mut v)| {
+            v.sort_by(|a, b| b.at.cmp(&a.at));
+            v
+        })
+        .collect()
+}
+
+/// The line under a chore's title: how urgent, who asks, where, how old, and whether it
+/// can be undone if the agent said so (REQ-DECIDE-012).
+fn quiet_line(c: &priority::Chore, now: i64) -> String {
+    let why = c.prio.reason.split_once(": ").map_or("", |(_, w)| w);
+    let mut parts = vec![match c.prio.rank {
+        1 => format!("Urgent: {why}"),
+        2 => "Soon".to_string(),
+        3 => format!("Soon: {why}"),
+        _ => "Not urgent".to_string(),
+    }];
+    // `from` is the agent whose token posted it; the name it gives itself
+    // (`posted_by`) is a claim and stands only in the details, as one
+    parts.push(if c.id.is_none() && c.from == "warte" {
+        "found by warte".into()
+    } else {
+        format!("asked by {}", c.from)
+    });
+    parts.push(format!("on {}", machine(&c.machine)));
+    parts.extend(crate::decisions::ago_words(&c.at, now).map(|a| format!("posted {a}")));
+    parts.extend(c.undo_said.map(|yes| {
+        if yes {
+            "can be undone".to_string()
+        } else {
+            "cannot be undone".to_string()
+        }
+    }));
+    parts.join(" · ")
+}
+
+/// A machine label in words.
+fn machine(label: &str) -> String {
+    match label {
+        "any" => "any computer".into(),
+        "macbook" => "the MacBook".into(),
+        m => format!("the {m}"),
+    }
+}
+
 fn lane_label(action: &str) -> &'static str {
     match action {
         "accept" => "Accept",
@@ -1096,3 +1308,147 @@ const LANE_JS: &str = r#"    li.querySelectorAll("button[data-lane-action]").for
       });
     });
 "#;
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    // rivet: verifies REQ-DECIDE-012
+    #[test]
+    fn a_posted_step_says_its_kind_and_a_sentence_stays() {
+        for (title, want) in [
+            ("push example-org/app", Some("Push a branch")),
+            ("merge example-org/app#5", Some("Merge pull request 5")),
+            ("review example-org/app", Some("Review a pull request")),
+            ("something example-org/app", None),
+            ("red main on example-org/app", None),
+            ("check the host", None),
+            ("one", None),
+        ] {
+            assert_eq!(kind(title).map(|k| k.0).as_deref(), want, "{title}");
+        }
+        for a in Action::ALL {
+            let t = format!("{} example-org/app", a.as_str());
+            assert_eq!(kind(&t).expect(&t).1, "example-org/app");
+        }
+    }
+
+    // rivet: verifies REQ-DECIDE-012
+    #[test]
+    fn the_headline_is_the_first_sentence_of_the_reason() {
+        for (why, want) in [
+            (
+                "One runner lost; the rest passed",
+                ("One runner lost", "the rest passed"),
+            ),
+            (
+                "It is red. Run it again; soon.",
+                ("It is red", "Run it again; soon."),
+            ),
+            (
+                "Needs a key, e.g. from the host",
+                ("Needs a key, e.g. from the host", ""),
+            ),
+            ("Ends with a stop.", ("Ends with a stop", "")),
+            ("Größe prüfen; später", ("Größe prüfen", "später")),
+            (
+                "Six waiting runs nobody needs: two from dropped entries in one project and four in another; stop them",
+                (
+                    "Six waiting runs nobody needs",
+                    "two from dropped entries in one project and four in another; stop them",
+                ),
+            ),
+            ("Short one: with a colon; x", ("Short one: with a colon", "x")),
+            ("; x", ("", "x")),
+            ("", ("", "")),
+        ] {
+            assert_eq!(first_sentence(why), want, "{why}");
+        }
+    }
+
+    fn step(id: &str, why: &str, at: &str) -> priority::Chore {
+        priority::Chore {
+            id: Some(id.into()),
+            machine: "any".into(),
+            title: "rerun example-org/app".into(),
+            why: why.into(),
+            unblocks: None,
+            reversible: true,
+            undo_said: None,
+            command: Some("gh run rerun 1".into()),
+            url: None,
+            from: "agent-a".into(),
+            posted_by: None,
+            at: at.into(),
+            prio: priority::Prio {
+                rank: 4,
+                reason: "P4: mechanical (rerun), 1 h old".into(),
+                waiting: 0,
+            },
+            red: vec![],
+            stale: false,
+            done_when: Some("manual".into()),
+            computer: false,
+            key: None,
+            lane: None,
+        }
+    }
+
+    // rivet: verifies REQ-DECIDE-012
+    #[test]
+    fn steps_that_read_the_same_fold_under_the_newest_and_none_is_lost() {
+        let a = step("a", "No free runner; first", "2026-01-01T00:00:00Z");
+        let b = step("b", "Another reason", "2026-01-02T00:00:00Z");
+        let c = step("c", "No free runner; second", "2026-01-03T00:00:00Z");
+        let ids = |v: &[&priority::Chore]| -> Vec<Vec<String>> {
+            same_words(v)
+                .iter()
+                .map(|g| g.iter().filter_map(|x| x.id.clone()).collect())
+                .collect()
+        };
+        assert_eq!(ids(&[&a, &b, &c]), [vec!["c", "a"], vec!["b"]]);
+        // a more urgent one never hides under a lesser one
+        let mut urgent = a.clone();
+        urgent.prio.rank = 1;
+        assert_eq!(ids(&[&urgent, &c]), [vec!["a"], vec!["c"]]);
+        // nor one agent's step under another's, nor another owner's project,
+        // nor one with a mark
+        let mut agent = a.clone();
+        agent.from = "agent-b".into();
+        let mut poster = a.clone();
+        poster.posted_by = Some("agent-b".into());
+        let mut owner = a.clone();
+        owner.title = "rerun other-org/app".into();
+        let mut mark = a.clone();
+        mark.red = vec!["warning"];
+        for x in [&agent, &poster, &owner, &mark] {
+            assert_eq!(ids(&[x, &c]), [vec!["a"], vec!["c"]], "{x:?}");
+        }
+    }
+
+    // rivet: verifies REQ-DECIDE-012
+    #[test]
+    fn who_asks_stands_in_the_line_that_always_shows() {
+        let mut c = step("a", "x", "2026-01-01T00:00:00Z");
+        assert!(quiet_line(&c, 0).contains("asked by agent-a · "));
+        // the name an agent gives itself is a claim, not who asked
+        c.posted_by = Some("agent-b · can be undone".into());
+        let line = quiet_line(&c, 0);
+        assert!(
+            line.contains("asked by agent-a · ") && !line.contains("agent-b"),
+            "{line}"
+        );
+        assert_eq!(words(&c).1, "Run a check again · example-org/app");
+    }
+
+    // rivet: verifies REQ-DECIDE-012
+    #[test]
+    fn undo_is_mentioned_only_when_the_agent_said_so() {
+        let mut c = step("a", "x", "2026-01-01T00:00:00Z");
+        assert!(!quiet_line(&c, 0).contains("undone"));
+        c.undo_said = Some(true);
+        assert!(quiet_line(&c, 0).ends_with("can be undone"));
+        c.undo_said = Some(false);
+        assert!(quiet_line(&c, 0).ends_with("cannot be undone"));
+    }
+}

@@ -152,6 +152,7 @@ pub async fn serve(config: Config, db: Database) -> anyhow::Result<()> {
     }
     crate::owneractions::resolve::spawn(state.clone()); // REQ-OWNERACT-003
     crate::lanes::scan::spawn(state.clone()); // REQ-LANE-001
+    crate::way::fetch::spawn(&state); // DD-WAY-001
     let history = state.machines.as_ref().and_then(|m| m.history().cloned());
     let waiters = state.answer_waiters.clone();
     let app = build_router(state);
@@ -488,6 +489,10 @@ pub fn build_state(mut config: Config, db: Database) -> anyhow::Result<AppState>
         {
             anyhow::bail!("[lanes] accounts: the GitHub App has no installation for {a}");
         }
+    }
+    if let Some(w) = &config.way {
+        w.check(config.github_app.is_some())
+            .map_err(anyhow::Error::msg)?;
     }
     crate::owneractions::check_config(&config).map_err(anyhow::Error::msg)?;
     crate::wfchange::config::check_config(&config).map_err(anyhow::Error::msg)?;

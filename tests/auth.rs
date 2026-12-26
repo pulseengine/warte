@@ -209,6 +209,12 @@ async fn serve_with(auth: Option<AuthConfig>, requeue_stopped: bool) -> Server {
 
 /// With `queue`, a scanned queue holding that one pull request, waiting for
 /// the owner's review, and a scanned Outside list from the same account.
+/// A recorded file of the way page: its checksum and its content.
+const WAY_FILE: (&str, &[u8]) = (
+    "7282af2f40b88bf22bb370b12565f2820724369daf157816aa3ceaf13cddf932",
+    b"\x89PNG private-way-file",
+);
+
 async fn serve_queue(
     auth: Option<AuthConfig>,
     requeue_stopped: bool,
@@ -299,7 +305,24 @@ async fn serve_config(
     // the public list as last read; the next read fails, so it stays
     let list = json!({"org": "example-org", "repos": ["open-app", "relay"], "at": now()});
     std::fs::write(dir.path().join("public-repos.json"), list.to_string()).unwrap();
+    // the way page's report and one recorded picture
+    let way = dir.path().join("way");
+    std::fs::create_dir_all(way.join("reports")).unwrap();
+    std::fs::create_dir_all(way.join("files")).unwrap();
+    std::fs::write(way.join("files").join(WAY_FILE.0), WAY_FILE.1).unwrap();
+    let report = json!({"schema_version": 1, "plan": {"newest": "", "behind": 0, "unplanned": 0,
+            "ahead": [{"version": "v1.0.0", "goal": "private-release-goal", "goals": 1,
+                       "ready": 0, "total": 0}]}, "project": "app", "sent_at": "2026-12-23T10:00:00Z",
+        "way": {"goal": "private-way-goal", "to": "the robot", "steps": []}});
+    std::fs::write(way.join("reports/app.json"), report.to_string()).unwrap();
     let mut config = warte::config::Config {
+        way: Some(warte::way::report::WayConfig {
+            dir: way,
+            open: true,
+            releases_open: true,
+            note: String::new(),
+            ..Default::default()
+        }),
         names: Some(warte::names::NamesConfig {
             org: "example-org".into(),
             api_url: "http://127.0.0.1:9".into(),
@@ -1117,6 +1140,163 @@ async fn agents_read_opens_the_list_and_only_the_tokens_own_agent() {
         !warte::auth::AGENT_RIGHTS.contains(&"agents:read"),
         "never a default"
     );
+}
+
+// rivet: verifies REQ-DECIDE-015
+#[tokio::test]
+async fn an_open_decision_and_step_stay_listed_under_thousands_of_newer_rows() {
+    let (i, iss) = idp().await;
+    let s = serve_with(Some(cfg(&iss)), false).await;
+    let a1 = register(&s, "a1", &s.reader).await;
+    let owner = sign_in(&s, &i, "u1", "m1").await;
+    let url = format!("sqlite://{}", s._dir.path().join("state.db").display());
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let put = |id: &'static str, kind: &'static str, at: &'static str, content: String| {
+        let q = sqlx::query("INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) VALUES (?, ?, ?, ?, ?, 'i')")
+            .bind(id)
+            .bind(a1.clone())
+            .bind(kind)
+            .bind(content)
+            .bind(at);
+        let pool = pool.clone();
+        async move { q.execute(&pool).await.unwrap() }
+    };
+    let ask = |id: &str, title: &str, rev: u64, status: &str| {
+        json!({"schema_version": 1, "id": id, "revision": rev, "agent": "a1", "repo": "example-org/app",
+            "kind": "needs-decision", "title": title, "question": "Which one?", "tags": ["security"],
+            "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "status": status, "created_at": "2026-12-01T00:00:00Z"})
+        .to_string()
+    };
+    const OLD: &str = "2026-12-01T00:00:00+00:00";
+    const NEW: &str = "2026-12-20T00:00:00+00:00";
+    put("d1", "notice.v1", OLD, ask("n1", "old-open", 1, "open")).await;
+    put(
+        "d2",
+        "notice.v1",
+        OLD,
+        ask("n2", "old-withdrawn", 1, "open"),
+    )
+    .await;
+    put("d3", "notice.v1", OLD, ask("n3", "old-answered", 1, "open")).await;
+    put(
+        "d4",
+        "notice.v1",
+        OLD,
+        ask("n4", "old-other-kind", 1, "open"),
+    )
+    .await;
+    let step = json!({"id": "s1", "received_at": OLD, "item": {"schema_version": 1, "action": "merge",
+        "repo": "example-org/app", "machine": "any", "command": "gh pr merge 7",
+        "url": "https://github.com/example-org/app/pull/7", "why": "old-step", "done_when": "manual"}});
+    put("s1", "owner-action.v1", OLD, step.to_string()).await;
+    // newer rows: other notices, one that is no JSON, steps that break the rules
+    for (kind, content) in [
+        (
+            "notice.v1",
+            r#"{"id":"i-' || n || '","revision":1,"kind":"info","title":"t"}"#,
+        ),
+        ("owner-action.v1", r#"{"id":"x-' || n || '"}"#),
+    ] {
+        let sql = format!("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5001) \
+            INSERT INTO agent_data (id, agent_id, data_type, content, captured_at, instance_id) \
+            SELECT '{kind}-' || n, '{a1}', '{kind}', '{content}', '2026-12-10T00:00:00+00:00', 'i' FROM c");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    put("b1", "notice.v1", NEW, "{no json".into()).await;
+    let withdrawn = ask("n2", "old-withdrawn", 1, "withdrawn");
+    put("d5", "notice.v1", NEW, withdrawn).await;
+    let answer = json!({"schema_version": 1, "notice_id": "n3", "revision": 1, "option_id": "a",
+        "answered_at": "2026-12-20T00:00:00Z", "via": "warte"});
+    put("a3", "answer.v1", NEW, answer.to_string()).await;
+    let other = json!({"id": "n4", "revision": 2, "kind": "info", "title": "old-other-kind"});
+    put("d6", "notice.v1", NEW, other.to_string()).await;
+
+    let read = |path: &str| {
+        let r = client()
+            .get(format!("{}{path}", s.base))
+            .header("Cookie", &owner);
+        async move { r.send().await.unwrap().text().await.unwrap() }
+    };
+    // what is missing is collected, so that one place does not hide another
+    let mut missing = vec![];
+    for path in [
+        "/api/dashboard/decisions-partial",
+        "/api/dashboard/owner-actions-partial",
+    ] {
+        let page = read(path).await;
+        // the open ones are the articles or lines that offer an answer
+        let asks = |id: &str| page.contains(&format!("data-notice=\"{id}\""));
+        if !asks("n1") {
+            missing.push(format!("the decision on {path}"));
+        }
+        for gone in ["n2", "n3", "n4"] {
+            assert!(!asks(gone), "{path}: {gone} is not open");
+        }
+    }
+    for path in ["/api/dashboard/owner-actions-partial", "/api/owner-actions"] {
+        if !read(path).await.contains("old-step") {
+            missing.push(format!("the step on {path}"));
+        }
+    }
+    // the night glance counts the same decision, and only that one
+    let glance = read("/api/glance").await;
+    if !glance.contains("old-open") {
+        missing.push("the decision on the night glance".into());
+    }
+    for gone in ["old-withdrawn", "old-other-kind"] {
+        assert!(!glance.contains(gone), "{glance}");
+    }
+    assert_eq!(missing, Vec::<String>::new());
+}
+
+// rivet: verifies REQ-WAY-006
+#[tokio::test]
+async fn a_closed_page_is_in_nobody_s_menu_and_says_that_it_is_not_open() {
+    let (i, iss) = idp().await;
+    let s = serve_config(Some(cfg(&iss)), false, None, |c| {
+        let way = c.way.as_mut().unwrap();
+        (way.open, way.releases_open) = (false, false);
+    })
+    .await;
+    let owner = sign_in(&s, &i, "u1", "c1").await;
+    *i.role.lock().unwrap() = "member".into();
+    let member = sign_in(&s, &i, "u2", "c2").await;
+    *i.role.lock().unwrap() = "viewer".into();
+    let viewer = sign_in(&s, &i, "u3", "c3").await;
+    let agent = format!("Bearer {}", s.reader);
+    let who = [
+        ("owner", "Cookie", owner.as_str()),
+        ("member", "Cookie", member.as_str()),
+        ("viewer", "Cookie", viewer.as_str()),
+        ("agent", "Authorization", agent.as_str()),
+        ("nobody", "X-Nobody", "1"),
+    ];
+    for (name, header, value) in who {
+        let get = |path: &str| {
+            let r = client()
+                .get(format!("{}/api/dashboard/{path}", s.base))
+                .header(header, value);
+            async move { r.send().await.unwrap().text().await.unwrap() }
+        };
+        let menu: Value = serde_json::from_str(&get("nav-state").await).unwrap();
+        assert_eq!(menu["closed"], json!(["the-way", "releases"]), "{name}");
+        // the owner learns that it is closed, another login that it is not
+        // theirs, and without a login the page asks for one
+        let says = match name {
+            "owner" => "This page is not open yet.",
+            "member" | "viewer" => "Only the owner sees this.",
+            _ => "Sign in</a> to see it.",
+        };
+        for path in ["way-partial", "releases-partial"] {
+            let page = get(path).await;
+            assert!(page.contains(says), "{name} {path}: {page}");
+            assert!(!page.contains("private-"), "{name} {path}: {page}");
+        }
+    }
 }
 
 // rivet: verifies REQ-AUTH-007
@@ -2761,6 +2941,17 @@ async fn the_owners_queue_and_outside_list_reach_only_the_owner_role() {
         ("/api/dashboard/reviews-partial", "private-queue-title", 200),
         ("/api/outside", "private-outside-row", 403),
         ("/api/dashboard/outside-partial", "private-outside-row", 200),
+        ("/api/dashboard/way-partial", "private-way-goal", 200),
+        (
+            "/api/dashboard/releases-partial",
+            "private-release-goal",
+            200,
+        ),
+        (
+            "/api/way/files/7282af2f40b88bf22bb370b12565f2820724369daf157816aa3ceaf13cddf932",
+            "private-way-file",
+            403,
+        ),
         ("/api/owner-actions", "example-org/app", 403),
         (
             "/api/dashboard/owner-actions-partial",
@@ -2777,6 +2968,17 @@ async fn the_owners_queue_and_outside_list_reach_only_the_owner_role() {
             (r.status().as_u16(), r.text().await.unwrap())
         }
     };
+    // without a login, and with a job's token, nothing of it comes out
+    for (path, private, _) in places {
+        for bearer in [None, Some(&s.reader)] {
+            let mut r = client().get(format!("{}{path}", s.base));
+            if let Some(t) = bearer {
+                r = r.bearer_auth(t);
+            }
+            let body = r.send().await.unwrap().text().await.unwrap();
+            assert!(!body.contains(private), "{path}: {body}");
+        }
+    }
     let owner = sign_in(&s, &i, "u1", "r1").await;
     for (path, private, _) in places {
         let (code, body) = get(path, &owner).await;
@@ -3046,7 +3248,7 @@ async fn a_session_queues_an_owner_action_and_only_the_owner_marks_it_done() {
     assert_eq!(mine[0]["resolved"]["resolved_by"], "owner");
     assert!(owner_actions_page(&s, &owner)
         .await
-        .contains("Nothing waits for you."));
+        .contains("No chore on this list."));
     // REQ-OWNERACT-016: the owner reopens it from Recently closed; a member
     // may not, and the copy is a new open item on the same agent
     let page = owner_actions_page(&s, &owner).await;
@@ -3287,6 +3489,9 @@ async fn v3_items_wait_on_their_conditions_and_stale_ones_show_to_their_poster_o
         page.contains("NEW-PUSH") && !page.contains("OLD-PUSH"),
         "{page}"
     );
+    // it is counted and named, without its command (REQ-OWNERACT-031)
+    assert!(page.contains("1 outdated step not listed"), "{page}");
+    assert!(page.contains("replaced by a newer step"), "{page}");
     let open: Value = client()
         .get(format!("{}/api/owner-actions", s.base))
         .header("Cookie", &owner)
@@ -3784,6 +3989,78 @@ async fn only_the_posting_agents_own_read_marks_a_pickup() {
     assert_eq!(page.matches(r#"class="pickup ok""#).count(), 2, "{page}");
 }
 
+// rivet: verifies REQ-OWNERACT-036
+#[tokio::test]
+async fn an_owner_step_is_stored_only_through_its_own_route_and_stays_as_posted() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let owner = sign_in(&s, &i, "u1", "p1").await;
+    let a1 = register(&s, "a1", &s.reader).await;
+    let a2 = register(&s, "a2", &s.reader2).await;
+    let step = |command: &str| {
+        json!({"schema_version": 1, "action": "merge", "repo": "example-org/tool",
+            "machine": "any", "command": command,
+            "url": "https://github.com/example-org/tool/pull/12", "why": "every check passed",
+            "done_when": "manual"})
+    };
+    let (got, v) = post_owner_action(&s, "a1", &s.reader, &step("gh pr merge 12")).await;
+    assert_eq!(got, 201, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let mut stored = vec![];
+    for (who, row, token) in [
+        ("the agent that posted it", &a1, &s.reader),
+        ("another agent, on its own row", &a2, &s.reader2),
+        ("a token for any agent", &a1, &s.reader_any),
+    ] {
+        let other = json!({"id": id, "received_at": "2026-12-01T00:00:00Z",
+            "item": step("gh pr merge 99")});
+        let r = client()
+            .post(format!("{}/api/agents/{row}/data", s.base))
+            .bearer_auth(token)
+            .json(&json!({"data_type": "owner-action.v1", "content": other.to_string()}))
+            .send()
+            .await
+            .unwrap();
+        let code = r.status().as_u16();
+        let why = r.text().await.unwrap();
+        let page = owner_actions_page(&s, &owner).await;
+        let one = page.matches(&format!("data-id=\"{id}\"")).count() == 1;
+        if code != 403 || !why.contains("own route") {
+            stored.push(format!("{who}: {code}"));
+        }
+        if !page.contains("gh pr merge 12") || page.contains("gh pr merge 99") || !one {
+            stored.push(format!("{who}: the page changed"));
+        }
+    }
+    assert_eq!(stored, Vec::<String>::new());
+    // on the steps' own route a token for any agent is not another agent either
+    let (got, v) = post_owner_action(&s, "a1", &s.reader_any, &step("gh pr merge 99")).await;
+    assert_eq!(got, 403, "{v}");
+    let r = client()
+        .post(format!("{}/api/agents/a1/owner-actions/withdraw", s.base))
+        .bearer_auth(&s.reader_any)
+        .json(&json!({"id": id, "reason": "the pull request changed"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(page.contains("gh pr merge 12") && !page.contains("gh pr merge 99"));
+    // another command: withdraw the step and post a new one
+    let r = client()
+        .post(format!("{}/api/agents/a1/owner-actions/withdraw", s.base))
+        .bearer_auth(&s.reader)
+        .json(&json!({"id": id, "reason": "the pull request changed"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let (got, v) = post_owner_action(&s, "a1", &s.reader, &step("gh pr merge 13")).await;
+    assert_eq!(got, 201, "{v}");
+    let page = owner_actions_page(&s, &owner).await;
+    assert!(page.contains("gh pr merge 13"), "{page}");
+}
+
 // rivet: verifies REQ-SEC-007
 #[tokio::test]
 async fn what_the_owner_would_not_see_is_refused_when_posted_and_shown_when_stored() {
@@ -3821,17 +4098,6 @@ async fn what_the_owner_would_not_see_is_refused_when_posted_and_shown_when_stor
         assert_eq!(got, 422, "{code} in a command: {v}");
         let v = v.to_string();
         assert!(v.contains("command") && v.contains(&code), "{v}");
-        // the generic route applies the same rule
-        let stored = json!({"id": "oa-x", "received_at": "2026-12-19T00:00:00Z"});
-        let mut row = bad.clone();
-        row.as_object_mut()
-            .unwrap()
-            .extend(stored.as_object().unwrap().clone());
-        assert_eq!(
-            data("owner-action.v1", row.to_string()).await.0,
-            422,
-            "{code}"
-        );
         if c == '\u{a0}' {
             continue; // a space that shows is fine outside a command
         }
@@ -3844,8 +4110,16 @@ async fn what_the_owner_would_not_see_is_refused_when_posted_and_shown_when_stor
         .to_string()
         .replace("--squash", "--squash\\u202e");
     assert!(escaped.is_ascii());
-    let (got, t) = data("owner-action.v1", escaped).await;
-    assert!(got == 422 && t.contains("command: U+202E"), "{got} {t}");
+    let r = client()
+        .post(format!("{}/api/agents/a1/owner-actions", s.base))
+        .bearer_auth(&s.reader)
+        .body(escaped)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+    let t = r.text().await.unwrap();
+    assert!(t.contains("command") && t.contains("U+202E"), "{t}");
     // ordinary text passes, other languages and an emoji included
     let why = "Grüße ⚠\u{fe0f} 日本語";
     let (got, v) = post_owner_action(&s, "a1", &s.reader, &action(CMD, why)).await;
@@ -4216,6 +4490,144 @@ async fn a_done_that_could_not_be_stored_never_counts_as_stored() {
     h.seq = serde_json::from_str(new.split('"').next().unwrap()).unwrap();
     assert_eq!(h.pass_on(8000).await, Some(201));
     assert_eq!(h.stored().await, 1);
+}
+
+// rivet: verifies REQ-DECIDE-013
+#[tokio::test]
+async fn the_owner_stars_projects_for_that_login_only_and_only_from_this_page() {
+    const STAR: &str = "/api/decisions/star";
+    let on = json!({"project": "example-org/app", "on": true});
+    let open_s = serve(None).await;
+    assert_eq!(post_queue(&open_s, STAR, "x=y", None, None, &on).await, 401);
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let page = decisions_page(&s, &owner).await;
+    assert!(!page.contains("data-star="), "nothing starred yet");
+    let csrf = page_csrf(&page);
+    *i.role.lock().unwrap() = "member".into();
+    let member = sign_in(&s, &i, "u2", "d2").await;
+    *i.role.lock().unwrap() = String::new();
+    let mcsrf = s.csrf_token(&member);
+    let (me, evil) = (Some("http://SELF"), Some("https://evil.example"));
+    for (cookie, token, origin, want) in [
+        ("x=y", None, me, 401),
+        (owner.as_str(), None, me, 403),
+        (owner.as_str(), Some(mcsrf.as_str()), me, 403),
+        (owner.as_str(), Some(csrf.as_str()), evil, 403),
+        // the page is the owner's, and so are its stars
+        (member.as_str(), Some(mcsrf.as_str()), me, 403),
+        (owner.as_str(), Some(csrf.as_str()), me, 204),
+    ] {
+        assert_eq!(post_queue(&s, STAR, cookie, token, origin, &on).await, want);
+    }
+    for bad in [
+        json!({"project": "", "on": true}),
+        json!({"project": "a\nb", "on": true}),
+        json!({"project": "x".repeat(201), "on": true}),
+        json!({"project": "a", "on": true, "login": "u2"}),
+    ] {
+        assert_eq!(
+            post_queue(&s, STAR, &owner, Some(&csrf), me, &bad).await,
+            422,
+            "{bad}"
+        );
+    }
+    // another owner login sees its own
+    let other = sign_in(&s, &i, "u3", "d3").await;
+    let ocsrf = s.csrf_token(&other);
+    let star = r#"data-project="example-org/app" data-star="1""#;
+    assert!(decisions_page(&s, &owner).await.contains(star));
+    assert!(!decisions_page(&s, &other).await.contains(star));
+    let off = json!({"project": "example-org/app", "on": false});
+    assert_eq!(
+        post_queue(&s, STAR, &other, Some(&ocsrf), me, &off).await,
+        204
+    );
+    assert!(
+        decisions_page(&s, &owner).await.contains(star),
+        "one login took the other's star"
+    );
+    assert_eq!(
+        post_queue(&s, STAR, &owner, Some(&csrf), me, &off).await,
+        204
+    );
+    assert!(!decisions_page(&s, &owner).await.contains(star));
+    // at most 100 for one login; a repeated star still counts as saved
+    for n in 0..100 {
+        let p = json!({"project": format!("p{n}"), "on": true});
+        assert_eq!(post_queue(&s, STAR, &owner, Some(&csrf), me, &p).await, 204);
+    }
+    assert_eq!(
+        post_queue(&s, STAR, &owner, Some(&csrf), me, &on).await,
+        409
+    );
+    let again = json!({"project": "p3", "on": true});
+    assert_eq!(
+        post_queue(&s, STAR, &owner, Some(&csrf), me, &again).await,
+        204
+    );
+}
+
+// rivet: verifies REQ-DECIDE-014
+#[tokio::test]
+async fn background_shows_only_when_the_asking_agent_posted_it() {
+    let (i, iss) = idp().await;
+    let s = serve(Some(cfg(&iss))).await;
+    let ids = [
+        register(&s, "a1", &s.reader).await,
+        register(&s, "a2", &s.reader2).await,
+    ];
+    let post = |n: usize, kind: &'static str, content: String| {
+        let url = format!("{}/api/agents/{}/data", s.base, ids[n]);
+        let token = [&s.reader, &s.reader2][n].clone();
+        async move {
+            client()
+                .post(url)
+                .bearer_auth(token)
+                .json(&json!({"data_type": kind, "content": content}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    let notice = json!({"schema_version": 2, "id": "bg-1", "kind": "needs-decision", "revision": 1,
+        "created_at": "2026-12-19T00:00:00Z", "agent": "a1", "title": "Pick", "question": "Which?",
+        "tags": [], "status": "open", "flow": "f", "recommended": "a",
+        "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]});
+    assert_eq!(post(0, "notice.v1", notice.to_string()).await, 201);
+    const KIND: &str = "notice-attachment.v1";
+    let page = |title: &str| {
+        json!({"schema_version": 1, "notice_id": "bg-1", "revision": 1,
+               "page": {"title": title, "markdown": "text"}})
+        .to_string()
+    };
+    assert_eq!(post(0, KIND, "{}".into()).await, 422);
+    assert_eq!(post(1, KIND, page("from another agent")).await, 201);
+    let owner = sign_in(&s, &i, "u1", "d1").await;
+    let html = decisions_page(&s, &owner).await;
+    assert!(
+        html.contains("bg-1") && !html.contains("from another agent"),
+        "{html}"
+    );
+    assert_eq!(post(0, KIND, page("first")).await, 201);
+    assert_eq!(post(0, KIND, page("second")).await, 201);
+    let html = decisions_page(&s, &owner).await;
+    assert!(
+        html.contains("Background: second") && !html.contains("Background: first"),
+        "{html}"
+    );
+    // another login sees neither the decision nor its background
+    *i.role.lock().unwrap() = "member".into();
+    let member = sign_in(&s, &i, "u2", "d2").await;
+    *i.role.lock().unwrap() = String::new();
+    let html = decisions_page(&s, &member).await;
+    assert!(
+        html.contains(NO) && !html.contains("bg-1") && !html.contains("Background"),
+        "{html}"
+    );
 }
 
 // rivet: verifies REQ-OWNERACT-033
@@ -5005,8 +5417,9 @@ async fn a_database_that_cannot_be_read_does_not_look_like_nothing_waits() {
         }
     };
     let quiet = [
+        "No chore on this list.",
         "Nothing waits for you.",
-        "No decision waits for you.",
+        "No decision card is open.",
         "All quiet",
         "No open findings.",
         "No workflow changes.",
@@ -5438,6 +5851,20 @@ async fn a_part_that_cannot_be_read_says_so_and_the_rest_of_the_page_stays() {
             "costs",
             "What the lanes cost and found can't be read",
             "No lane has run",
+        ),
+        (
+            false,
+            "decision_stars",
+            "owner-actions",
+            "The stars or the background of the decisions can't be read",
+            "warte can't read its database",
+        ),
+        (
+            false,
+            "decision_stars",
+            "decisions",
+            "The stars or the background of the decisions can't be read",
+            "warte can't read its database",
         ),
         (
             false,

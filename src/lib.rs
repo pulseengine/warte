@@ -71,6 +71,7 @@ pub mod timefmt;
 pub mod tls;
 pub mod triage;
 pub mod watch;
+pub mod way;
 pub mod wfchange;
 
 pub use config::Config;

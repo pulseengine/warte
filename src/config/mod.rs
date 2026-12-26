@@ -139,6 +139,9 @@ pub struct Config {
     /// The North Star's published indicators (REQ-NS-001).
     #[serde(default)]
     pub north_star: Option<crate::northstar::NorthStarConfig>,
+    /// The way to the goal, from recorded results (REQ-WAY-001).
+    #[serde(default)]
+    pub way: Option<crate::way::report::WayConfig>,
     /// Per-agent GitHub tokens from a GitHub App (REQ-GHTOKEN-001).
     #[serde(default)]
     pub github_app: Option<crate::ghtoken::GithubAppConfig>,
@@ -539,6 +542,7 @@ impl Default for Config {
             triage: None,
             news: None,
             north_star: None,
+            way: None,
             github_app: None,
             architecture: None,
             glance: None,

@@ -31,7 +31,7 @@ type Rows = Vec<(String, Value)>;
 async fn try_load(state: &AppState) -> Result<(Rows, Rows), sqlx::Error> {
     let q = |kind: &'static str| {
         sqlx::query_as::<_, (String, String)>(
-            "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at DESC LIMIT 5000",
+            "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at DESC",
         )
         .bind(kind)
         .fetch_all(state.db.pool())

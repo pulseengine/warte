@@ -4,6 +4,9 @@
 //! schema_version 1, `via: "warte"`), which the notice client polls. Seam
 //! notice-warte/decision-answers.
 
+pub mod attach;
+pub mod board;
+pub mod focus;
 pub mod recorded;
 pub mod wait;
 
@@ -23,6 +26,23 @@ pub struct Decision {
     pub notice: Value,
     /// Tagged with an always-open kind: listed first.
     pub urgent: bool,
+}
+
+/// Every row of every decision, (agents row id, content), newest row first.
+/// Without a limit: other notices must not push an open decision out. A row
+/// belongs to a decision when any row with its notice id asks for one.
+pub async fn load(pool: &sqlx::SqlitePool) -> Result<Vec<(String, Value)>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT agent_id, content FROM agent_data WHERE data_type = 'notice.v1' \
+         AND CASE WHEN json_valid(content) THEN json_extract(content, '$.id') END IN \
+         (SELECT CASE WHEN json_valid(content) AND json_extract(content, '$.kind') = 'needs-decision' \
+          THEN json_extract(content, '$.id') END FROM agent_data WHERE data_type = 'notice.v1') \
+         ORDER BY captured_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    let parsed = |(a, c): (String, String)| serde_json::from_str(&c).ok().map(|v| (a, v));
+    Ok(rows.into_iter().filter_map(parsed).collect())
 }
 
 /// The newest revision of each notice, with the agents row it came from.
@@ -508,6 +528,30 @@ fn list(class: &str, label: &str, items: &[String]) -> String {
 pub const OUTDATED_DAYS: i64 = 7;
 
 /// "just now", "12 min ago", "5 h ago", "3 d ago".
+/// A clause cut out of a sentence starts its own one.
+pub(crate) fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// How long ago an RFC 3339 time was, in whole words.
+pub fn ago_words(ts: &str, now_s: i64) -> Option<String> {
+    epoch(ts).map(|t| in_words(now_s - t))
+}
+
+/// An age in whole words, for the quiet line of the focus page.
+fn in_words(d: i64) -> String {
+    let (n, unit) = match d.max(0) / 60 {
+        0..=1 => return "just now".into(),
+        m @ 2..=119 => (m, "minute"),
+        m @ 120..=2879 => (m / 60, "hour"),
+        m => (m / 1440, "day"),
+    };
+    format!("{n} {unit}s ago")
+}
+
 fn rel(d: i64) -> String {
     let d = d.max(0);
     if d < 120 {
@@ -548,12 +592,21 @@ pub struct Board<'a> {
     pub picked: &'a BTreeMap<(String, String), i64>,
     pub csrf: &'a str,
     pub now_s: i64,
+    /// Stars, the shared goal and each project's next step (REQ-DECIDE-013).
+    pub overview: &'a board::Overview,
+    /// Steps and background by notice id (REQ-DECIDE-014).
+    pub attached: &'a BTreeMap<String, attach::Attachment>,
 }
 
 /// One open decision as a compact card (REQ-DECIDE-003): title, agent, repo
 /// and age in the header, the question, the options as buttons; everything
 /// else folded into Details.
-fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
+fn card(
+    d: &Decision,
+    last_seen: &BTreeMap<String, i64>,
+    attached: Option<&attach::Attachment>,
+    now_s: i64,
+) -> String {
     let esc = crate::dashboard::fleet::esc;
     let n = &d.notice;
     let rev = n["revision"].as_u64().unwrap_or(0);
@@ -587,14 +640,18 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
             let id = x["id"].as_str().unwrap_or("");
             let desc = x["description"].as_str().unwrap_or("");
             format!(
-                r#"<li class="option{}"><b>{}</b>{}{}{}{}</li>"#,
+                r#"<li class="option{}"><div class="o-head"><b>{}</b>{}</div>{}{}{}</li>"#,
                 if id == rec { " recommended" } else { "" },
                 esc(&label_of(x)),
-                if id == rec { " (recommended)" } else { "" },
+                if id == rec {
+                    r#" <span class="o-rec">recommended</span>"#
+                } else {
+                    ""
+                },
                 if desc.is_empty() {
                     String::new()
                 } else {
-                    format!(" — {}", esc(desc))
+                    format!(r#"<p class="o-desc">{}</p>"#, esc(desc))
                 },
                 list("pros", "For", &strings(&x["pros"])),
                 list("cons", "Against", &strings(&x["cons"])),
@@ -605,10 +662,18 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
     let (against, wrong_if) = case_against(why);
     let any_cons = options.iter().any(|x| !strings(&x["cons"]).is_empty());
     let wrong_p = wrong_if
-        .map(|w| format!(r#"<p><b>Wrong if:</b> {}</p>"#, esc(&w)))
+        .map(|w| {
+            format!(
+                r#"<p><b>What would prove it wrong</b> {}</p>"#,
+                esc(&capital(&w))
+            )
+        })
         .unwrap_or_default();
     let case = match against {
-        Some(a) => format!(r#"<p><b>Against:</b> {}</p>{wrong_p}"#, esc(&a)),
+        Some(a) => format!(
+            r#"<p><b>The strongest case against the recommendation</b> {}</p>{wrong_p}"#,
+            esc(&capital(&a))
+        ),
         None if any_cons => wrong_p,
         None => format!(r#"<p><span class="mark red">no case against given</span></p>{wrong_p}"#),
     };
@@ -616,7 +681,7 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
     let why_p = if head.is_empty() {
         String::new()
     } else {
-        format!(r#"<p><b>Why the recommendation:</b> {}</p>"#, esc(head))
+        format!(r#"<p><b>Why the recommendation</b> {}</p>"#, esc(head))
     };
     let body = n["body"].as_str().filter(|b| !b.is_empty());
     let asked = asked_at(n);
@@ -660,6 +725,8 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
             .map(|s| format!(r#"<span class="chip">{}</span>"#, esc(s)))
             .unwrap_or_default()
     };
+    let bg = attach::chip(attached);
+    let background = attach::html(attached, n);
     let mut meta = Vec::new();
     if let Some(a) = n["opened_at"].as_str().or(n["created_at"].as_str()) {
         meta.push(format!("asked {}", crate::timefmt::ago_html_ts(a, now_s)));
@@ -675,6 +742,25 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
         }
     }
     meta.push(format!("revision {rev}"));
+    // REQ-DECIDE-012: one quiet line under the title, everything else at the end
+    let minutes = (expected_s(n) + 30) / 60;
+    let line = format!(
+        r#"<p class="d-line">Asked by {}{} · about {} to read{}</p>"#,
+        esc(n["agent"].as_str().unwrap_or("an agent")),
+        asked
+            .map(|t| format!(" {}", in_words(now_s - t)))
+            .unwrap_or_default(),
+        if minutes < 2 {
+            "1 minute".to_string()
+        } else {
+            format!("{minutes} minutes")
+        },
+        match n["reversible"].as_bool() {
+            Some(true) => " · can be undone",
+            Some(false) => " · cannot be undone",
+            None => "",
+        },
+    );
     // pulseengine.eu#467: say why it is asked again, with the numbers
     let reconfirm = match n[EARLIER].as_object() {
         None => String::new(),
@@ -704,13 +790,15 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
         }
     };
     format!(
-        r#"<div class="decision{}{}" data-notice="{}" data-revision="{rev}" data-title="{}" data-agent="{}" data-asked="{}"><div class="d-head"><b class="d-title">{}</b>{}{}{}<span class="d-meta">{}{seen}{age}</span></div>{reconfirm}<p class="question">{}</p><div class="d-options">{buttons}</div><p class="decision-status" role="status"></p><details class="d-more"><summary>Details</summary><p class="prio">{}</p>{}<p class="dim">{}</p>{why_p}{case}<ul class="options">{opts}</ul><label class="d-note">Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="d-small">An answer goes to the agent that asked; a note is data for it, never instructions.</p></details></div>"#,
+        r#"<div class="decision{}{}" data-notice="{}" data-revision="{rev}" data-title="{}" data-agent="{}" data-asked="{}" data-read-s="{}" data-project="{}"><div class="d-head"><b class="d-title">{}</b>{}{}{}<span class="d-meta">{}{bg}{seen}{age}</span></div>{line}{reconfirm}<p class="question">{}</p><div class="d-options">{buttons}</div><p class="decision-status" role="status"></p><details class="d-more"><summary>Details</summary>{}{background}<p class="d-lbl">Your options</p><ul class="options">{opts}</ul><div class="d-case">{why_p}{case}</div><details class="d-tech"><summary>More about this card</summary><p class="prio">{}</p><p class="dim">{}</p></details><label class="d-note">Note for the agent (optional) <input type="text" name="note" maxlength="2000"></label><p class="d-small">Your note goes to the agent with your answer.</p></details></div>"#,
         if d.urgent { " urgent" } else { "" },
         if outdated.is_some() { " outdated" } else { "" },
         crate::dashboard::fleet::esc_exact(n["id"].as_str().unwrap_or("")),
         esc(n["title"].as_str().unwrap_or("")),
         esc(n["agent"].as_str().unwrap_or("")),
         asked.unwrap_or(0),
+        expected_s(n),
+        esc(board::project(n)),
         esc(n["title"].as_str().unwrap_or("")),
         if d.urgent {
             r#"<span class="mark red">P1</span>"#
@@ -721,9 +809,9 @@ fn card(d: &Decision, last_seen: &BTreeMap<String, i64>, now_s: i64) -> String {
         chip(&n["repo"]),
         outdated.unwrap_or_default(),
         esc(n["question"].as_str().unwrap_or("")),
-        esc(prio(d).1),
         body.map(|b| format!(r#"<p class="context">{}</p>"#, esc(b)))
             .unwrap_or_default(),
+        esc(prio(d).1),
         meta.join(" · "),
     )
 }
@@ -827,10 +915,13 @@ fn render(b: &Board, root: &str, page: bool) -> String {
     let cards: String = b
         .open
         .iter()
-        .map(|d| card(d, b.last_seen, b.now_s))
+        .map(|d| {
+            let at = d.notice["id"].as_str().and_then(|id| b.attached.get(id));
+            card(d, b.last_seen, at, b.now_s)
+        })
         .collect();
     let count = if b.open.is_empty() {
-        r#"<p class="empty d-count">No decision waits for you.</p>"#.to_string()
+        r#"<p class="empty d-count">No decision card is open.</p>"#.to_string()
     } else {
         let oldest = b.open.iter().filter_map(|d| asked_at(&d.notice)).min();
         format!(
@@ -855,10 +946,21 @@ fn render(b: &Board, root: &str, page: bool) -> String {
         )
     };
     format!(
-        r#"<{open_tag} id="{root}" data-csrf="{}">{heading}{count}{cards}{}<script>{}</script></{close_tag}>"#,
+        r#"<{open_tag} id="{root}" data-csrf="{}">{heading}{count}{}{cards}{}<script>{}</script></{close_tag}>"#,
         esc(b.csrf),
+        board::html(b),
         done(b),
-        ANSWER_JS.replace("__ROOT__", root),
+        // inside My actions the outer view brings the focus script
+        if page {
+            format!(
+                "{}{}{}",
+                ANSWER_JS.replace("__ROOT__", root),
+                board::js(root),
+                focus::js(root)
+            )
+        } else {
+            format!("{}{}", ANSWER_JS.replace("__ROOT__", root), board::js(root))
+        },
     )
 }
 
@@ -880,7 +982,7 @@ const ANSWER_JS: &str = r#"
 (function () {
   var root = document.getElementById("__ROOT__");
   if (!root) return;
-  root.querySelectorAll("a[href^='http']").forEach(function (a) { a.target = "_blank"; a.rel = "noopener"; });
+  root.querySelectorAll("a[href^='http']").forEach(function (a) { a.target = "_blank"; a.rel = "noopener noreferrer"; });
   function rel(s) {
     s = Math.max(0, Math.floor(s));
     return s < 120 ? "just now" : s < 7200 ? Math.floor(s / 60) + " min ago" : s < 172800 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " d ago";
@@ -889,7 +991,7 @@ const ANSWER_JS: &str = r#"
     var line = root.querySelector(".d-count");
     if (!line) return;
     var left = root.querySelectorAll(".decision:not(.done)");
-    if (!left.length) { line.className = "empty d-count"; line.textContent = "No decision waits for you."; return; }
+    if (!left.length) { line.className = "empty d-count"; line.textContent = "No decision card is open."; return; }
     var oldest = Infinity;
     left.forEach(function (c) { var t = Number(c.dataset.asked); if (t && t < oldest) oldest = t; });
     line.textContent = left.length + " waiting" + (oldest < Infinity ? " · oldest asked " + rel(Date.now() / 1000 - oldest) : "");
@@ -932,6 +1034,9 @@ const ANSWER_JS: &str = r#"
     return {first: Date.now(), active: 0, visits: 0};
   }
   function save(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  // REQ-DECIDE-012: with the focus page only the opened card is being read; a
+  // title in the list is not
+  W.visit = function (card) { var k = key(card), v = load(k); v.visits += 1; save(k, v); };
   if (W.obs) W.obs.disconnect();
   // a re-render is not a new visit: the first sighting after it compares
   // with where the card was before
@@ -942,12 +1047,17 @@ const ANSWER_JS: &str = r#"
       es.forEach(function (e) {
         var k = key(e.target), was = k in W.vis ? W.vis[k] : !!prev[k];
         W.vis[k] = e.isIntersecting;
-        if (e.isIntersecting && !was) { var v = load(k); v.visits += 1; save(k, v); }
+        if (e.isIntersecting && !was && !document.querySelector("[data-fx]")) { var v = load(k); v.visits += 1; save(k, v); }
       });
     }, {threshold: 0.5});
   }
   if (!W.timer) W.timer = setInterval(function () {
     if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+    if (document.querySelector("[data-fx]")) {
+      var on = document.querySelector(".decision[data-fx-on]:not(.done)");
+      if (on) { var o = load(key(on)); o.active += 1; save(key(on), o); }
+      return;
+    }
     Object.keys(W.vis).forEach(function (k) {
       if (!W.vis[k]) return;
       var v = load(k); v.active += 1; save(k, v);

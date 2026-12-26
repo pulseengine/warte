@@ -38,6 +38,11 @@ pub struct Chore {
     /// None for a v1 post: shown as "not said".
     pub unblocks: Option<String>,
     pub reversible: bool,
+    /// What the page says about undoing (REQ-DECIDE-012): `true` only when the
+    /// agent stated it, `false` when the agent stated it or warte's own rule
+    /// counts the step as irreversible, none when neither is known.
+    #[serde(skip)]
+    pub undo_said: Option<bool>,
     pub command: Option<String>,
     pub url: Option<String>,
     /// The posting agent, or `warte` when collected.
@@ -176,6 +181,8 @@ pub fn chore(i: &Item, agent: &str, waits: &BTreeMap<String, usize>, ctx: &Ctx) 
         why: a.why.clone(),
         unblocks: a.unblocks.clone(),
         reversible: a.is_reversible(),
+        // "can" only when the agent said it; "cannot" also when warte ranks it so
+        undo_said: a.reversible.or((!a.is_reversible()).then_some(false)),
         command: Some(a.command.clone()),
         url: a.web_link(&ctx.web_host),
         computer: a.needs_computer(&ctx.web_host),
@@ -255,6 +262,7 @@ pub fn red_main(org: &str, r: &crate::briefing::RedRun, now: i64) -> Chore {
             r.workflow, r.repo
         )),
         reversible: true,
+        undo_said: None,
         command: None,
         url: (!org.is_empty())
             .then(|| format!("https://github.com/{org}/{}/actions/runs/{}", r.repo, r.run)),
@@ -314,6 +322,7 @@ pub fn red_scheduled(reds: &[&crate::briefing::RedRun], now: i64) -> Option<Chor
             "nothing waits on these; each repo's agent has them, and the coordinator gets the ones nobody claims".into(),
         ),
         reversible: true,
+        undo_said: None,
         command: None,
         url: None,
         from: "warte".into(),
@@ -386,6 +395,7 @@ pub fn stuck_queue(s: &[crate::routing::stuck::Stuck], hours: u32, now: i64) -> 
             "whatever those runs gate; a runner that never comes shows as a long queue, not a failure, and each repo's agent has its own".into(),
         ),
         reversible: true,
+        undo_said: None,
         command: None,
         url: None,
         from: "warte".into(),
@@ -422,6 +432,7 @@ pub fn finding(o: &crate::findings::Open, now: i64) -> Chore {
         ),
         unblocks: Some("the host is trusted again; until then treat it as suspect".into()),
         reversible: true,
+        undo_said: None,
         command: None,
         url: Some("#security".into()),
         from: "warte".into(),
@@ -473,6 +484,7 @@ pub fn pull_requests(prs: &[crate::reviews::Pr], rule: &MergeRule, now: i64) -> 
             why,
             unblocks: Some(unblocks),
             reversible,
+            undo_said: (!reversible).then_some(false),
             command: None,
             url: Some(p.url.clone()),
             from: "warte".into(),

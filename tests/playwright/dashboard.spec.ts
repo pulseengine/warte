@@ -9,7 +9,9 @@ import { collectErrors, waitForHtmx } from "./helpers";
 
 const VIEWS = [
   "Overview",
+  "The way",
   "North Star",
+  "Releases",
   "Briefing",
   "Automatic report",
   "Jobs",
@@ -32,7 +34,8 @@ const VIEWS = [
 
 // REQ-DASH-019: which group holds each view
 const GROUP_OF: Record<string, string> = {
-  "North Star": "Now", Overview: "Now", Outages: "Now", Briefing: "Now", "Automatic report": "Now",
+  "The way": "Now", "North Star": "Now", Releases: "Now", Overview: "Now", Outages: "Now", Briefing: "Now",
+  "Automatic report": "Now",
   Queue: "CI", "My queue": "CI", Outside: "CI", Airport: "CI", "CI history": "CI", "Critical Path": "CI",
   Jobs: "CI", Resources: "CI", Schedule: "CI", Ask: "CI",
   Machines: "Machines", Health: "Machines", Architecture: "Machines", Security: "Machines",

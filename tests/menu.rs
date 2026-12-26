@@ -48,7 +48,7 @@ fn five_groups_hold_every_view_once_and_overview_is_the_landing() {
         .collect();
     assert_eq!(groups, ["now", "ci", "machines", "agents", "compliance"]);
     let v = views();
-    assert_eq!(v.len(), 26, "{v:?}"); // Decisions lives in My actions (REQ-OWNERACT-015)
+    assert_eq!(v.len(), 28, "{v:?}"); // Decisions lives in My actions (REQ-OWNERACT-015)
     let routes: BTreeSet<&str> = v.iter().map(|x| x.2.as_str()).collect();
     assert_eq!(routes.len(), v.len(), "a view is in the menu twice");
     let labels: BTreeSet<&str> = v.iter().map(|x| x.1.as_str()).collect();
@@ -57,7 +57,8 @@ fn five_groups_hold_every_view_once_and_overview_is_the_landing() {
         v.len(),
         "two views share a label (and a URL hash)"
     );
-    // North Star opens the Now group; the page itself still lands on Overview
+    // The way (REQ-WAY-001) comes first, with
+    // what each project does next (REQ-RELEASES-001) after the North Star; the page itself still lands on Overview
     let now: Vec<&str> = v
         .iter()
         .filter(|x| x.0 == "now")
@@ -66,7 +67,9 @@ fn five_groups_hold_every_view_once_and_overview_is_the_landing() {
     assert_eq!(
         now,
         [
+            "The way",
             "North Star",
+            "Releases",
             "Overview",
             "Briefing",
             "Outages",
@@ -133,6 +136,12 @@ async fn an_empty_view_is_hidden_and_shown_again_once_it_has_data() {
         .await
         .unwrap();
     let s = nav(&base).await;
+    // The way is closed, not empty: it is not configured here
+    assert_eq!(
+        s["closed"],
+        serde_json::json!(["the-way", "releases"]),
+        "{s}"
+    );
     assert_eq!(s["hidden"], serde_json::json!([]), "{s}");
 }
 
@@ -150,7 +159,7 @@ async fn every_view_in_the_menu_still_answers_on_its_route() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 26);
+    assert_eq!(checked, 28);
 }
 
 fn finding(severity: &'static str, text: &str) -> warte::probe::Finding {

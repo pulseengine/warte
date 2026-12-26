@@ -140,6 +140,7 @@ pub fn build_routes() -> Router<AppState> {
         .route("/triage/done", post(api_triage_done))
         .route("/news", get(api_news))
         .route("/north-star", get(api_north_star))
+        .route("/way/files/{sha256}", get(crate::way::routes::file))
         .route("/news/sources", get(api_news_sources))
         .route("/news/state", post(api_news_state))
         // a workstation job replaces its source's skill-usage report whole
@@ -248,6 +249,7 @@ pub fn build_routes() -> Router<AppState> {
             "/decisions/answer",
             axum::routing::post(api_decisions_answer),
         )
+        .route("/decisions/star", axum::routing::post(api_decision_star))
         .route("/reviews/done", axum::routing::post(api_reviews_done))
         .route("/reviews/refresh", axum::routing::post(api_reviews_refresh))
         .route(
@@ -358,6 +360,14 @@ pub fn build_routes() -> Router<AppState> {
         .route("/api/dashboard/seams-partial", get(seams_partial))
         .route("/api/dashboard/reviews-partial", get(reviews_partial))
         .route("/api/dashboard/outside-partial", get(outside_partial))
+        .route(
+            "/api/dashboard/way-partial",
+            get(crate::way::routes::partial),
+        )
+        .route(
+            "/api/dashboard/releases-partial",
+            get(crate::way::routes::releases),
+        )
         .route("/api/dashboard/security-partial", get(security_partial))
         .route(
             "/api/dashboard/architecture-partial",
@@ -1819,39 +1829,15 @@ struct CaptureDataRequest {
 }
 
 /// The agent_data kinds `POST /api/agents/{id}/data` refuses: a chat
-/// decision record (`decisions:record`, REQ-DECIDE-005) and an owner-action
-/// resolution (the owner's Done, warte's own check, or the withdraw route).
-pub const RESERVED_KINDS: [&str; 3] = [
+/// decision record (`decisions:record`, REQ-DECIDE-005), an owner action
+/// (its own route gives the id, and it stays as posted, REQ-OWNERACT-036) and
+/// its resolution (the owner's Done, warte's own check, or the withdraw route).
+pub const RESERVED_KINDS: [&str; 4] = [
+    crate::owneractions::KIND,
     crate::decisions::recorded::KIND,
     crate::owneractions::DONE_KIND,
     crate::owneractions::pickup::KIND,
 ];
-
-/// The first text in a JSON document that has a character the owner would not
-/// see, by its field. A document that does not parse is read as one text.
-fn hidden_text(content: &str) -> Option<(String, char)> {
-    use serde_json::Value;
-    use warte_check::visible::{first_hidden, first_hidden_in_command};
-    fn walk(field: &str, v: &Value) -> Option<(String, char)> {
-        match v {
-            Value::String(s) if field == "command" => first_hidden_in_command(s),
-            Value::String(s) => first_hidden(s),
-            Value::Array(l) => return l.iter().find_map(|x| walk(field, x)),
-            Value::Object(m) => {
-                return m.iter().find_map(|(k, x)| match first_hidden(k) {
-                    Some(c) => Some(("a field name".into(), c)),
-                    None => walk(k, x),
-                })
-            }
-            _ => None,
-        }
-        .map(|c| (field.chars().take(40).collect(), c))
-    }
-    match serde_json::from_str::<Value>(content) {
-        Ok(v) => walk("content", &v),
-        Err(_) => first_hidden(content).map(|c| ("content".into(), c)),
-    }
-}
 
 async fn capture_data(
     State(state): State<AppState>,
@@ -1878,20 +1864,18 @@ async fn capture_data(
     if RESERVED_KINDS.contains(&req.data_type.as_str()) {
         return (
             StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "data_type: written only by its own route" })),
+            Json(
+                serde_json::json!({ "error": "data_type: written only by its own route (an owner step: warte agent action post; withdraw it to change it)" }),
+            ),
         );
     }
-    // the same rule as on the owner action's own route (REQ-SEC-007). A
-    // notice.v1 is stored as it is and shown with codes: its client keeps a
-    // refused file and sends nothing after it.
-    if req.data_type == crate::owneractions::KIND {
-        if let Some((field, c)) = hidden_text(&req.content) {
+    // a notice.v1 is stored as it is and shown with codes (REQ-SEC-007): its
+    // client keeps a refused file and sends nothing after it.
+    if req.data_type == crate::decisions::attach::KIND {
+        if let Err(e) = crate::decisions::attach::parse(&req.content) {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({ "error": format!(
-                    "{field}: {} does not show to the owner; remove it",
-                    warte_check::visible::code(c)
-                )})),
+                Json(serde_json::json!({ "error": e })),
             );
         }
     }
@@ -2458,14 +2442,8 @@ async fn api_architecture(State(state): State<AppState>) -> axum::response::Resp
 async fn glance_now(state: &AppState) -> anyhow::Result<crate::glance::Glance> {
     use crate::probe::pressure::{free_gb, Verdict};
     let now = crate::hub::now();
-    let notices: Vec<serde_json::Value> = sqlx::query_as::<_, (String,)>(
-        "SELECT content FROM agent_data WHERE data_type = 'notice.v1' ORDER BY captured_at DESC LIMIT 5000",
-    )
-    .fetch_all(state.db.pool())
-    .await?
-    .into_iter()
-    .filter_map(|(c,)| serde_json::from_str(&c).ok())
-    .collect();
+    let notices = crate::decisions::load(state.db.pool()).await?;
+    let notices = notices.into_iter().map(|(_, n)| n).collect();
     let red_mains = crate::dashboard::red_runs_now(state, now)
         .await?
         .into_iter()
@@ -2597,18 +2575,11 @@ fn unread_view(e: &impl std::fmt::Display, title: &str, path: &str) -> axum::res
 
 type Rows = Vec<(String, serde_json::Value)>;
 
-/// Every notice and answer row, for the decisions (REQ-DECIDE-001).
+/// Every row of a decision and every answer, for the decisions (REQ-DECIDE-001).
 async fn decision_rows(state: &AppState) -> Result<(Rows, Vec<serde_json::Value>), sqlx::Error> {
-    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as::<_, (String, String)>(
-        "SELECT agent_id, content FROM agent_data WHERE data_type = 'notice.v1' ORDER BY captured_at DESC LIMIT 5000",
-    )
-    .fetch_all(state.db.pool())
-    .await?
-    .into_iter()
-    .filter_map(|(a, c)| serde_json::from_str(&c).ok().map(|v| (a, v)))
-    .collect();
+    let rows = crate::decisions::load(state.db.pool()).await?;
     let answers: Vec<serde_json::Value> = sqlx::query_as::<_, (String,)>(
-        "SELECT content FROM agent_data WHERE data_type = 'answer.v1' ORDER BY captured_at DESC LIMIT 5000",
+        "SELECT content FROM agent_data WHERE data_type = 'answer.v1' ORDER BY captured_at DESC",
     )
     .fetch_all(state.db.pool())
     .await?
@@ -2629,7 +2600,7 @@ async fn answered_all(
 ) -> Result<Vec<crate::decisions::Answered>, sqlx::Error> {
     let mut out = crate::decisions::answered_recent(rows, answers, now);
     let recorded: Vec<(String, serde_json::Value)> = sqlx::query_as::<_, (String, String)>(
-        "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at ASC LIMIT 5000",
+        "SELECT agent_id, content FROM agent_data WHERE data_type = ? ORDER BY captured_at ASC",
     )
     .bind(crate::decisions::recorded::KIND)
     .fetch_all(state.db.pool())
@@ -2665,7 +2636,7 @@ pub async fn decisions_partial(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    let Some((session, _)) = state
+    let Some((session, who)) = state
         .login
         .as_ref()
         .and_then(|l| l.identity_of(&headers, crate::hub::now()))
@@ -2685,6 +2656,7 @@ pub async fn decisions_partial(
     let closed = crate::decisions::closed_recent(&rows, &answers, now);
     let (last_seen, picked, marks_line) = pickup_marks(&state).await;
     let csrf = state.tokens.csrf_token(&session);
+    let (overview, attached, extras_line) = extras(&state, &who, &ds).await;
     let page = crate::decisions::page(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
@@ -2693,8 +2665,86 @@ pub async fn decisions_partial(
         picked: &picked,
         csrf: &csrf,
         now_s: now,
+        overview: &overview,
+        attached: &attached,
     });
-    axum::response::Html(format!("{marks_line}{page}")).into_response()
+    axum::response::Html(format!("{marks_line}{extras_line}{page}")).into_response()
+}
+
+/// What a page with decisions shows besides them (REQ-DECIDE-013, -014): this
+/// login's stars, the background of each decision, and the line that says it
+/// when one of the two cannot be read (REQ-OWNERACT-032). The goal and the
+/// next steps have no source yet.
+async fn extras(
+    state: &AppState,
+    who: &crate::login::Identity,
+    ds: &[crate::decisions::Decision],
+) -> (
+    crate::decisions::board::Overview,
+    std::collections::BTreeMap<String, crate::decisions::attach::Attachment>,
+    &'static str,
+) {
+    let pool = state.db.pool();
+    let stars = crate::decisions::board::stars(pool, &who.sub).await;
+    // pages of free text can name any repository: the owner's alone
+    let attached = match who.role {
+        crate::login::Role::Owner => crate::decisions::attach::of(pool, ds).await,
+        _ => Ok(Default::default()),
+    };
+    let line = match (&stars, &attached) {
+        (Ok(_), Ok(_)) => "",
+        (s, a) => {
+            let (stars, background) = (s.as_ref().err(), a.as_ref().err());
+            tracing::error!(?stars, ?background, "decision extras");
+            r#"<p class="empty">The stars or the background of the decisions can't be read right now.</p>"#
+        }
+    };
+    let overview = crate::decisions::board::Overview {
+        stars: stars.unwrap_or_default(),
+        ..Default::default()
+    };
+    (overview, attached.unwrap_or_default(), line)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StarRequest {
+    project: String,
+    on: bool,
+}
+
+/// Star or unstar a project for this login only (REQ-DECIDE-013): the owner
+/// role, whose page it is, from this origin with the session's CSRF token. It
+/// changes the order on that login's page and nothing else.
+async fn api_decision_star(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use crate::decisions::board;
+    let Some(login) = state.login.as_ref() else {
+        return plain(StatusCode::UNAUTHORIZED, "stars need [auth]");
+    };
+    let now = crate::hub::now();
+    let Some((session, who)) = login.identity_of(&headers, now) else {
+        return plain(StatusCode::UNAUTHORIZED, "sign in first");
+    };
+    let csrf = headers.get("x-warte-csrf").and_then(|v| v.to_str().ok());
+    if !same_origin(&headers) || csrf != Some(state.tokens.csrf_token(&session).as_str()) {
+        return plain(StatusCode::FORBIDDEN, "not from this page");
+    }
+    if who.role != crate::login::Role::Owner {
+        return plain(StatusCode::FORBIDDEN, "only the owner stars projects");
+    }
+    let req = match serde_json::from_slice::<StarRequest>(&body) {
+        Ok(r) if board::valid_project(&r.project) => r,
+        _ => return plain(StatusCode::UNPROCESSABLE_ENTITY, "not a star"),
+    };
+    match board::set_star(state.db.pool(), &who.sub, &req.project, req.on, now).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => plain(StatusCode::CONFLICT, "too many starred projects"),
+        Err(_) => plain(StatusCode::INTERNAL_SERVER_ERROR, "database error"),
+    }
 }
 
 /// Each agents row's last heartbeat (REQ-DECIDE-003), epoch seconds. Not
@@ -3290,6 +3340,7 @@ pub async fn owner_actions_partial(
     };
     let closed = crate::decisions::closed_recent(&drows, &answers, now);
     let (last_seen, picked, marks_line) = pickup_marks(&state).await;
+    let (overview, attached, extras_line) = extras(&state, &who, &ds).await;
     let decisions = crate::decisions::view(&crate::decisions::Board {
         open: &ds,
         answered: &recent,
@@ -3298,6 +3349,8 @@ pub async fn owner_actions_partial(
         picked: &picked,
         csrf: &csrf,
         now_s: now,
+        overview: &overview,
+        attached: &attached,
     });
     // REQ-OWNERACT-020: what the page lists, for its poll; no ages in it
     let mut keys: Vec<String> = ds.iter().map(|d| format!("d:{}", d.notice)).collect();
@@ -3311,6 +3364,10 @@ pub async fn owner_actions_partial(
             .iter()
             .map(|c| format!("x:{}:{}", c.notice["id"], c.at)),
     );
+    // background that arrived or changed after the page was drawn
+    keys.extend(attached.iter().map(|(id, a)| format!("b:{id}:{a:?}")));
+    // a star set on another device
+    keys.extend(overview.stars.iter().map(|p| format!("s:{p}")));
     keys.extend(chores.iter().map(oa::chore_key));
     keys.extend(f.open.iter().map(|i| format!("o:{}:{}", i.id, i.state)));
     keys.extend(f.resolved.iter().map(|i| format!("r:{}", i.id)));
@@ -3319,6 +3376,9 @@ pub async fn owner_actions_partial(
     keys.push(format!("p:{}", picked.len()));
     if !marks_line.is_empty() {
         keys.push("p:unread".into());
+    }
+    if !extras_line.is_empty() {
+        keys.push("e:unread".into());
     }
     let owner = who.role == crate::login::Role::Owner;
     let ending = match owner {
@@ -3355,8 +3415,9 @@ pub async fn owner_actions_partial(
     let rev = oa::revision(keys.iter().map(String::as_str));
     let blocked = oa::blocked_view(&f, &names);
     let closed = oa::closed_view_marked(&f, &names, now, owner, Some((&picked, &last_seen)));
+    let standing = oa::standing::outdated(&f, &names, now);
     let html = oa::ranked_view(
-        &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner,
+        &decisions, &chores, &blocked, &f.refused, &closed, &csrf, owner, &standing,
     );
     let html = oa::held::mark(&html, &state.held_done.held(crate::hub::now()));
     let html = match owner {
@@ -3364,7 +3425,10 @@ pub async fn owner_actions_partial(
         false => html,
     };
     let body = oa::with_rev(&html, &rev);
-    axum::response::Html(format!("{ending}{hint}{red_line}{marks_line}{body}")).into_response()
+    axum::response::Html(format!(
+        "{ending}{hint}{red_line}{marks_line}{extras_line}{body}"
+    ))
+    .into_response()
 }
 
 /// Every chore on the owner, ranked (REQ-OWNERACT-005): the open posted

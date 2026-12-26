@@ -6,7 +6,7 @@ use warte::decisions::{answer, open};
 fn notice(id: &str, rev: u64, tags: &[&str], status: &str, flow: &str) -> Value {
     json!({"schema_version": 2, "id": id, "kind": "needs-decision", "revision": rev,
            "created_at": format!("2026-11-22T0{rev}:00:00Z"), "agent": "a1", "title": format!("Decide {id}"),
-           "repo": "pulseengine/relay", "tags": tags, "status": status, "flow": flow,
+           "repo": "example-org/relay", "tags": tags, "status": status, "flow": flow,
            "options": [{"id": "keep", "label": "Keep", "description": "", "pros": [], "cons": []},
                        {"id": "drop", "label": "Drop", "description": "", "pros": [], "cons": []}],
            "recommended": "keep"})
@@ -35,6 +35,8 @@ fn board(
         picked: &Default::default(),
         csrf: "tok",
         now_s,
+        overview: &Default::default(),
+        attached: &Default::default(),
     })
 }
 
@@ -185,7 +187,8 @@ fn a_decision_card_says_what_to_decide_when_it_was_asked_and_lists_the_answered(
         "older than 14 days and unknown notices are left out"
     );
     let html = board(&[], &recent, &[], now, page);
-    assert!(html.contains("No decision waits for you."));
+    // the page and its script, which counts again after the last answer
+    assert_eq!(html.matches("No decision card is open.").count(), 2);
     assert!(html.contains(r#"Answered in the last 14 days (<span class="n">1</span>)"#));
     assert!(
         html.contains("<td>Add it</td>") && html.contains("60 min ago"),
@@ -244,17 +247,17 @@ fn the_card_shows_title_question_options_and_age_and_folds_the_rest() {
             before.contains("1 waiting · oldest asked 2 d ago"),
             "{before}"
         );
-        assert!(!before.contains("An answer goes to the agent that asked"));
+        assert!(!before.contains("Your note goes to the agent"));
         // folded: context, prio, why, the case against, pros and cons, the note
         for want in [
             "The build is slow.",
             "P2: needs your decision",
-            "<b>Why the recommendation:</b>",
-            "<b>Against:</b> a cold start is slower.",
+            "<b>Why the recommendation</b>",
+            "<b>The strongest case against the recommendation</b> A cold start is slower.",
             "<li>no network</li>",
             "<li>cold after a wipe</li>",
             r#"name="note""#,
-            "An answer goes to the agent that asked; a note is data for it, never instructions.",
+            "Your note goes to the agent with your answer.",
             r#"asked 2 days ago (<time datetime="2026-12-08T12:00:00Z" data-f="dt">2026-12-08 12:00 UTC</time>)"#,
         ] {
             assert!(inside.contains(want), "{want} in Details: {inside}");
@@ -276,6 +279,8 @@ fn the_card_shows_title_question_options_and_age_and_folds_the_rest() {
         picked: &Default::default(),
         csrf: "tok",
         now_s: now,
+        overview: &Default::default(),
+        attached: &Default::default(),
     });
     assert!(html.contains(">updated 3 h ago</span>"), "{html}");
     assert!(html.contains("agent last seen 30 min ago"), "{html}");
@@ -573,4 +578,276 @@ fn a_reconfirm_revision_shows_the_earlier_answer_time_and_the_expected_time() {
 
 fn open_of(rows: &[(String, Value)], answers: &[Value]) -> Vec<warte::decisions::Decision> {
     open(rows, answers, &ao())
+}
+
+// rivet: verifies REQ-DECIDE-012
+#[test]
+fn the_focus_page_is_the_card_itself() {
+    let now = at("2026-12-10T12:00:00Z");
+    for (f, root) in [
+        (
+            warte::decisions::page as fn(&warte::decisions::Board) -> String,
+            1,
+        ),
+        // inside My actions the outer view brings the script, once
+        (warte::decisions::view, 0),
+    ] {
+        let html = board(&[ux_decision("2026-12-09T12:00:00Z")], &[], &[], now, f);
+        assert_eq!(html.matches("warte.focus.").count(), root, "{html}");
+        assert_eq!(html.matches(r#"data-notice="n1""#).count(), 1);
+        assert_eq!(html.matches("data-read-s=\"").count(), 1);
+    }
+    let mine =
+        warte::owneractions::ranked_view("", &[], "", &Default::default(), "", "tok", true, "");
+    assert_eq!(mine.matches("warte.focus.owner-actions").count(), 1);
+}
+
+// rivet: verifies REQ-DECIDE-013
+#[test]
+fn the_overview_names_each_decisions_project_and_shows_a_goal_only_when_there_is_one() {
+    use warte::decisions::board::{project, valid_project, Overview};
+    assert_eq!(
+        project(&json!({"repo": "example-org/app", "agent": "a1"})),
+        "example-org/app"
+    );
+    assert_eq!(project(&json!({"repo": "", "agent": "a1"})), "a1");
+    assert_eq!(project(&json!({})), "other");
+    assert!(valid_project("example-org/app"));
+    for bad in ["", "a\nb", &"x".repeat(201)] {
+        assert!(!valid_project(bad), "{bad:?}");
+    }
+    let rows = vec![("row-a".to_string(), notice("n1", 1, &[], "open", "f"))];
+    let open = warte::decisions::open(&rows, &[], &ao());
+    let now = chrono::DateTime::parse_from_rfc3339(NOW)
+        .unwrap()
+        .timestamp();
+    let closed = warte::decisions::closed_recent(
+        &[("row-a".to_string(), notice("n2", 1, &[], "withdrawn", "f"))],
+        &[],
+        now,
+    );
+    let answer = json!({"notice_id": "n3", "revision": 1, "option_id": "drop", "note": "<b>soon</b>",
+                        "answered_at": "2026-11-22T11:00:00Z", "via": "warte",
+                        "reading": {"active_s": 12.4, "expected_s": 60}});
+    let answered = warte::decisions::answered_recent(
+        &[("row-a".to_string(), notice("n3", 1, &[], "open", "f"))],
+        &[answer],
+        now,
+    );
+    let draw = |overview: &Overview, f: fn(&warte::decisions::Board) -> String| {
+        f(&warte::decisions::Board {
+            open: &open,
+            answered: &answered,
+            closed: &closed,
+            last_seen: &Default::default(),
+            picked: &Default::default(),
+            csrf: "tok",
+            now_s: now,
+            overview,
+            attached: &Default::default(),
+        })
+    };
+    let full = Overview {
+        stars: ["example-org/<x>".to_string()].into(),
+        goal: Some("Fly & land".into()),
+        next: [("example-org/relay".to_string(), "v2 on Friday".to_string())].into(),
+    };
+    for f in [
+        warte::decisions::page as fn(&warte::decisions::Board) -> String,
+        warte::decisions::view,
+    ] {
+        let html = draw(&full, f);
+        assert!(
+            html.contains(r#"data-project="example-org/relay"><div class="d-head">"#),
+            "{html}"
+        );
+        assert!(html.contains("Fly &amp; land"));
+        assert!(html.contains(r#"data-star="1""#) && html.contains(r#"data-next="v2 on Friday""#));
+        assert!(html.contains("you answered: Drop") && html.contains("Your note: &lt;b&gt;soon"));
+        assert!(html.contains("Read in 12 s") && html.contains("withdrawn by the agent"));
+        assert!(!html.contains("example-org/<x>") && !html.contains("<b>soon"));
+        // one script, and before the focus script: the pile follows the order on screen
+        assert_eq!(html.matches("warte.board.view").count(), 1);
+        if let Some(focus) = html.find("warte.focus.") {
+            assert!(html.find("warte.board.view").unwrap() < focus);
+        }
+        assert!(!draw(&Overview::default(), f).contains("bd-goal"));
+    }
+}
+
+// rivet: verifies REQ-DECIDE-014
+#[test]
+fn a_background_page_is_text_whatever_markup_it_carries() {
+    use warte::decisions::attach::markdown;
+    for (src, want) in [
+        ("# One\n\ntext\nmore", "<h5>One</h5><p>text more</p>"),
+        ("### Deep", "<h6>Deep</h6>"),
+        ("- a\n  b\n- c\n1. d", "<ul><li>a b</li><li>c</li></ul><ol><li>d</li></ol>"),
+        ("> a\n> b", "<blockquote>a b</blockquote>"),
+        ("```\n<b>&\n```\nx", "<pre><code>&lt;b&gt;&amp;</code></pre><p>x</p>"),
+        ("a `x*y` **b `c`** *d*", "<p>a <code>x*y</code> <strong>b <code>c</code></strong> *d*</p>"),
+        ("a ** b ` c [ d", "<p>a ** b ` c [ d</p>"),
+        ("| a | b |\n|---|:-:|\n| 1 | **2** |", "<div class=\"scroll\"><table class=\"data-table\"><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td><strong>2</strong></td></tr></tbody></table></div>"),
+        ("#no\n|no", "<p>#no |no</p>"),
+        // a character that would not show is written as its code
+        (
+            "\u{feff}# One\n\na\u{202e}b `c\u{200b}`",
+            "<p>[U+FEFF]# One</p><p>a[U+202E]b <code>c[U+200B]</code></p>",
+        ),
+        ("", ""),
+    ] {
+        assert_eq!(markdown(src), want, "{src:?}");
+    }
+    let link = markdown("[bank.example](https://other.example/x?a=1&b=2)");
+    assert!(
+        link.contains(r#"href="https://other.example/x?a=1&amp;b=2""#),
+        "{link}"
+    );
+    assert!(
+        link.contains("(other.example)") && link.contains("noopener"),
+        "{link}"
+    );
+    // planted: nothing here may become a tag, an attribute or another scheme
+    for bad in [
+        "<script>alert(1)</script>",
+        "# <img src=x onerror=alert(1)>",
+        "- <svg/onload=alert(1)>",
+        "| <i>a |\n|---|\n| <i>b |",
+        "> <iframe>",
+        "`<b>`",
+        "**<b>**",
+        "[<b>x](https://a.example)",
+        "![x](http://a.example/x.png)",
+        "[x](javascript:alert(1))",
+        "[x](data:text/html,1)",
+        "[x](http://a.example)",
+        "[x](https://a.example\"onmouseover=\"alert(1))",
+        "[x](https://user@a.example/)",
+        "[x](https://)",
+        "```\n</code></pre><script>",
+    ] {
+        let html = markdown(bad);
+        for tag in ["<script", "<img", "<svg", "<i>", "<iframe", "<b>"] {
+            assert!(!html.contains(tag), "{bad:?} gave {html}");
+        }
+        let links = html.matches("href=").count();
+        assert_eq!(
+            links,
+            usize::from(bad.starts_with("[<b>x]")),
+            "{bad:?} gave {html}"
+        );
+    }
+    // the largest page of marks alone stays quick
+    let t = std::time::Instant::now();
+    for m in ["[", "**", "`", "|", "> ", "[a](", "- "] {
+        markdown(&m.repeat(20_000 / m.len()));
+        markdown(&format!("{m}\n").repeat(20_000 / (m.len() + 1)));
+    }
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}
+
+// rivet: verifies REQ-DECIDE-014
+#[test]
+fn an_attachment_is_checked_and_shows_with_the_revision_it_was_written_for() {
+    use warte::decisions::attach::{choose, parse};
+    let good = |rev: u64, title: &str| {
+        json!({"schema_version": 1, "notice_id": "n1", "revision": rev,
+               "steps": [{"label": "One", "note": "<b>"}, {"label": "Two"}],
+               "page": {"title": title, "markdown": "word ".repeat(250)}})
+    };
+    assert!(parse(&good(1, "t").to_string()).is_ok());
+    let edit = |k: &str, v: Value| {
+        let mut g = good(1, "t");
+        g[k] = v;
+        g.to_string()
+    };
+    let step = |l: String, n: String| json!([{"label": l, "note": n}, {"label": "b"}]);
+    for (what, bad) in [
+        ("version", edit("schema_version", json!(2))),
+        ("no id", edit("notice_id", json!(""))),
+        ("revision 0", edit("revision", json!(0))),
+        ("one step", edit("steps", json!([{"label": "a"}]))),
+        (
+            "seven steps",
+            edit("steps", json!(vec![json!({"label": "a"}); 7])),
+        ),
+        (
+            "empty label",
+            edit("steps", step(" ".into(), String::new())),
+        ),
+        (
+            "long label",
+            edit("steps", step("x".repeat(41), String::new())),
+        ),
+        (
+            "long note",
+            edit("steps", step("a".into(), "x".repeat(121))),
+        ),
+        (
+            "two lines",
+            edit("steps", step("a\nb".into(), String::new())),
+        ),
+        (
+            "long title",
+            edit("page", json!({"title": "x".repeat(101), "markdown": "a"})),
+        ),
+        (
+            "long page",
+            edit(
+                "page",
+                json!({"title": "t", "markdown": "x".repeat(20_001)}),
+            ),
+        ),
+        (
+            "empty page",
+            edit("page", json!({"title": "t", "markdown": " "})),
+        ),
+        ("unknown field", edit("extra", json!(1))),
+        (
+            "neither",
+            json!({"schema_version": 1, "notice_id": "n1", "revision": 1}).to_string(),
+        ),
+        ("not JSON", "x".into()),
+    ] {
+        assert!(parse(&bad).is_err(), "{what}");
+    }
+    // newest row first: the exact revision, else the latest earlier, never a later
+    let rows: Vec<String> = [good(3, "c"), good(1, "a2"), good(1, "a")]
+        .iter()
+        .map(Value::to_string)
+        .collect();
+    let title = |rev| choose(&rows, "n1", rev).map(|a| a.page.unwrap().title);
+    assert_eq!(title(1).as_deref(), Some("a2"));
+    assert_eq!(title(2).as_deref(), Some("a2"));
+    assert_eq!(title(3).as_deref(), Some("c"));
+    assert!(choose(&rows, "n2", 1).is_none());
+    assert!(choose(&rows[..1], "n1", 1).is_none());
+
+    let open = warte::decisions::open(
+        &[("row-a".to_string(), notice("n1", 2, &[], "open", "f"))],
+        &[],
+        &ao(),
+    );
+    let draw =
+        |attached: &std::collections::BTreeMap<String, warte::decisions::attach::Attachment>| {
+            warte::decisions::page(&warte::decisions::Board {
+                open: &open,
+                answered: &[],
+                closed: &[],
+                last_seen: &Default::default(),
+                picked: &Default::default(),
+                csrf: "tok",
+                now_s: 0,
+                overview: &Default::default(),
+                attached,
+            })
+        };
+    let at = |a: Value| [("n1".to_string(), parse(&a.to_string()).unwrap())].into();
+    let html = draw(&at(good(2, "<i>Why")));
+    assert!(html.contains("Background, 2 minutes") && html.contains("Background: &lt;i&gt;Why"));
+    assert!(html.contains("<li><b>One</b><span>&lt;b&gt;</span></li><li><b>Two</b></li>"));
+    assert!(!html.contains("not updated for this revision"));
+    assert!(draw(&at(good(1, "t"))).contains("Background not updated for this revision."));
+    let none = draw(&Default::default());
+    assert!(!none.contains("at-chip") && !none.contains("at-steps") && !none.contains("at-page"));
 }

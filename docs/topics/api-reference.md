@@ -111,7 +111,7 @@ GET  /api/agents                    # list all agents
 POST /api/agents/register           # register an agent, or get its id again
 GET  /api/agents/{id}               # get agent details
 POST /api/agents/{id}/heartbeat     # record heartbeat
-POST /api/agents/{id}/data          # capture agent data; not decision-recorded.v1, owner-action-done.v1 or picked-up.v1 (403)
+POST /api/agents/{id}/data          # capture agent data; not decision-recorded.v1, owner-action.v1, owner-action-done.v1 or picked-up.v1 (403)
 GET  /api/agents/{id}/data          # query agent data
 ```
 
@@ -155,7 +155,8 @@ which notice, never the note.
 
 Since v1.6.82 (REQ-DECIDE-006, pulseengine.eu#467) an answer from the page
 carries `reading`: `read_at` (when the card was first seen), `active_s`
-(seconds it was at least half on screen in a focused tab), `span_s` (first
+(seconds it was open on its focus page in a focused tab; before v1.6.89,
+at least half on screen in the list), `span_s` (first
 sight to answer), `visits`, `expected_s` (the words the card shows at 200 a
 minute, at least 10 s) and `quick` (`active_s < expected_s`). The page
 measures; warte clamps the numbers to a day and 1000 visits and works out
@@ -166,15 +167,38 @@ time.
 
 My actions and the Decisions view draw decisions the same way
 (REQ-DECIDE-003). A count line says how many wait and how long ago the oldest
-was asked. Each card shows the title, agent, repository, its age ("updated"
-after a revision), the question and the options; the context, the rank, why
-the recommendation, the case against, each option's pros and cons and the
-note are under Details. A decision older than 7 days is marked "check it
+was asked. Since v1.6.89 (REQ-DECIDE-012) the list has one line per decision:
+the title, agent, repository, its age ("updated" after a revision), the
+minutes it takes to read, and Open. The opened decision stands alone in large
+type: the question, the context, the rank, why the recommendation, the case
+against, each option with its pros and cons, the note, and the tick "I've
+read this", which unlocks the answer buttons. A decision older than 7 days is marked "check it
 still applies", never hidden; the asking agent's last heartbeat shows when
 there is one. Folded below are the decisions answered in the last 14 days
 (the answer, the note, when, how) and those that closed without an answer in
 warte: withdrawn or superseded by the agent, answered outside warte, or a
 revision replaced by a newer one.
+
+Since v1.6.89 (REQ-DECIDE-013) Projects groups the decisions by the notice's
+`repo`, else its `agent`, and Timeline by when they were asked.
+`POST /api/decisions/star` with `{"project": "...", "on": true}` stars a
+project for the signed-in login alone; it needs the session, this origin and
+the session's CSRF token, and takes at most 100 projects a login.
+
+Since v1.6.89 (REQ-DECIDE-014) a decision can have steps and a background
+page. Post them on the same agent as `data_type` `notice-attachment.v1`:
+
+```json
+{"schema_version": 1, "notice_id": "<id>", "revision": 1,
+ "steps": [{"label": "Build", "note": "one binary"}, {"label": "Test"}],
+ "page": {"title": "Why two builds", "markdown": "## Today\n\n..."}}
+```
+
+`steps` (2 to 6; label up to 40 characters, note up to 120) or `page` (title
+up to 100, text up to 20000) may be left out, not both. Any other shape gets
+422. The page may use headings, paragraphs, lists, quotes, tables, code, bold
+and `https://` links; anything else shows as text. Post again for a new
+revision: until then the page says the background was not updated.
 
 ## Owner actions (REQ-OWNERACT-001..009)
 
@@ -444,18 +468,20 @@ GET /api/dashboard/overview         # dashboard overview data
 GET /api/dashboard/nav-state        # the menu: views hidden while empty, counts per group
 ```
 
-The menu (v1.6.41, REQ-DASH-019) has five groups: Now (North Star, Overview,
-Outages, Briefing, Automatic report), CI (Queue, Airport, CI history, Critical Path, Jobs,
+The menu (v1.6.41, REQ-DASH-019) has five groups: Now (The way, North Star,
+Releases, Overview, Briefing, Outages, Automatic report; the first and third only
+when `[way]` opens them), CI (Queue, Airport, CI history, Critical Path, Jobs,
 Resources, Schedule, Ask), Machines (Machines, Health), Agents (Agents, Costs,
 Skills, Friction, Artifacts) and Compliance. The open group's views form the
 second row; a group opens on its first view, and the page with no view in the
 address opens on Overview. Every view keeps its route and its address
-(`#machines`, `#queue`, ...). `nav-state` answers `{attention, hidden, badges, views}`: `attention` lists the
+(`#machines`, `#queue`, ...). `nav-state` answers `{attention, hidden, closed, badges, views}`: `attention` lists the
 items of the "Needs your attention" strip under the menu (`kind`, `text`,
 `view`; a disk 95% full or more, counted, and each workflow red on a public
 repository's default branch), empty when nothing waits; then: the views
 hidden while empty (Friction with no report, Artifacts with none; a link still
-opens them, and the row says what it hides), and per group the red and amber
+opens them, and the row says what it hides, except to the owner), the pages
+this warte keeps closed (The way, Releases), and per group the red and amber
 counts the group shows (Now: outages, red for down and amber for degraded; Machines: forecasts; Compliance: failing
 temper checks red, a stale or missing sweep amber). `views` gives the same counts per view (`outages`, `machines`, `compliance`). Each of those views opens with a "Needs a look" block listing exactly the items its badge counts, red first; the group badge shows red plus amber in the colour of the worst, and opening a badged group opens that view at the block (REQ-DASH-021).
 
@@ -798,6 +824,60 @@ varve layer of the current period from warte's own observations, labelled
 # interval_s = 21600
 # stale_after_days = 45
 ```
+
+### Releases (`GET /api/dashboard/releases-partial`)
+
+What each project does next (since v1.6.89, REQ-RELEASES-001), for the owner
+role only and only with `[way]`: one card per project with the release after
+the newest one that is out, its goal, how many entries are ready, what is still
+open and what hangs on it, then the later releases. It comes from the same
+reading of each project's rivet files as The way and only shows them.
+
+### The way (`GET /api/dashboard/way-partial`, `GET /api/way/files/{sha256}`)
+
+Only for the signed-in owner. With `[way]` set, the page shows the steps to a
+goal with the state their recorded results give them, the releases that feed
+them, and recorded pictures and videos:
+
+```toml
+[way]
+dir = "/var/lib/warte/way"     # what was read: reports/, files/, blobs/
+org = "example-org"            # the account on GitHub
+projects = ["app", "tool"]     # read from their default branches
+steps_from = "app"             # the one that defines the goal and its steps
+# interval_s = 600
+# open = true                  # show The way; without it warte only reads
+# releases_open = true         # show Releases
+# note = "The first projects start in May."   # always shown on top
+```
+
+Without `open` and `releases_open` warte reads and writes `way: read` with the commit and
+the number of results to its log for each project, or why it could not; both pages stay
+out of the menu and say that they are not open. Leave `open` out in v1.6.89; the page
+isn't finished.
+
+warte reads with its own `[github_app]` (contents and runs, read only). No
+route takes a result, so nothing an agent sends can change the page. What it
+reads are rivet's files on the head of each default branch: the folders named
+under `sources` and the run files under `results` in `rivet.yaml`. The meaning
+is in tags, so rivet needs no field of its own:
+
+| tag | on | means |
+|---|---|---|
+| `way:goal`, `way:to:<words>` | one requirement | the goal; its description is the first proof |
+| `way:step:<no>` | a requirement | a step, in the order of its number (`5a` after `5`) |
+| `way:later:<n>` | a requirement | what comes after, not planned yet |
+| `way:hold:<step id>`, `said-by:<who>`, `said-at:<date or time>` | a decision | what holds up the rest; lines with `- ` are its points |
+| `release-goal`, `step:<project>:<step id>` | a requirement with `release:` | the release worked on, and the steps it feeds |
+| `step:<project>:<step id>` | a test | its results count for that step |
+| `way:not-evidence` | a test | its results are shown but lend no colour |
+
+`<project>` is the one named in `steps_from`. A result lends its colour only
+when its run names a place (`computer`, `emulator`, `practice board: <name>`, `drone board: <name>`), a commit and an
+id. It lends none when the file it cites is not in the repository or has
+another checksum, or when the CI run it names (`source`) does not confirm it. A
+file is served only when its content has the checksum it is asked for by, and
+only as PNG, JPEG or MP4.
 
 ## GitHub tokens (REQ-GHTOKEN-001)
 
