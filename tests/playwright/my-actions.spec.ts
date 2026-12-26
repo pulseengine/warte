@@ -498,6 +498,9 @@ test.describe("A Done that warte still holds", () => {
     await page.locator('.oa-tab[data-tab="chores"]').click();
     const card = page.locator(`li.owner-action[data-id="${id}"]`);
     await expect(card.locator(".status.err")).toHaveText("Not saved. Press Done again.");
+    // the list says it, the button is on the item's own page
+    await expect(card.locator(".status.err")).toBeVisible();
+    await card.locator(".fx-open").click();
     await card.locator("button[data-done]").click();
     await expect(card.locator(".oa-form textarea")).toHaveValue("stale info");
     expect(sent).toEqual([]);
@@ -729,7 +732,8 @@ test.describe("The overview", () => {
     });
     await page.locator('.oa-tab[data-tab="decisions"]').click();
     await page.getByRole("button", { name: "Star example-org/tool" }).click();
-    await expect(heads(page).nth(2)).toHaveText("example-org/tool");
+    // starred projects come after the urgent one, those with a decision first
+    await expect(heads(page)).toHaveText(["example-org/zoo", "example-org/tool", "example-org/site", "example-org/app"]);
     expect(sent).toEqual([{ project: "example-org/tool", on: true }]);
     status = 409;
     const app = page.getByRole("button", { name: "Star example-org/app" });
