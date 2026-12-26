@@ -271,6 +271,40 @@ artifacts:
       model: claude-opus-5-5
       timestamp: 2026-12-17T08:00:00Z
 
+  - id: DD-DECIDE-005
+    type: design-decision
+    title: One rendering of a card, shown in the list or alone; the grouping is the page's, the stars are the server's
+    status: verified
+    release: v1.6.89
+    description: "The focus page is the same card with the rest of the view hidden, not a second rendering. Projects or Timeline is a choice kept in the browser; stars are stored on the server per login, in the table migration 030 adds. Recorded after the work, on 26 December 2026."
+    fields:
+      rationale: "Two renderings of one decision could differ in what they say before an answer. Stars belong to the person, so they follow the sign-in to every device; how the list is grouped belongs to the screen."
+    links:
+      - type: satisfies
+        target: REQ-DECIDE-012
+      - type: satisfies
+        target: REQ-DECIDE-013
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-26T10:24:00Z
+
+  - id: DD-DECIDE-006
+    type: design-decision
+    title: A decision's background is a row of its own beside it, and its page is text
+    status: verified
+    release: v1.6.89
+    description: "notice-attachment.v1 is posted on the asking agent's own row and names the notice and its revision; warte refuses any other shape. The steps are data that warte draws. The Markdown page is escaped and only a short list of block and inline forms is rendered; HTML and images are neither run nor loaded. Recorded after the work, on 26 December 2026."
+    fields:
+      rationale: "The page comes from an agent and stands beside the answer buttons, so it is data. Kept apart from the notice, an older client never meets a field it does not know."
+    links:
+      - type: satisfies
+        target: REQ-DECIDE-014
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-26T10:24:00Z
+
   - id: REQ-DECIDE-012
     type: requirement
     title: Decisions and chores show as a short list, and one at a time on a focus page

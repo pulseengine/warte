@@ -979,6 +979,24 @@ artifacts:
       model: claude-opus-5-6
       timestamp: 2026-12-24T17:00:00Z
 
+  - id: DD-OWNERACT-003
+    type: design-decision
+    title: One way in for an owner step, no change after it is posted, and a count for what is left out
+    status: verified
+    release: v1.6.89
+    description: "Only the steps' own route stores owner-action.v1; the generic data route refuses the kind for every token. A step's command and text stay until it closes; a change is a withdrawal and a new step. Steps that no longer apply leave the list but stay counted and named without their command. Recorded after the work, on 26 December 2026."
+    fields:
+      rationale: "Somebody runs the command the page shows, so what was checked when it was posted must be what is shown. A step that disappears without a word looks like one that was never needed."
+    links:
+      - type: satisfies
+        target: REQ-OWNERACT-036
+      - type: satisfies
+        target: REQ-OWNERACT-031
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-26T10:24:00Z
+
   - id: REQ-OWNERACT-036
     type: requirement
     title: An owner step is stored only through its own route and stays as posted
@@ -1009,6 +1027,24 @@ artifacts:
       created-by: ai-assisted
       model: claude-opus-5-6
       timestamp: 2026-12-25T12:06:00Z
+
+  - id: DD-STORE-002
+    type: design-decision
+    title: Read every row of the kinds a page needs, through an index, instead of the newest rows of all kinds
+    status: verified
+    release: v1.6.89
+    description: "The pages select by kind and read all rows of decisions, answers and owner steps. An index on kind and time serves the newest-first order. Migration 030 only creates what does not exist, so an older version can live with the index. Recorded after the work, on 26 December 2026."
+    fields:
+      rationale: "With a limit over all kinds, many newer notices can push an open decision out of the list. Reading one kind newest first needs no sort with the index."
+    links:
+      - type: satisfies
+        target: REQ-DECIDE-015
+      - type: satisfies
+        target: REQ-STORE-006
+    provenance:
+      created-by: ai-assisted
+      model: claude-opus-5-6
+      timestamp: 2026-12-26T10:24:00Z
 
   - id: REQ-STORE-006
     type: requirement
